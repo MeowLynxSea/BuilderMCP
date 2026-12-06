@@ -131,6 +131,7 @@ pub struct Bridge {
     ready: AtomicBool,
     pending: Mutex<HashMap<Uuid, oneshot::Sender<Reply>>>,
     listener: Mutex<ListenerState>,
+    sessions: Arc<LocalSessionManager>,
     config: PathBuf,
     tools: Vec<Tool>,
 }
@@ -310,11 +311,8 @@ fn serve(bridge: &Arc<Bridge>, state: &mut ListenerState, listener: tokio::net::
             .enforce_origin_validation()
             .with_json_response(true)
             .with_max_request_body_bytes(8 * 1024 * 1024);
-        let service = StreamableHttpService::new(
-            move || Ok(server.clone()),
-            Arc::new(LocalSessionManager::default()),
-            config,
-        );
+        let service =
+            StreamableHttpService::new(move || Ok(server.clone()), bridge.sessions.clone(), config);
         let result = axum::serve(listener, axum::Router::new().route_service("/mcp", service))
             .with_graceful_shutdown(async {
                 let _ = stopped.await;
@@ -333,8 +331,11 @@ pub fn start(app: AppHandle, config: PathBuf) -> Arc<Bridge> {
         .ok()
         .and_then(|file| serde_json::from_reader(file).ok())
         .unwrap_or_default();
+    let mut sessions = LocalSessionManager::default();
+    sessions.session_config.keep_alive = None;
     let bridge = Arc::new(Bridge {
         app,
+        sessions: Arc::new(sessions),
         ready: AtomicBool::new(false),
         pending: Mutex::new(HashMap::new()),
         listener: Mutex::new(ListenerState {
