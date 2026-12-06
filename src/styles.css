@@ -363,6 +363,16 @@ html.maximized .restore-icon { display: block; }
   padding: 10px 10px 8px;
 }
 .brush-popover h2 { font-size: var(--fs-body); font-weight: 600; }
+/* .ctx-menu 的 display: flex 会盖过浏览器给已关闭 popover 的 display: none */
+.brush-popover:not(:popover-open) { display: none; }
+
+/* 属性行：界面字体的标签 + 右侧自适应的下拉框 */
+.brush-popover .property {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+}
+.brush-popover .select { width: 100%; padding: 4px 24px 4px 8px; }
 
 .pack-progress {
   flex: none;

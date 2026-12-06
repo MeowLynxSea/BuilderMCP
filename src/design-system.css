@@ -816,7 +816,12 @@ input:focus-visible, select:focus-visible { box-shadow: 0 0 0 3px var(--accent-s
   min-width: 180px;
   max-height: calc(100vh - 16px);
   overflow-y: auto;
+  /* 作为 [popover] 时清掉 UA 的居中外边距与实线边框 */
+  margin: 0;
+  border: 0;
   padding: 4px;
+  color: var(--fg);
+  font-family: inherit;
   background: var(--bg-elev);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-float);

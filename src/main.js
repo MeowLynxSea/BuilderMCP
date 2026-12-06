@@ -409,6 +409,7 @@ function statePropertyRow(key, field, title = key) {
   const caption = document.createElement('span');
   caption.textContent = caption.title = title;
   field.name = key;
+  if (field instanceof HTMLSelectElement) field.classList.add('select');
   label.append(caption, field);
   return label;
 }
