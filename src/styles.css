@@ -139,7 +139,9 @@ html.mac .drag-region { padding-left: 78px; }
   align-items: center;
 }
 .main-menus { gap: 1px; min-width: 0; }
-.drag-region .dropdown { display: flex; height: 100%; }
+/* 菜单触发钮在标题栏行内垂直居中，与标签页、导出、设置共用同一条中线。
+   触发钮有固定高度（.titlebar-btn），不写 align-items 就会贴在行顶。 */
+.drag-region .dropdown { display: flex; height: 100%; align-items: center; }
 /* 标签页行：吃掉菜单与右侧工具之间的空白，多余的标签横向滚动 */
 .drag-region > .t-tabs {
   flex: 1;
@@ -163,9 +165,9 @@ html.mac .drag-region { padding-left: 78px; }
   gap: 2px;
 }
 .titlebar-tools .dropdown { display: flex; height: 100%; }
-.titlebar-tools .btn { height: 28px; padding: 0 11px; gap: 5px; font-size: var(--fs-title); }
-.titlebar-tools .btn .chevron { width: 13px; height: 13px; opacity: 0.8; }
-.titlebar-tools .dropdown { align-items: center; }
+/* 导出按钮比图标钮更重，压到 24px / 13px，与标签页胶囊同一量级 */
+.titlebar-tools .btn { height: 24px; padding: 0 8px; gap: 3px; font-size: var(--fs-body); }
+.titlebar-tools .btn .chevron { width: 10px; height: 10px; opacity: 0.8; }
 /* 右侧图标钮：窗口框上的控件要看得清 */
 .titlebar-tools .titlebar-btn:not(.wc-btn) { color: var(--fg); }
 /* 最右一颗按钮的气泡右对齐，避免探出窗口右缘 */
@@ -189,10 +191,13 @@ html.mac .drag-region { padding-left: 78px; }
 html.maximized .maximize-icon { display: none; }
 html.maximized .restore-icon { display: block; }
 
-/* 全屏：菜单与右侧工具收起，只留一行标签页 */
+/* macOS 原生全屏：红绿灯随系统收起，左侧不再为它让位，
+   菜单贴到窗口上沿，和 Windows / Linux 的常规内距一致。 */
+html.mac .app-shell.fullscreen .drag-region { padding-left: 12px; }
+
+/* 全屏：标题栏保留全部控件（菜单、标签页、导出与设置），只压低高度，
+   把省下的纵向空间让给工作区。 */
 .app-shell.fullscreen .drag-region { height: var(--titlebar-h-compact); }
-.app-shell.fullscreen .main-menus,
-.app-shell.fullscreen .titlebar-tools { display: none; }
 .app-shell.fullscreen .main-view { margin-top: var(--titlebar-h-compact); }
 
 /* 菜单浮层由 .ctx-menu 提供外观；位置由 header-menus.js 写入 */
