@@ -89,7 +89,6 @@
   --glass-saturate: 1.4;
   --glass-surface: color-mix(in srgb, var(--bg-elev) 62%, transparent);
   --glass-surface-soft: color-mix(in srgb, var(--bg-elev) 50%, transparent);
-  --glass-surface-deep: color-mix(in srgb, var(--bg) 62%, transparent);
   --glass-edge-light: rgba(255, 255, 255, 0.22);
   --glass-edge-dark: rgba(0, 0, 0, 0.1);
 
@@ -343,12 +342,6 @@ textarea {
 button:focus-visible { border-radius: var(--radius-xs); }
 input:focus-visible, select:focus-visible { box-shadow: 0 0 0 3px var(--accent-soft); }
 .menu :focus-visible { box-shadow: none; border-radius: var(--radius-xs); background: var(--bg-hover); }
-
-[data-material="frosted"] .t-glassable {
-  background: var(--glass-surface);
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-}
 
 /* ============ 共享 keyframes ============ */
 
@@ -739,8 +732,6 @@ input:focus-visible, select:focus-visible { box-shadow: 0 0 0 3px var(--accent-s
 .t-tab:hover { background: var(--bg-hover); color: var(--fg); }
 .t-tab:active { transform: scale(var(--motion-press-scale)); }
 .t-tab.active { background: var(--bg); color: var(--fg); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1); }
-:root[data-material="frosted"] .t-tab.active,
-:root[data-bg="on"] .t-tab.active { background: var(--glass-surface-deep); }
 .t-tab svg { width: 13px; height: 13px; flex-shrink: 0; color: var(--fg-faint); }
 .t-tab-label { overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
 .t-tab .icon-btn { opacity: 0; width: 16px; height: 16px; border-radius: 4px; transition: opacity var(--motion-transition-fast); }
@@ -834,9 +825,8 @@ input:focus-visible, select:focus-visible { box-shadow: 0 0 0 3px var(--accent-s
   flex-direction: column;
   animation: var(--motion-name-context-menu-in) var(--motion-duration-fast) var(--motion-ease-emphasized) both;
 }
-[data-material="frosted"] .ctx-menu,
-:root[data-bg="on"] .ctx-menu,
-:root[data-bg-mode="live"] .ctx-menu {
+/* 磨砂档：浮层是半透明玻璃面，背后是窗口内的真实内容（CSS 模糊采样得到）。 */
+[data-material="frosted"] .ctx-menu {
   background: var(--glass-surface);
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
@@ -910,9 +900,7 @@ input:focus-visible, select:focus-visible { box-shadow: 0 0 0 3px var(--accent-s
   color: var(--fg);
 }
 .dlg-card-sm { width: min(420px, calc(100% - 40px)); }
-[data-material="frosted"] .dlg-card,
-:root[data-bg="on"] .dlg-card,
-:root[data-bg-mode="live"] .dlg-card {
+[data-material="frosted"] .dlg-card {
   background: var(--glass-surface-soft);
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
@@ -963,9 +951,7 @@ input:focus-visible, select:focus-visible { box-shadow: 0 0 0 3px var(--accent-s
   background: var(--bg-sunken);
   transition: background-color var(--motion-transition-base);
 }
-[data-material="frosted"] .dlg-footer,
-:root[data-bg="on"] .dlg-footer,
-:root[data-bg-mode="live"] .dlg-footer { background: var(--glass-surface-soft); }
+[data-material="frosted"] .dlg-footer { background: var(--glass-surface-soft); }
 
 /* ============ Toast ============ */
 
@@ -1011,9 +997,7 @@ input:focus-visible, select:focus-visible { box-shadow: 0 0 0 3px var(--accent-s
   animation-timing-function: var(--motion-ease-emphasized);
   animation-fill-mode: both;
 }
-[data-material="frosted"] .t-toast,
-:root[data-bg="on"] .t-toast,
-:root[data-bg-mode="live"] .t-toast {
+[data-material="frosted"] .t-toast {
   background: var(--glass-surface);
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));

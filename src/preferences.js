@@ -1,4 +1,5 @@
 import { accentHex, appearance, resetAppearance, setAppearance, subscribe } from './appearance.js';
+import { desktop } from './desktop.js';
 import { bindSegmented, bindSliderRows, notify, openDialog, paintSlider } from './ui.js';
 
 const byId = id => document.getElementById(id);
@@ -104,6 +105,10 @@ export function showPreferences(name) {
 }
 
 export function initPreferences() {
+  // 托管模式没有自己的窗口，实时背景（系统材质）无从谈起。
+  const liveItem = byId('background-mode').querySelector('[data-background="live"]');
+  if (liveItem) liveItem.disabled = !desktop;
+
   byId('theme-cards').addEventListener('click', event => {
     const card = event.target.closest('.theme-card');
     if (card) change({ theme: card.dataset.themeId });

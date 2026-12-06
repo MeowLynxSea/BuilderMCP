@@ -97,11 +97,11 @@
   background: transparent;
 }
 
-/* 磨砂材质：根面唯一 blur 载体，整窗一圈玻璃；画布卡片是唯一的实底面 */
-:root[data-material="frosted"] .app-shell {
+/* 磨砂材质：窗口框是一圈磨砂玻璃。窗口后面的桌面由系统材质模糊
+   （data-glass），CSS 只能模糊窗口内的内容，所以这一层不再自带
+   backdrop-filter —— 浮层与卡片在 design-system.css 里处理。 */
+:root[data-glass="frosted"] .app-shell {
   background: color-mix(in srgb, var(--bg) 72%, transparent);
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 }
 :root[data-material="frosted"] :is(.theme-card, .row-item, .tile[aria-pressed="true"], .selected-block-card) {
   background: var(--glass-surface);
@@ -109,11 +109,9 @@
 
 /* 实时背景：系统模糊窗口后面的内容，窗口内没有可采样的背景层，
    面层只负责让结果透出来。 */
-:root[data-bg-mode="live"] body { background: transparent; }
-:root[data-bg-mode="live"] .app-shell {
+:root[data-glass] body { background: transparent; }
+:root[data-glass="live"] .app-shell {
   background: color-mix(in srgb, var(--bg) calc(var(--live-tint, 0.72) * 100%), transparent);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
 }
 
 /* ============ 标题栏拖拽带 ============
@@ -297,6 +295,9 @@ html.maximized .restore-icon { display: block; }
 .t-seg:not(:has(.t-seg-thumb)) > .t-seg-item[aria-pressed="true"] {
   background: var(--bg-elev);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14), 0 1px 1px rgba(0, 0, 0, 0.06);
+}
+:root[data-material="frosted"] .t-seg:not(:has(.t-seg-thumb)) > .t-seg-item[aria-pressed="true"] {
+  background: var(--glass-surface);
 }
 
 .palette-scroll {
@@ -492,6 +493,12 @@ html.maximized .restore-icon { display: block; }
 .viewport :is(.canvas-hints, .help-button, .view-presets) {
   background: var(--surface-chip);
   box-shadow: var(--shadow-float), 0 0 0 0.5px var(--hairline);
+}
+/* 磨砂档：这三块浮层背后就是三维视图，CSS 模糊能采到真实画面 */
+:root[data-material="frosted"] :is(.canvas-hints, .help-button, .view-presets) {
+  background: var(--glass-surface);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 }
 
 /* ============ 检查器 ============ */
@@ -747,6 +754,12 @@ dialog.st-card { width: min(740px, calc(100vw - 48px)); height: min(560px, 85vh)
   box-shadow: var(--shadow-float);
   text-align: center;
 }
+/* 磨砂档：拖放提示是浮层，底下就是工作区，一并转成玻璃面 */
+:root[data-material="frosted"] .file-drop-hint {
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+:root[data-material="frosted"] .file-drop-hint > div { background: var(--glass-surface); }
 .file-drop-hint strong { font-size: var(--fs-title); font-weight: 600; }
 .file-drop-hint span { color: var(--fg-dim); font-family: var(--font-mono); font-size: var(--fs-caption); }
 
@@ -766,6 +779,11 @@ dialog.st-card { width: min(740px, calc(100vw - 48px)); height: min(560px, 85vh)
   animation: var(--motion-name-fade-in) var(--motion-duration-fast) var(--motion-ease-out) both;
 }
 .file-progress:popover-open { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; }
+:root[data-material="frosted"] .file-progress {
+  background: var(--glass-surface);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
 .file-progress .t-spinner { width: 22px; height: 22px; }
 .file-progress-detail { display: grid; gap: 3px; min-width: 0; }
 .file-progress-detail strong { font-size: var(--fs-body); font-weight: 600; }

@@ -113,23 +113,28 @@ export function apply() {
   if (appearance.material === 'frosted') root.dataset.material = 'frosted';
   else delete root.dataset.material;
 
-  // 实时档让面层半透明；要等系统特效成功后才挂 data-bg-mode。
-  root.toggleAttribute('data-bg', false);
-  if (appearance.backgroundMode !== 'none') root.setAttribute('data-bg', 'on');
+  // 面层要等系统材质真的生效后才变半透明（data-glass）。
   root.style.setProperty('--live-tint', String(appearance.liveIntensity / 100));
-  void syncLiveBackground(appearance.backgroundMode === 'live' && desktop);
+  void syncSystemMaterial(wantsSystemMaterial());
   for (const listener of listeners) listener(appearance);
 }
 
-/* ============ 系统级实时模糊 ============
- * 「实时」背景：窗口半透明，系统合成器模糊窗口后面的内容（macOS
- * NSVisualEffectView / Windows Acrylic）。窗口必须以 transparent 创建。 */
+/* ============ 系统级材质 ============
+ * 磨砂与实时背景都要系统合成器来模糊窗口后面的内容（macOS
+ * NSVisualEffectView / Windows Acrylic）。窗口必须以 transparent 创建。
+ * 磨砂档：整窗一圈玻璃面；实时档：面层更透，桌面更明显。 */
 let detected;
 let pending = Promise.resolve();
 let latest = 0;
 
-/** 切换系统实时模糊：成功后才挂 data-bg-mode="live"，不支持的平台保持纯色观感。 */
-function syncLiveBackground(active) {
+/** 需要系统材质吗：磨砂档或实时背景档，且必须是桌面端（托管模式没有窗口特效）。 */
+function wantsSystemMaterial() {
+  if (!desktop) return false;
+  return appearance.material === 'frosted' || appearance.backgroundMode === 'live';
+}
+
+/** 切换系统材质：成功后才挂 data-glass，不支持的平台保持纯色观感。 */
+function syncSystemMaterial(active) {
   const current = ++latest;
   pending = pending.then(async () => {
     if (current !== latest) return;
@@ -137,7 +142,7 @@ function syncLiveBackground(active) {
       // 等面层过渡画完再撤掉系统特效，避免闪出未模糊的桌面。
       await new Promise(resolve => setTimeout(resolve, 220));
       if (current !== latest) return;
-      delete root.dataset.bgMode;
+      delete root.dataset.glass;
       try { await getCurrentWindow().clearEffects(); }
       catch { /* 平台不支持 clearEffects：本来就无特效。 */ }
       return;
@@ -145,10 +150,13 @@ function syncLiveBackground(active) {
     try {
       if (detected === undefined) detected = await detect();
       else if (detected) await applyEffects(detected);
-      if (current === latest && detected) root.dataset.bgMode = 'live';
+      if (current !== latest) return;
+      // 实时档优先决定窗口框的透出度；磨砂档的浮层另按 data-material 生效。
+      if (detected) root.dataset.glass = appearance.backgroundMode === 'live' ? 'live' : 'frosted';
+      else delete root.dataset.glass;
     } catch (error) {
-      console.error('应用实时模糊失败:', error);
-      if (current === latest) delete root.dataset.bgMode;
+      console.error('应用系统材质失败:', error);
+      if (current === latest) delete root.dataset.glass;
     }
   });
   return pending;
