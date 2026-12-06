@@ -9,6 +9,7 @@ import { isAbsolute } from '@tauri-apps/api/path';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import Sortable from 'sortablejs';
 import './styles.css';
+import { revealWhenReady } from './boot.js';
 import { apply as applyAppearance, subscribe as subscribeAppearance } from './appearance.js';
 import { initPreferences, registerPanel, requestCategory, showPreferences } from './preferences.js';
 import { bindDialogs, closeDialog, openDialog, runningTask, toast } from './ui.js';
@@ -2359,6 +2360,9 @@ renderPalette();
 renderLanguages();
 renderPacks();
 renderMcp();
+
+// 首帧界面已排版完成，撤掉加载层（字体就位后再揭幕，避免字重跳动）。
+revealWhenReady();
 
 await guardWindowClose().catch(handleError);
 const restoringPacks = loadPacks();
