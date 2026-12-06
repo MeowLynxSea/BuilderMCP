@@ -11,5 +11,9 @@
   "searchPalette": { "label": "方块库搜索每页上限", "default": 500, "min": 1, "max": 2000, "schema": ["search_palette", "limit", "maximum"] },
   "searchQueryLength": { "label": "方块库搜索词长度上限", "default": 512, "min": 1, "max": 4096, "schema": ["search_palette", "query", "maxLength"] },
   "screenshotEdge": { "label": "截图尺寸上限（像素）", "default": 3840, "min": 256, "max": 4096, "schema": ["capture_screenshot", "width", "maximum"] },
-  "replayEdge": { "label": "回放视频最长边上限（像素）", "default": 3840, "min": 256, "max": 4096, "schema": ["export_replay", "max_edge", "maximum"] }
+  "replayEdge": { "label": "回放视频最长边上限（像素）", "default": 3840, "min": 256, "max": 4096, "schema": ["export_replay", "max_edge", "maximum"] },
+  "buildSteps": { "label": "单次 build 展开的步骤上限", "default": 400, "min": 1, "max": 5000 },
+  "buildBlocks": { "label": "单次 build 写入的方块上限", "default": 300000, "min": 1, "max": 3000000 },
+  "analyzeCells": { "label": "analyze 单次检查的格子上限", "default": 500000, "min": 1000, "max": 5000000 },
+  "analyzeView": { "label": "analyze 视图输出的格数上限", "default": 12000, "min": 100, "max": 100000 }
 }

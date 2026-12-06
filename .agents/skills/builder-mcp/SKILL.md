@@ -1,6 +1,6 @@
 ---
 name: builder-mcp
-description: 用方块工坊的 Builder MCP 搭建、编辑、检查或导出 Minecraft 建筑。适用于操作编辑器场景、按 Mod ID 选方块、复制选区，以及交付 .nbt、.litematic 或基岩版 .mcstructure 文件。
+description: 用方块工坊的 Builder MCP 搭建、编辑、检查或导出 Minecraft 建筑。适用于操作编辑器场景、按 Mod ID 选方块、用 build 程序化搭建整座建筑并自检、复制选区，以及交付 .nbt、.litematic 或基岩版 .mcstructure 文件。
 ---
 
 # Builder MCP
@@ -18,6 +18,14 @@ description: 用方块工坊的 Builder MCP 搭建、编辑、检查或导出 Mi
 - 坐标是整数 `[x,y,z]`，+X 朝东、+Y 朝上、+Z 朝南。`fill_box`、`remove_box` 和 `select_box` 的 `from`、`to` 都包含端点。地基、墙和柱子可用 `fill_box`，例如 `{"from":[0,0,0],"to":[6,0,4],"state":"minecraft:stone_bricks"}`。`hollow: true` 填外壳并清空内部。
 - 零散细节用 `set_blocks` 批量放置。默认每次最多 100,000 条，实际以客户端读取的工具参数上限为准，`state: null` 可删除对应格。楼梯等有朝向的方块可传 `{"blocks":[{"pos":[3,0,-1],"state":{"name":"minecraft:stone_brick_stairs","properties":{"facing":"south","half":"bottom"}}}]}`。
 - 重复构件用 `select_box`、`copy_selection {}`、`paste_selection`。`origin` 是副本包围盒的最小角。粘贴覆盖副本所占的格，副本的空格保留目标内容。用 `transform_selection` 移动、旋转或缩放选区，指定旋转和尺寸时先旋转。误操作可用 `undo_redo {"action":"undo"}` 撤销最近一次编辑。
+
+## 程序化搭建
+
+- 整座建筑用 `build` 一次提交多步，不要逐块摆放。`list_build_steps {}` 只返回目录，按目录里的 id 逐节读取，如 `{"section":"procedure"}` 读程序语法、`{"section":"steps.walls"}` 读墙的步骤；也可传 `{"op":"walls"}` 查单个步骤的参数。程序是 `{"procedure":{"steps":[…]}}`，每步形如 `{"op":"walls","id":"shell",…}`；`repeat` 循环、`templates` 模板和 `@part.anchor` 引用的写法见 `procedure` 节。先用 `{"procedure":…,"dry_run":true}` 看清将写入的内容。
+- 用 `levels` 和 `grid` 命名标高与轴线，后续步骤从它们起算，如 `"y": "@level:ground + 1"`、`"@grid:B"`。楼板铺在标高处，墙从楼板的上一行砌起，门窗才会落在正确的行上。后面的步骤若把门覆盖，`build` 会报错并提示调整。
+- 给之后要重建或引用的步骤加 `id`。`get_model {}` 列出部件、完好程度和包围盒，`{"part":"shell"}` 读取它的锚点，如 `min`、`center`、`top_y` 和门所在的 `door`。改动方案后，用相同的步骤加 `{"only":["shell"]}` 只重建该部件；`edit_model {"action":"remove","parts":["shell"]}` 拆除部件并还原它占据之前的方块。
+- 屋顶、穹顶、拱、楼梯、`solid` 和 `surface` 由编译器转成楼梯、半砖和整块，不要把曲面体素化。墙、栅栏、玻璃板和楼梯拐角会按原版规则自动连接。
+- 搭建后用 `analyze` 自检：`{"check":"enclosure"}` 看房间是否围合，`{"check":"connected"}` 看结构是否连成一体，`{"check":"clearance","at":65}` 看能否通行，`plan`、`section`、`elevation` 以字符视图核对位置，再用 `capture_screenshot` 看效果。
 
 ## 检查和交付
 

@@ -12,7 +12,7 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     net::{Ipv4Addr, TcpListener},
     num::NonZeroU16,
@@ -238,7 +238,7 @@ struct McpServer {
 impl ServerHandler for McpServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Use the available tools to inspect or edit the active Minecraft project. Coordinates are integer [x, y, z] Minecraft cells. Use get_scene and search_palette for context, render_block_states for block previews, and capture_screenshot to inspect the live viewport. Block edits are undoable in the editor.")
+            .with_instructions("Use the available tools to inspect or edit the active Minecraft project. Coordinates are integer [x, y, z] Minecraft cells. Start from get_scene and search_palette. For anything larger than a few blocks, build it with build: one procedure of ordered steps, checked as a whole before it is written as one undoable change. list_build_steps describes the steps and the procedure syntax: it returns a table of contents, and one section is read at a time with the section argument. Steps with an id become parts of the building model: get_model reads them, build(only) rebuilds one, and edit_model removes it. analyze reports on the result as text: counts, ASCII plans, sections and elevations, enclosed rooms and headroom. Use render_block_states for block previews and capture_screenshot to inspect the live viewport. Block edits are undoable in the editor.")
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
@@ -309,6 +309,11 @@ impl ServerHandler for McpServer {
                         .collect::<Result<Vec<_>, _>>()
                 })
                 .map(CallToolResult::success),
+            ("analyze", Ok(value)) => match value.get("report").and_then(Value::as_str) {
+                // A report is laid out as text for reading, so it goes out as it is rather than as JSON.
+                Some(report) => Ok(CallToolResult::success(vec![ContentBlock::text(report)])),
+                None => Err("The editor returned no report.".into()),
+            },
             (_, reply) => reply.map(CallToolResult::structured),
         };
         Ok(result
@@ -344,10 +349,34 @@ fn load_tools() -> Vec<Tool> {
         .iter()
         .map(|item| {
             let mut item = item.clone();
-            item["inputSchema"]["$defs"] = specification["$defs"].clone();
+            // Each tool carries only the definitions its own schema cites.
+            let mut cited = BTreeSet::new();
+            cite_definitions(&item["inputSchema"], &mut cited);
+            let mut definitions = serde_json::Map::new();
+            for name in cited {
+                let definition = specification["$defs"]
+                    .get(&name)
+                    .unwrap_or_else(|| panic!("MCP tool definition {name}"));
+                definitions.insert(name, definition.clone());
+            }
+            item["inputSchema"]["$defs"] = Value::Object(definitions);
             serde_json::from_value(item).expect("MCP tool definition")
         })
         .collect()
+}
+
+/// Collects the names under "#/$defs/" that a schema cites, directly or inside nested schemas.
+fn cite_definitions(value: &Value, cited: &mut BTreeSet<String>) {
+    match value {
+        Value::String(text) => {
+            if let Some(name) = text.strip_prefix("#/$defs/") {
+                cited.insert(name.to_owned());
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| cite_definitions(item, cited)),
+        Value::Object(map) => map.values().for_each(|item| cite_definitions(item, cited)),
+        _ => {}
+    }
 }
 
 fn bind(port: NonZeroU16) -> Result<tokio::net::TcpListener, String> {
@@ -540,10 +569,13 @@ mod tests {
         assert_eq!(
             allowed,
             [
+                "analyze",
                 "capture_screenshot",
+                "get_model",
                 "get_replay_export",
                 "get_scene",
                 "list_blocks",
+                "list_build_steps",
                 "render_block_states",
                 "search_palette"
             ]
@@ -571,6 +603,41 @@ mod tests {
         assert!(state.tool_error(import).is_none());
         state.preferences.access = Access::ReadOnly;
         assert!(state.tool_error(import).unwrap().contains("read-only"));
+    }
+
+    #[test]
+    fn every_tool_carries_just_the_definitions_its_schema_cites() {
+        let tools = load_tools();
+        let mut cited = BTreeSet::new();
+        for tool in &tools {
+            let schema = &tool.input_schema;
+            cited.clear();
+            schema
+                .values()
+                .for_each(|value| cite_definitions(value, &mut cited));
+            let definitions = schema.get("$defs").and_then(Value::as_object);
+            let carried: BTreeSet<String> =
+                definitions.expect("definitions").keys().cloned().collect();
+            assert_eq!(carried, cited, "{}", tool.name);
+            assert!(definitions.unwrap().values().all(Value::is_object));
+        }
+        let carried = |tool: &Tool| {
+            let mut names: Vec<String> = tool
+                .input_schema
+                .get("$defs")
+                .and_then(Value::as_object)
+                .expect("definitions")
+                .keys()
+                .cloned()
+                .collect();
+            names.sort_unstable();
+            names
+        };
+        let tools = load_tools();
+        let set_blocks = tools.iter().find(|tool| tool.name == "set_blocks").unwrap();
+        assert_eq!(carried(set_blocks), ["blockEntity", "cell", "state"]);
+        let build = tools.iter().find(|tool| tool.name == "build").unwrap();
+        assert!(carried(build).is_empty());
     }
 
     #[test]

@@ -94,6 +94,11 @@ npm run tauri dev
 | 录制操作和导出回放 | `start_recording`、`stop_recording`、`export_replay`、`get_replay_export` |
 | 预览方块状态 | `render_block_states` |
 | 导出建筑 | `export_structure` |
+| 查询构建步骤与程序语法 | `list_build_steps` |
+| 程序化搭建，一次调用提交多步 | `build` |
+| 审计建筑：统计、定位、视图、围合、连通、净空 | `analyze` |
+| 读取部件台账，导出模型 | `get_model` |
+| 拆除部件，导入或清空模型 | `edit_model` |
 
 `search_palette` 可传 `"mod_id": "minecraft"` 只查原版方块，也可以同时传 `query` 搜索名称。
 
@@ -138,3 +143,30 @@ MCP 写入或预览旗帜时可传入 `blockEntity` 和旗帜状态。拼图方�
 ```
 
 普通箱子、陷阱箱和铜箱子可在右侧设置战利品表，数据随 Java `.nbt` 和 `.litematic` 保存。MCP 的 `set_blocks` 可传入 `blockEntity: {"lootTable":"minecraft:chests/simple_dungeon","lootTableSeed":"9223372036854775807"}`。种子用有符号 64 位十进制字符串表示，省略或设为 `"0"` 时由游戏随机生成。
+
+### 程序化搭建
+
+`list_build_steps` 分节说明 27 个构建步骤和程序语法：无参数时只返回目录和逐节阅读的提示，传 `section`（目录里的 id，如 `procedure`、`steps.walls`）读一节，传 `op` 查单个步骤。`build` 用一次调用提交一段程序：`steps` 的每一步是 `{"op": "walls", "id": "shell", …参数}`，`repeat` 让一步循环执行，`use` 调用 `templates` 中定义的模板。步骤依次执行，后面的步骤用 `@part.anchor`、`@level:NAME`、`@grid:LABEL` 和循环变量从前面的结果起算。全部步骤通过检查后才作为一次修改写入，任何一步出错都不会留下半成品；`dry_run: true` 只返回将要写入的内容。
+
+```json
+{
+  "procedure": {
+    "steps": [
+      { "op": "levels", "levels": { "ground": 64 } },
+      { "op": "floor", "id": "floor", "from": [0, 0], "to": [8, 6], "y": "@level:ground", "material": "oak_planks" },
+      { "op": "walls", "id": "shell", "from": "@floor.min_xz", "to": "@floor.max_xz", "y": "@level:ground + 1", "height": 4, "material": "cobblestone", "openings": [{ "side": "south", "at": 4 }] },
+      { "op": "roof", "id": "roof", "from": "@shell.min_xz", "to": "@shell.max_xz", "y": "@shell.top_y + 1", "material": "oak_planks" }
+    ]
+  }
+}
+```
+
+楼板铺在楼层标高处，墙从楼板的上一行砌起，门窗才会落在正确的行上。后面的步骤若把门覆盖，`build` 会报错并提示调整顺序。
+
+带 `id` 的步骤成为模型中的部件。`get_model` 列出各部件及其完好程度：`intact` 是仍按原样站立的格数，`covered` 是被后续部件覆盖的格数，其余是此后被改过的格数。传 `part` 读取部件的锚点，例如门所在的 `door`；传 `export` 得到可保存的模型文档。修改方案后，用相同的步骤加 `only` 重建指定部件，其余部分和手工修改保持不变。`edit_model` 的 `remove` 拆除部件并还原它占据之前的方块，`import` 载入导出的文档，`clear` 清空台账。打开或新建项目会清空台账。
+
+屋顶、穹顶、拱、楼梯和 `surface` 等曲面由编译器按每个半块的体积拟合为楼梯、半砖和整块。45° 屋面是连续的楼梯，较缓的坡由半砖和楼梯交替。墙、栅栏、玻璃板和楼梯拐角按原版方块更新的规则自动连接。
+
+`analyze` 以文本报告整个场景、某个部件或一个范围。`stats` 统计材料，`find` 定位方块，`plan`、`section`、`elevation` 画出字符视图，`enclosure` 检查房间是否围合，`connected` 检查结构是否连成一体，`clearance` 检查通行净空。
+
+`build` 默认每次最多展开 400 步、写入 30 万个方块，`analyze` 默认每次检查 50 万格、视图输出 12,000 格，均可在「偏好设置 → MCP → 调用超时与上限」调整。

@@ -1,9 +1,15 @@
-import { boundsOf, boxBetween, inBox, point } from './scene.js';
+import { boundsOf, boxBetween, inBox, point, stateKey } from './scene.js';
 import { blockEntityOf } from './block-entities.js';
+import { analyze } from './bim/analyze.js';
+import { modelOf, restoreModel, serializeModel } from './bim/model.js';
+import { planProcedure } from './bim/procedure.js';
+import { OPS, catalog as stepCatalog, section as buildSection, sections as buildSections } from './bim/ops/index.js';
 import specification from './mcp-tools.json' with { type: 'json' };
 import limitSettings from './mcp-limits.json' with { type: 'json' };
 
 const defaultLimits = Object.fromEntries(Object.entries(limitSettings).map(([key, setting]) => [key, setting.default]));
+const partIds = model => [...model.parts.keys()];
+const nameParts = ids => ids.map(id => `"${id}"`).join(', ');
 
 const readOnlyTools = new Set(specification.tools.filter(tool => tool.annotations.readOnlyHint).map(tool => tool.name));
 
@@ -102,6 +108,78 @@ export function editorMcp(activeScene, editor) {
       return editor.renderBlockStates(entries, follow_camera);
     },
     export_structure: ({ format }, scene) => editor.exportStructure(scene, format),
+    list_build_steps: ({ section, op } = {}) => {
+      if (section !== undefined && op !== undefined) throw new Error('Give either a section or an op, not both.');
+      if (op !== undefined) {
+        if (typeof op !== 'string' || !OPS.has(op)) throw new Error(`There is no build step ${JSON.stringify(op ?? '')}. Steps: ${[...OPS.keys()].join(', ')}.`);
+        return stepCatalog().find(step => step.op === op);
+      }
+      if (section !== undefined) {
+        if (typeof section !== 'string') throw new Error('section must be a string.');
+        const found = buildSection(section);
+        if (!found) throw new Error(`There is no section ${JSON.stringify(section)}. Sections: ${buildSections().map(entry => entry.section).join(', ')}.`);
+        return found;
+      }
+      return {
+        sections: buildSections(),
+        note: 'The step library is too long to return in one go, so it comes in sections. Read it one section at a time: call list_build_steps with { section: "<id>" }, starting with "procedure" for the syntax and the step sections for the steps you need. A single step can also be read with { op: "<name>" }.',
+      };
+    },
+    build: async ({ procedure, dry_run = false, only }, scene, { buildSteps, buildBlocks }) => {
+      if (typeof dry_run !== 'boolean') throw new Error('dry_run must be a boolean.');
+      if (only !== undefined && (!Array.isArray(only) || !only.length || only.some(id => typeof id !== 'string'))) throw new Error('only must be a list of part ids.');
+      const model = modelOf(scene);
+      const plan = planProcedure(procedure, { model, scene, catalog: editor.catalog(), limits: { steps: buildSteps, blocks: buildBlocks }, only, dryRun: dry_run });
+      if (dry_run) return { ...plan.summary(), blockCount: scene.blocks.size };
+      const catalog = editor.catalog();
+      const changes = await scene.setBlocks(plan.entries.map(([x, y, z, state]) => ({ pos: [x, y, z], state })), state => catalog.state(state));
+      plan.commit();
+      return { ...plan.summary(), changes, blockCount: scene.blocks.size };
+    },
+    analyze: (query, scene, { analyzeCells, analyzeView }) => ({
+      report: analyze(scene, query, { model: modelOf(scene), limits: { cells: analyzeCells, view: analyzeView } }),
+    }),
+    get_model: ({ part, export: full = false }, scene) => {
+      const model = modelOf(scene);
+      if (part !== undefined) {
+        if (typeof part !== 'string') throw new Error('part must be the id of a part.');
+        const found = model.parts.get(part);
+        if (!found) throw new Error(`There is no part "${part}". Parts: ${partIds(model).join(', ') || 'none'}.`);
+        return { id: found.id, op: found.op, blocks: found.at.size, ...model.standing(found, scene), box: found.box, anchors: found.anchors, input: found.input, variables: found.variables };
+      }
+      const summary = {
+        levels: [...model.levels.values()],
+        axes: [...model.axes.values()],
+        parts: [...model.parts.values()].map(one => ({ id: one.id, op: one.op, blocks: one.at.size, ...model.standing(one, scene), box: one.box ? [one.box.min, one.box.max] : null })),
+      };
+      return full ? { ...summary, model: serializeModel(model) } : summary;
+    },
+    edit_model: async ({ action, parts, model: document }, scene) => {
+      const model = modelOf(scene);
+      if (action === 'clear') {
+        const cleared = model.parts.size;
+        for (const table of [model.levels, model.axes, model.parts, model.claims, model.baseline]) table.clear();
+        return { cleared, parts: [] };
+      }
+      if (action === 'import') {
+        restoreModel(model, document);
+        return { parts: partIds(model), levels: [...model.levels.keys()], axes: [...model.axes.keys()] };
+      }
+      if (action === 'remove') {
+        if (!Array.isArray(parts) || !parts.length || parts.some(id => typeof id !== 'string')) throw new Error('remove needs parts, the ids of the parts to take out.');
+        const unknown = parts.filter(id => !model.parts.has(id));
+        if (unknown.length) throw new Error(`There is no part ${nameParts(unknown)}. Parts: ${partIds(model).join(', ') || 'none'}.`);
+        const entries = [...model.restoresFor(parts)].filter(([key, state]) => {
+          const current = scene.blocks.get(key)?.state ?? null;
+          return (current ? stateKey(current) : null) !== (state ? stateKey(state) : null);
+        }).map(([key, state]) => ({ pos: key.split(',').map(Number), state }));
+        const catalog = editor.catalog();
+        const changes = entries.length ? await scene.setBlocks(entries, state => catalog.state(state)) : 0;
+        for (const id of parts) model.release(id);
+        return { removed: parts, changes, parts: partIds(model) };
+      }
+      throw new Error('action must be remove, import or clear.');
+    },
   };
   return async (name, args, limits = defaultLimits) => {
     if (!Object.hasOwn(handlers, name)) throw new Error(`Unknown tool ${name}`);
@@ -113,9 +191,11 @@ export function editorMcp(activeScene, editor) {
     const scene = activeScene();
     if (!readOnlyTools.has(name)) scene.assertIdle();
     const run = () => handlers[name](args, scene, limits);
-    if (['set_blocks', 'fill_box', 'remove_box', 'paste_selection', 'transform_selection'].includes(name)) {
+    if (['set_blocks', 'fill_box', 'remove_box', 'paste_selection', 'transform_selection', 'build', 'edit_model'].includes(name)) {
+      const revision = scene.revision;
       const result = await (editor.editScene ? editor.editScene(run) : run());
-      editor.status('MCP 修改了场景');
+      // A dry run, or an edit of the ledger alone, leaves the scene as it is and says nothing.
+      if (scene.revision !== revision) editor.status('MCP 修改了场景');
       return result;
     }
     return run();

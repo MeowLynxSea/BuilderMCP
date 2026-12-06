@@ -47,8 +47,10 @@ export function stateOf(input) {
   return entries.length ? { name, properties: Object.fromEntries(entries) } : { name };
 }
 
+// One key for a state however its properties are ordered, as a planned state and the placed one may differ in that.
 export function stateKey({ name, properties }) {
-  return properties ? `${name}[${Object.entries(properties).map(pair => pair.join('=')).join(',')}]` : name;
+  const entries = Object.entries(properties ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  return entries.length ? `${name}[${entries.map(pair => pair.join('=')).join(',')}]` : name;
 }
 
 function sameState(a, b) {
