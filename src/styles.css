@@ -3,12 +3,14 @@
  *
  * 共享设计语言（token / 主题 / 动效 / 共享控件 / 浮层组件）全部在
  * ./design-system.css；本文件只放 Builder MCP 特有的部分：窗口背景层、
- * 标题栏拖拽带、浮起的主工作区面板、方块库 / 三维视图 / 检查器、状态栏。
+ * 标题栏拖拽带、画布卡片、方块库 / 三维视图 / 检查器、状态栏。
  *
- * Elevation（与 Termii 同一结构）：
- *   L0 基底面 .app-shell —— 实底 --bg；标题栏透明铺其上，不画分割线。
- *   L1 内容面板 .main-view —— 唯一抬升的容器：--bg-elev + 圆角 + 留缝，
- *      深度不给阴影（阴影是浮层专属）。
+ * Elevation（画布为核）：
+ *   L0 窗口框 .app-shell —— 实底 --bg，材质档换成整圈玻璃；标题栏、
+ *      标签页、工具栏、状态栏、方块库、检查器都落在这层上，不再另起
+ *      一块浮起面板。
+ *   L1 画布卡片 .viewport —— 唯一抬升的实底面：圆角 + 发丝环 + 轻投影，
+ *      四周留缝让窗口框透出来。
  * ============================================================ */
 
 @import "./design-system.css";
@@ -32,41 +34,49 @@
 :root {
   /* 与设置默认值（uiFontSize = 14）一致；首帧用，挂载后由 appearance.js 覆盖 */
   --font-size: 14px;
-  /* 主工作区面板与窗口边缘的留缝：露出 L0 基底面 */
-  --ws-gap: 6px;
+  /* 画布卡片与窗口框之间的留缝：材质从缝里透出来 */
+  --canvas-gap: 10px;
+  /* 标题栏拖拽带高度；全屏时收成一行标签页 */
+  --titlebar-h: 44px;
+  --titlebar-h-compact: 34px;
   --font-ui: "Inter Variable", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* 三维视图内的实色：供 canvas 绘制读取（THREE.Color 只接受十六进制） */
-  --vp-grid-fine: #2a2c30;
-  --vp-grid-major: #45484e;
-  --vp-center: #1f2125;
-  --vp-edge: #0e0f11;
-  --vp-label: #1a1c1f;
+  /* 三维视图内的实色：供 canvas 绘制读取（THREE.Color 只接受十六进制）。
+     画布卡片是整窗唯一的抬升面：整张渐变都要亮过窗口框，才立得住。 */
+  --surface-chip: #2e333a;
+  --vp-grid-fine: #383d44;
+  --vp-grid-major: #565a62;
+  --vp-center: #22262b;
+  --vp-edge: #1a1d21;
+  --vp-label: #22262b;
 }
 :root[data-theme="light"] {
-  --vp-grid-fine: #dcdce0;
-  --vp-grid-major: #b9bac1;
-  --vp-center: #f1f1f3;
-  --vp-edge: #e4e4e7;
+  --surface-chip: #e9ebef;
+  --vp-grid-fine: #d3d5da;
+  --vp-grid-major: #aeb1b8;
+  --vp-center: #ffffff;
+  --vp-edge: #eaecf0;
   --vp-label: #ffffff;
 }
 :root[data-theme="midnight"] {
-  --vp-grid-fine: #16181b;
-  --vp-grid-major: #34373d;
-  --vp-center: #0d0f12;
-  --vp-edge: #000000;
-  --vp-label: #0a0b0d;
+  --surface-chip: #1b1f25;
+  --vp-grid-fine: #24282d;
+  --vp-grid-major: #454b53;
+  --vp-center: #101317;
+  --vp-edge: #0a0c0f;
+  --vp-label: #101317;
 }
 :root[data-theme="sepia"] {
-  --vp-grid-fine: #dccfb4;
-  --vp-grid-major: #bfae8e;
-  --vp-center: #f1e7d1;
-  --vp-edge: #e6dac0;
-  --vp-label: #faf5e8;
+  --surface-chip: #f1e8d6;
+  --vp-grid-fine: #d6c8ac;
+  --vp-grid-major: #b5a180;
+  --vp-center: #fdf9ef;
+  --vp-edge: #f6efdf;
+  --vp-label: #fdf9ef;
 }
 
-/* ============ 基底面与主工作区面板 ============ */
+/* ============ 窗口框与画布卡片 ============ */
 
 .app-shell {
   position: relative;
@@ -81,27 +91,21 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  margin: calc(44px + var(--ws-gap)) var(--ws-gap) var(--ws-gap) 0;
-  border-radius: var(--radius-lg);
-  background: var(--bg-elev);
+  /* 只让开标题栏拖拽带，其余贴到窗口边缘：窗口框没有外框 */
+  margin-top: var(--titlebar-h);
   overflow: hidden;
-  transition: background-color var(--motion-transition-base);
+  background: transparent;
 }
 
-/* 磨砂材质：根面唯一 blur 载体；面板是 62% --bg-elev 玻璃 + 顶缘高光 */
+/* 磨砂材质：根面唯一 blur 载体，整窗一圈玻璃；画布卡片是唯一的实底面 */
 :root[data-material="frosted"] .app-shell {
   background: color-mix(in srgb, var(--bg) 72%, transparent);
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 }
-:root[data-material="frosted"] .main-view {
-  background: var(--glass-surface);
-  box-shadow: inset 0 1px 0 var(--glass-edge-light);
-}
-:root[data-material="frosted"] :is(.theme-card, .row-item, .tile[aria-pressed="true"], .t-tab.active, .selected-block-card) {
+:root[data-material="frosted"] :is(.theme-card, .row-item, .tile[aria-pressed="true"], .selected-block-card) {
   background: var(--glass-surface);
 }
-:root[data-material="frosted"] .t-tab.active { background: var(--glass-surface-deep); }
 
 /* 实时背景：系统模糊窗口后面的内容，窗口内没有可采样的背景层，
    面层只负责让结果透出来。 */
@@ -111,25 +115,17 @@
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-:root[data-bg-mode="live"] .main-view {
-  background: var(--glass-surface);
-  box-shadow: inset 0 1px 0 var(--glass-edge-light);
-}
-
-/* 实时档：浮在面板上的卡片改用玻璃面，不各铺实底 */
-:root[data-bg="on"] :is(.canvas-hints, .help-button, .view-presets, .selected-block-card) {
-  background: var(--glass-surface);
-}
 
 /* ============ 标题栏拖拽带 ============
  * macOS：44px 拖拽带，左端 78px 让位系统红绿灯；Windows / Linux：同一条
- * 带即自绘标题栏，左端留常规内距，右端是窗口控制按钮组。 */
+ * 带即自绘标题栏，左端留常规内距，右端是窗口控制按钮组。
+ * 标签页行并入这条带：标题栏、标签页、工具栏、状态栏同属窗口框一层。 */
 .drag-region {
   position: fixed;
   top: 0;
   left: 0;
   right: 0;
-  height: 44px;
+  height: var(--titlebar-h);
   z-index: var(--t-z-drag-region);
   padding-left: 12px;
   display: flex;
@@ -139,31 +135,28 @@ html.mac .drag-region { padding-left: 78px; }
 
 /* 控件对齐顶部 32px 带，与红绿灯同一水平线。 */
 .main-menus,
-.titlebar-tools,
-.drag-title {
+.titlebar-tools {
   height: 32px;
   display: flex;
   align-items: center;
 }
 .main-menus { gap: 1px; min-width: 0; }
 .drag-region .dropdown { display: flex; height: 100%; }
-/* 文档窗口标题居中：项目名加「已编辑」。 */
-.drag-title {
-  position: absolute;
-  left: 50%;
-  translate: -50% 0;
-  max-width: 36vw;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--fs-title);
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  color: var(--fg-dim);
-  pointer-events: none;
+/* 标签页行：吃掉菜单与右侧工具之间的空白，多余的标签横向滚动 */
+.drag-region > .t-tabs {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  align-items: center;
+  padding-left: 10px;
 }
+/* 标签页是窗口框的一部分，用中性表面表示选中，不做成第二张卡片 */
+:root .drag-region .t-tab { color: var(--fg-dim); }
+:root .drag-region .t-tab:hover { background: var(--bg-hover); color: var(--fg); }
+:root .drag-region .t-tab.active { background: var(--bg-active); color: var(--fg); box-shadow: none; }
+:root .drag-region .t-tab.active svg { color: var(--fg-dim); }
 /* 标题栏菜单触发钮：比图标钮宽，带横向内距 */
-.titlebar-menu { width: auto; padding: 0 9px; font-family: inherit; font-size: var(--fs-title); font-weight: 500; }
+.titlebar-menu { width: auto; padding: 0 9px; font-family: inherit; font-size: var(--fs-title); font-weight: 500; color: var(--fg); }
 .titlebar-menu[aria-expanded="true"] { background: var(--bg-active); color: var(--fg); }
 .titlebar-tools {
   flex-shrink: 0;
@@ -175,6 +168,8 @@ html.mac .drag-region { padding-left: 78px; }
 .titlebar-tools .btn { height: 28px; padding: 0 11px; gap: 5px; font-size: var(--fs-title); }
 .titlebar-tools .btn .chevron { width: 13px; height: 13px; opacity: 0.8; }
 .titlebar-tools .dropdown { align-items: center; }
+/* 右侧图标钮：窗口框上的控件要看得清 */
+.titlebar-tools .titlebar-btn:not(.wc-btn) { color: var(--fg); }
 /* 最右一颗按钮的气泡右对齐，避免探出窗口右缘 */
 .titlebar-tools .titlebar-btn:last-child::after,
 .window-controls .titlebar-btn::after {
@@ -196,9 +191,11 @@ html.mac .drag-region { padding-left: 78px; }
 html.maximized .maximize-icon { display: none; }
 html.maximized .restore-icon { display: block; }
 
-/* 全屏：拖拽带整体让位，面板只回收 44px 占位 */
-.app-shell.fullscreen .drag-region { display: none; }
-.app-shell.fullscreen .main-view { margin-top: var(--ws-gap); }
+/* 全屏：菜单与右侧工具收起，只留一行标签页 */
+.app-shell.fullscreen .drag-region { height: var(--titlebar-h-compact); }
+.app-shell.fullscreen .main-menus,
+.app-shell.fullscreen .titlebar-tools { display: none; }
+.app-shell.fullscreen .main-view { margin-top: var(--titlebar-h-compact); }
 
 /* 菜单浮层由 .ctx-menu 提供外观；位置由 header-menus.js 写入 */
 .menu { width: max-content; min-width: 224px; max-width: min(300px, calc(100vw - 16px)); }
@@ -206,15 +203,8 @@ html.maximized .restore-icon { display: block; }
 .menu .ctx-detail { margin-left: auto; }
 .menu[hidden] { display: none !important; }
 
-/* ============ 工作区顶栏（项目标签页）============ */
+/* ============ 项目标签页 ============ */
 
-.workbar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  min-height: 42px;
-  padding: 4px 10px;
-}
 .project-tabs { flex: 1; }
 .project-tab-select {
   /* 图标、名称、未保存圆点在按钮内垂直居中排成一行 */
@@ -250,8 +240,7 @@ html.maximized .restore-icon { display: block; }
   isolation: isolate;
 }
 .library, .inspector { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.library { border-right: 1px solid var(--hairline); }
-.inspector { border-left: 1px solid var(--hairline); }
+/* 侧栏直接落在窗口框上：与画布卡片之间靠留缝分开，不画分割线 */
 .library-top { flex: none; padding: 0 12px 12px; }
 .panel-heading {
   display: flex;
@@ -417,15 +406,23 @@ html.maximized .restore-icon { display: block; }
 
 /* ============ 三维视图 ============ */
 
-.editor { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
+/* 中间操作区 = 工具栏 + 画布卡片。
+   两者左右与画布卡片对齐，与侧栏之间留出材质缝；卡片是这一层唯一的实体。 */
+.editor {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  row-gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0 var(--canvas-gap) var(--canvas-gap);
+}
 .viewbar {
-  min-height: 44px;
+  min-height: 40px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 8px;
-  padding: 5px 10px;
-  border-bottom: 1px solid var(--hairline);
+  padding: 6px 2px;
 }
 .view-actions { display: flex; align-items: center; gap: 1px; }
 .view-actions:last-child { margin-left: auto; }
@@ -436,17 +433,15 @@ html.maximized .restore-icon { display: block; }
 .toolbar-divider { display: inline-block; width: 1px; height: 18px; margin: 0 3px; background: var(--hairline); }
 .view-actions[inert], .view-actions [inert] { opacity: 0.4; }
 
+/* 画布卡片：窗口框里唯一的实底面 */
 .viewport {
   position: relative;
   isolation: isolate;
   overflow: hidden;
+  border-radius: var(--radius-lg);
   background: radial-gradient(ellipse at 53% 44%, var(--vp-center), var(--vp-edge) 100%);
+  box-shadow: var(--shadow-canvas), 0 0 0 0.5px var(--hairline-strong);
   transition: background var(--motion-transition-base);
-}
-:root[data-bg="on"] .viewport {
-  background: radial-gradient(ellipse at 53% 44%,
-    color-mix(in srgb, var(--vp-center) 62%, transparent),
-    color-mix(in srgb, var(--vp-edge) 62%, transparent) 100%);
 }
 .viewport > canvas { display: block; width: 100%; height: 100%; position: absolute; inset: 0; touch-action: none; }
 .viewport[inert] :is(.view-presets, .canvas-hints, .help-button) { visibility: hidden; }
@@ -492,6 +487,12 @@ html.maximized .restore-icon { display: block; }
   transition: background-color var(--motion-transition-base);
 }
 .help-button:hover:not(:disabled) { background: var(--bg-hover); }
+
+/* 画布上的浮层（提示条 / 帮助 / 投影切换）压在卡片之上：独立的一档面 + 发丝环 */
+.viewport :is(.canvas-hints, .help-button, .view-presets) {
+  background: var(--surface-chip);
+  box-shadow: var(--shadow-float), 0 0 0 0.5px var(--hairline);
+}
 
 /* ============ 检查器 ============ */
 
@@ -570,6 +571,7 @@ html.maximized .restore-icon { display: block; }
 
 /* ============ 状态栏 ============ */
 
+/* 状态栏是窗口框的一部分：与画布卡片之间不画分割线，靠卡片阴影分开 */
 .statusbar {
   flex: none;
   display: flex;
@@ -578,7 +580,6 @@ html.maximized .restore-icon { display: block; }
   gap: 8px;
   height: 28px;
   padding: 0 12px;
-  border-top: 1px solid var(--hairline);
   color: var(--fg-dim);
   font-size: var(--fs-caption);
 }
@@ -774,7 +775,7 @@ dialog.st-card { width: min(740px, calc(100vw - 48px)); height: min(560px, 85vh)
 /* ============ 窄宽度 ============ */
 
 @media (max-width: 1200px) {
-  .viewbar { column-gap: 4px; padding-inline: 8px; }
+  .viewbar { column-gap: 4px; padding-inline: 2px; }
   .view-actions { gap: 0; }
   .view-actions .icon-btn { width: 24px; height: 26px; }
   .view-actions .view-preset { width: auto; padding: 0 6px; }
@@ -788,7 +789,6 @@ dialog.st-card { width: min(740px, calc(100vw - 48px)); height: min(560px, 85vh)
   .workspace { grid-template-columns: 168px minmax(0, 1fr) 184px; }
   .palette { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .drag-region { padding-left: 8px; }
-  .drag-title { display: none; }
   .edition, .viewport-fps { display: none; }
 }
 @media (max-width: 560px) {
@@ -804,7 +804,8 @@ dialog.st-card { width: min(740px, calc(100vw - 48px)); height: min(560px, 85vh)
 html.hosted .drawer-backdrop { display: none; }
 /* 侧栏抽屉开关只在 DSH 侧栏的窄宽度布局里出现。 */
 .hosted-drawers { display: none; }
-html.hosted .main-view { box-shadow: 0 0 0 0.5px var(--hairline); }
+/* 主视图已透明：跟宿主页面之间的界线挪到窗口框外沿 */
+html.hosted .app-shell { box-shadow: 0 0 0 0.5px var(--hairline); }
 
 @media (max-width: 900px) {
   html.hosted .hosted-drawers { display: flex; }

@@ -1178,9 +1178,6 @@ function renderProjectTabs() {
   });
   if (tabs.children.length !== items.length || items.some((item, i) => item !== tabs.children[i])) tabs.replaceChildren(...items);
   activeProject.controls.item.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  // 工具栏居中的窗口标题沿用 macOS 文档窗口：项目名加「已编辑」。
-  const info = projectInfo(activeProject);
-  byId('window-title').textContent = info.dirty ? `${info.name} — 已编辑` : info.name;
 }
 
 // 三个平台的工具栏都是标题行：macOS 保留系统红绿灯，Windows 与 Linux 去掉边框后自绘窗口控制按钮。
