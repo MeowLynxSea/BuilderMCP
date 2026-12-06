@@ -509,7 +509,6 @@ html.mac .app-shell.fullscreen .drag-region { padding-left: 12px; }
 
 /* ============ 检查器 ============ */
 
-.inspector-title { flex: none; padding: 0 14px; min-height: 44px; }
 .inspector-scroll { flex: 1; overflow: auto; min-height: 0; }
 .inspector-section { padding: 12px 14px; border-bottom: 1px solid var(--hairline); }
 .inspector-section:last-child { border-bottom: 0; }
@@ -571,12 +570,29 @@ html.mac .app-shell.fullscreen .drag-region { padding-left: 12px; }
 .banner-layer { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; align-items: center; }
 .banner-layer select { grid-column: 1; }
 .banner-layer .icon-btn { grid-column: 2; grid-row: 1; }
-.selection-empty { padding: 14px 8px 12px; margin-top: 10px; animation: none; }
-.selection-empty strong { font-size: 14px; font-weight: 500; color: var(--fg-dim); }
-.selection-empty > span:not(.empty-icon) { font-size: var(--fs-caption); line-height: 1.5; }
-.scene-section { padding-top: 10px; }
-.scene-stats { margin: 0 0 8px; }
-.scene-stats dd { color: var(--fg); }
+.scene-section { padding-top: 12px; }
+/* 场景信息是只读概览：不用卡片底，用细分隔线的键值列表 */
+.scene-stats { margin: 6px 0 0; display: grid; }
+.scene-stats .stat {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--hairline);
+}
+.scene-stats .stat:first-child { border-top: 0; padding-top: 2px; }
+.scene-stats dt { flex: none; color: var(--fg-dim); font-size: var(--fs-caption); }
+.scene-stats dd {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.scene-stats .stat-lead dd { font-size: var(--fs-body); font-weight: 600; }
 .setting-note { font-size: var(--fs-caption); line-height: 1.5; color: var(--fg-dim); }
 .limit-warning { color: var(--amber); }
 .scene-warning { margin-top: 8px; }

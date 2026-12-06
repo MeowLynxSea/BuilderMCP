@@ -674,8 +674,7 @@ function updateScene(change = {}) {
   byId('selection-count').textContent = build.selection.size.toLocaleString();
   byId('copy-selection').disabled = !build.selection.size;
   byId('delete-selection').disabled = !build.selection.size;
-  byId('selection-empty').hidden = Boolean(build.selection.size);
-  byId('transform').hidden = !build.selection.size;
+  byId('selection-section').hidden = !build.selection.size;
   const selected = build.selected;
   renderSelectionState(selected);
   renderBlockEntity(selected.length === 1 ? selected[0] : null);

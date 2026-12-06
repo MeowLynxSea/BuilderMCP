@@ -220,6 +220,7 @@
             <span class="toolbar-divider"></span>
             <button class="icon-btn" id="copy-selection" title="复制选区 (Ctrl+C)" aria-label="复制选区" aria-keyshortcuts="Control+c Meta+c" disabled><i data-icon="copy"></i></button>
             <button class="icon-btn" id="paste-selection" data-tool="paste" title="粘贴选区 (Ctrl+V)" aria-label="粘贴选区" aria-keyshortcuts="Control+v Meta+v" aria-pressed="false" disabled><i data-icon="clipboard-paste"></i></button>
+            <button class="icon-btn" id="select-all" title="全选 (Ctrl+A)" aria-label="全选" aria-keyshortcuts="Control+a Meta+a" disabled><i data-icon="box-select"></i></button>
             <span class="toolbar-divider"></span>
             <button data-tool="select" class="icon-btn" title="选择 (V) · Shift 多选" aria-label="选择" aria-pressed="true"><i data-icon="mouse-pointer-2"></i></button>
             <button data-tool="place" class="icon-btn" title="放置 (P)" aria-label="放置" aria-pressed="false" disabled><i data-icon="plus"></i></button>
@@ -261,7 +262,6 @@
       </section>
 
       <aside class="inspector" aria-label="检查器">
-        <div class="panel-heading inspector-title"><h2><i data-icon="sliders-horizontal"></i>检查器</h2></div>
         <div class="inspector-scroll">
           <section class="inspector-section" id="selection-state" aria-labelledby="selection-state-title" hidden>
             <h3 id="selection-state-title" class="st-group-title"><i data-icon="box"></i>选中方块</h3>
@@ -272,13 +272,9 @@
             <p class="property-empty" id="selected-block-mixed" hidden>已选中多种方块</p>
             <div class="selection-state-fields" id="selection-state-fields"></div>
           </section>
-          <section class="inspector-section selection-section">
+          <section class="inspector-section selection-section" id="selection-section" hidden>
             <div class="section-heading"><h3 class="st-group-title"><i data-icon="scan-line"></i>选区变换</h3><span class="t-badge t-num" id="selection-count">0</span></div>
-            <div id="selection-empty" class="empty-state selection-empty">
-              <span class="empty-icon"><i data-icon="box-select"></i></span><strong>当前没有选区</strong><span>用选取工具在视图中选择方块</span>
-              <button class="btn btn-sm" id="select-all">选择全部</button>
-            </div>
-            <form id="transform" class="transform" hidden>
+            <form id="transform" class="transform">
               <fieldset><legend>原点</legend><div class="axis-inputs" id="transform-origin"></div></fieldset>
               <fieldset><legend>尺寸</legend><div class="axis-inputs" id="transform-size"></div></fieldset>
               <button type="submit" class="btn full"><i data-icon="move-3d"></i>应用移动和缩放</button>
@@ -298,11 +294,11 @@
           </section>
           <section class="inspector-section scene-section">
             <div class="section-heading"><h3 class="st-group-title"><i data-icon="layers"></i>场景</h3><button class="icon-btn icon-btn-sm" id="scene-settings" title="项目设置" aria-label="项目设置"><i data-icon="settings-2"></i></button></div>
-            <dl class="scene-stats row-table">
-              <div class="row-item"><dt class="row-label">方块总数</dt><dd class="row-detail" id="scene-count">0</dd></div>
-              <div class="row-item"><dt class="row-label">方块上限</dt><dd class="row-detail" id="scene-block-limit"></dd></div>
-              <div class="row-item"><dt class="row-label">包围盒尺寸</dt><dd class="row-detail" id="scene-bounds">—</dd></div>
-              <div class="row-item"><dt class="row-label">Java 版导出版本</dt><dd class="row-detail" id="minecraft-version">—</dd></div>
+            <dl class="scene-stats">
+              <div class="stat stat-lead"><dt>方块总数</dt><dd id="scene-count">0</dd></div>
+              <div class="stat"><dt>方块上限</dt><dd id="scene-block-limit"></dd></div>
+              <div class="stat"><dt>包围盒尺寸</dt><dd id="scene-bounds">—</dd></div>
+              <div class="stat"><dt>Java 版导出版本</dt><dd id="minecraft-version">—</dd></div>
             </dl>
             <p class="setting-note limit-warning scene-warning" id="scene-limit-warning" role="status" hidden>已超过方块上限。可删除方块或进行不增加总数的编辑。</p>
             <p class="setting-note limit-warning scene-warning" id="scene-performance-warning" role="status" hidden>场景超过 100 万方块，编辑和渲染可能卡顿。</p>
