@@ -169,7 +169,7 @@ html.mac .drag-region { padding-left: 78px; }
 .titlebar-tools .btn { height: 24px; padding: 0 8px; gap: 3px; font-size: var(--fs-body); }
 .titlebar-tools .btn .chevron { width: 10px; height: 10px; opacity: 0.8; }
 /* 右侧图标钮：窗口框上的控件要看得清 */
-.titlebar-tools .titlebar-btn:not(.wc-btn) { color: var(--fg); }
+.titlebar-tools .titlebar-btn { color: var(--fg); }
 /* 最右一颗按钮的气泡右对齐，避免探出窗口右缘 */
 .titlebar-tools .titlebar-btn:last-child::after,
 .window-controls .titlebar-btn::after {
@@ -177,14 +177,28 @@ html.mac .drag-region { padding-left: 78px; }
   right: 0;
   transform: none;
 }
+/* 窗口控制按钮组（Windows / Linux 无边框窗口）：自成一组贴标题栏最右端，
+   与 termii 同款规格——按钮 28×24、间距 2px、组右端留 10px 内距，
+   工具组也留 10px，两组之间自然隔开。macOS 用系统红绿灯，整组隐藏。 */
 .window-controls {
   height: 32px;
   display: flex;
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
+  padding-right: 10px;
 }
-.window-controls:not([hidden]) { display: flex; }
+/* [hidden] 必须能压过上面的 display:flex：macOS 上整组不出现 */
+.window-controls[hidden] { display: none; }
+/* 窗口控制键比标题栏图标钮小一圈（28×24），且用小圆角，
+   与 termii 的自绘窗口控制按钮一致。 */
+.window-controls .wc-btn {
+  width: 28px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+}
+/* 窗口控制图标是 Fluent 风格 10×10 细线，压过 .titlebar-btn 的 16px 通用规格 */
+.window-controls .wc-btn svg { width: 10px; height: 10px; }
 .wc-btn.wc-close:hover,
 .wc-btn.wc-close:focus-visible { background: #e81123; color: #fff; }
 .restore-icon { display: none; }

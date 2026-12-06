@@ -1202,17 +1202,27 @@ if (isMac) document.documentElement.classList.add('mac');
 
 const appWindow = desktop ? getCurrentWindow() : null;
 
-// 自绘最小化、最大化和关闭。
+// 自绘最小化、最大化和关闭（Windows / Linux 无边框窗口）。
 if (desktop && !isMac) {
   const root = document.documentElement;
+  const maximizeBtn = byId('window-maximize');
   byId('window-controls').hidden = false;
   byId('window-minimize').addEventListener('click', () => void appWindow.minimize());
-  byId('window-maximize').addEventListener('click', () => void appWindow.toggleMaximize());
+  maximizeBtn.addEventListener('click', () => void appWindow.toggleMaximize());
   // close() 仍会经过 onCloseRequested，未保存的修改照样会先询问。
   byId('window-close').addEventListener('click', () => void appWindow.close());
-  void appWindow.onResized(() => {
-    void appWindow.isMaximized().then(maximized => root.classList.toggle('maximized', maximized));
-  });
+  // 最大化 / 还原态同步：图标与气泡文案一起换（与 termii 同）。
+  const syncMaximized = async () => {
+    try {
+      const maximized = await appWindow.isMaximized();
+      root.classList.toggle('maximized', maximized);
+      const tip = maximized ? '还原' : '最大化';
+      maximizeBtn.dataset.tip = tip;
+      maximizeBtn.setAttribute('aria-label', tip);
+    } catch { /* is-maximized 不可用：保持当前图标即可 */ }
+  };
+  void appWindow.onResized(() => void syncMaximized());
+  void syncMaximized();
 }
 
 // 原生全屏时标题栏拖拽带整体让位，工作区面板顶到窗口上沿。
