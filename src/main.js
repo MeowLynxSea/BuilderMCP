@@ -14,13 +14,12 @@ import { initPreferences, registerPanel, requestCategory, showPreferences } from
 import { bindDialogs, closeDialog, openDialog, runningTask, toast } from './ui.js';
 import { blockEntityKind, defaultJigsaw, DYE_COLORS, MAX_BANNER_LAYERS } from './block-entities.js';
 import {
-  chooseStructureFiles, chooseStructureSavePath, configureMcp, connectMcp, decodeBase64, desktop, fileHost, fileInfo, hosted,
+  chooseStructureFiles, chooseStructureSavePath, configureMcp, connectMcp, decodeBase64, desktop, fileInfo,
   minecraftTranslations, PACK_ARCHIVE_FORMATS, packsOnDisk, readBrowserStructureFile, readStructureFile, safeFilename,
   saveFile, saveReplayFile, saveStructureFile, structureFileInfo, STRUCTURE_FORMATS,
 } from './desktop.js';
 import { editorMcp } from './editor-mcp.js';
 import { bindHeaderMenus } from './header-menus.js';
-import { mcpResourcePackSource } from './desktop.js';
 import { DEFAULT_LOCALE, ENGLISH_LOCALE, LOCALE_KEY, localeName, normalizeLocale } from './locales.js';
 import { dataVersionFor, minecraftVersionFor, MINECRAFT_RELEASES } from './minecraft-versions.js';
 import { ModelPreview } from './model-preview.js';
@@ -122,7 +121,7 @@ let lastRecording = null;
 let playback = null;
 let activeReplayExport = null;
 const replayExports = new Map();
-let mcp = { url: '', error: hosted ? '' : desktop ? '' : '请使用桌面应用启动 MCP 服务。' };
+let mcp = { url: '', error: desktop ? '' : '请使用桌面应用启动 MCP 服务。' };
 let viewport;
 const mcpAccessModes = {
   disabled: { label: '已禁用', note: '拒绝所有 MCP 工具调用。' },
@@ -1375,7 +1374,7 @@ function writeStructure(scene, path, format, overwrite, { preserveOrigin = true 
 
 async function writeProject(project, path, format, overwrite) {
   const { saved, revision, blockCount } = await writeStructure(project.scene, path, format, overwrite);
-  project.file = { path: fileHost ? saved.path : null, format: saved.format };
+  project.file = { path: desktop ? saved.path : null, format: saved.format };
   project.savedRevision = revision;
   if (project === activeProject) updateScene();
   else updateProjectTab(project);
@@ -1476,7 +1475,7 @@ function updateNames() {
 }
 
 async function loadOfficialLanguage() {
-  if (!fileHost || !officialVersion) return;
+  if (!desktop || !officialVersion) return;
   const version = officialVersion;
   const code = appSettings.locale;
   if (officialLanguages.has(code)) return;
@@ -1523,12 +1522,10 @@ const packSorter = Sortable.create(packList, {
 packMotion.addEventListener('change', ({ matches }) => packSorter.option('animation', matches ? 0 : 160));
 
 function updatePackControls() {
-  const canSort = fileHost && !packBusy && packs.size > 1;
+  const canSort = desktop && !packBusy && packs.size > 1;
   packSorter.option('disabled', !canSort);
   for (const button of packImportButtons) {
-    const folderOnly = button.dataset.packType === 'folder' || button.dataset.packType === 'archive-folder';
-    button.hidden = hosted && folderOnly;
-    button.disabled = packBusy || !fileHost || (hosted && folderOnly);
+    button.disabled = packBusy || !desktop;
   }
   for (const button of packList.querySelectorAll('.pack-reload, .pack-remove')) button.disabled = packBusy;
   for (const button of packList.querySelectorAll('.pack-handle')) button.disabled = !canSort;
@@ -1546,7 +1543,7 @@ function renderPacks() {
   if (!packs.size) {
     const message = document.createElement('p');
     message.className = 'palette-message';
-    message.textContent = packBusy ? '正在读取资源包…' : fileHost ? '尚未导入资源包' : '请在桌面应用中导入资源包';
+    message.textContent = packBusy ? '正在读取资源包…' : desktop ? '尚未导入资源包' : '请在桌面应用中导入资源包';
     packList.append(message);
   }
   for (const pack of listed.reverse()) {
@@ -1787,15 +1784,14 @@ function importMcpResourcePack({ path }) {
   return packAction(async () => {
     requireMcpPackImport();
     showPackProgress({ total: 1, name: fileInfo(path).filename, stage: '读取文件' });
-    const source = await mcpResourcePackSource(path);
     requireMcpPackImport();
-    const [{ id, name, kind, data }] = await importPacks([source]);
+    const [{ id, name, kind, data }] = await importPacks([path]);
     return { id, name, kind, blockStateCount: data.states.size };
   }, { propagateError: true });
 }
 
 async function loadPacks() {
-  if (!fileHost) return;
+  if (!desktop) return;
   await packAction(async () => {
     showPackProgress({ stage: '查找资源包' });
     for (const pack of await packsOnDisk.list()) packs.set(pack.id, pack);
@@ -1883,7 +1879,7 @@ async function openDroppedFiles(files) {
   for (const file of files) {
     const { filename, extension } = fileInfo(desktop ? file : file.name);
     if (STRUCTURE_FORMATS.includes(extension)) structures.push(file);
-    else if (fileHost && PACK_ARCHIVE_FORMATS.includes(extension)) archives.push(file);
+    else if (desktop && PACK_ARCHIVE_FORMATS.includes(extension)) archives.push(file);
     else unsupported.push(filename);
   }
   if (archives.length) await packAction(() => importPacks(archives));
@@ -1892,7 +1888,7 @@ async function openDroppedFiles(files) {
     closeDialog(byId('project-dialog'));
   }
   if (unsupported.length) {
-    const formats = fileHost ? '支持 ZIP、JAR、NBT 和 Litematic。' : '桌面应用可打开 MCStructure 和导入资源包。';
+    const formats = desktop ? '支持 ZIP、JAR、NBT 和 Litematic。' : '桌面应用可打开 MCStructure 和导入资源包。';
     handleError(new Error(`无法处理 ${unsupported.join('、')}。${formats}`));
   }
 }
@@ -1900,7 +1896,7 @@ async function openDroppedFiles(files) {
 async function registerFileDrop() {
   const hint = byId('file-drop-hint');
   const formats = STRUCTURE_FORMATS.map(format => '.' + format).join(' / ');
-  byId('file-drop-formats').textContent = fileHost ? '.zip / .jar · ' + formats : formats;
+  byId('file-drop-formats').textContent = desktop ? '.zip / .jar · ' + formats : formats;
   let queue = Promise.resolve();
   const drop = files => {
     hint.hidePopover();
@@ -2071,34 +2067,6 @@ for (const button of packImportButtons) {
   button.addEventListener('click', () => packAction(async () => {
     await importPacks(await packsOnDisk.choose(button.dataset.packType));
   }));
-}
-
-// DSH 侧栏的窄宽度布局：方块库和检查器改成抽屉，视口独占整行。
-if (hosted) {
-  const root = document.documentElement;
-  const workspace = document.querySelector('.workspace');
-  const backdrop = document.createElement('div');
-  backdrop.className = 'drawer-backdrop';
-  workspace.append(backdrop);
-  const toggles = { library: byId('toggle-library'), inspector: byId('toggle-inspector') };
-  const setDrawer = name => {
-    root.dataset.drawer = name || '';
-    for (const [key, button] of Object.entries(toggles)) button.setAttribute('aria-checked', String(key === name));
-  };
-  for (const [key, button] of Object.entries(toggles)) {
-    button.addEventListener('click', () => setDrawer(root.dataset.drawer === key ? '' : key));
-  }
-  backdrop.addEventListener('click', () => setDrawer(''));
-  paletteSearch.addEventListener('focus', () => {
-    if (matchMedia('(max-width: 900px)').matches) setDrawer('library');
-  });
-  document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && root.dataset.drawer) setDrawer('');
-  }, true);
-  document.addEventListener('click', event => {
-    if (root.dataset.drawer && event.target.closest?.('.library .tile')) setDrawer('');
-  }, true);
-  setDrawer('');
 }
 onClick('help', () => showPreferences('shortcuts'));
 
@@ -2306,7 +2274,7 @@ await guardWindowClose().catch(handleError);
 const restoringPacks = loadPacks();
 await registerFileDrop().catch(handleError);
 await restoringPacks;
-if (desktop || hosted) {
+if (desktop) {
   try {
     const editor = {
       projectInfo,

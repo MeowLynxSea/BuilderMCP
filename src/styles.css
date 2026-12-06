@@ -822,32 +822,3 @@ dialog.st-card { width: min(740px, calc(100vw - 48px)); height: min(560px, 85vh)
   .status-data { gap: 8px; }
   .coordinates { display: none; }
 }
-
-/* ============ DSH 侧栏：窄宽度下把方块库和检查器收成抽屉 ============ */
-
-html.hosted .drawer-backdrop { display: none; }
-/* 侧栏抽屉开关只在 DSH 侧栏的窄宽度布局里出现。 */
-.hosted-drawers { display: none; }
-/* 主视图已透明：跟宿主页面之间的界线挪到窗口框外沿 */
-html.hosted .app-shell { box-shadow: 0 0 0 0.5px var(--hairline); }
-
-@media (max-width: 900px) {
-  html.hosted .hosted-drawers { display: flex; }
-  html.hosted .workspace { position: relative; grid-template-columns: minmax(0, 1fr); }
-  html.hosted .library, html.hosted .inspector {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    z-index: 6;
-    width: min(300px, 88%);
-    border: 0;
-    transition: transform var(--motion-duration-base) var(--motion-ease-out);
-  }
-  html.hosted .library { left: 0; transform: translateX(-102%); box-shadow: var(--shadow-modal); }
-  html.hosted .inspector { right: 0; transform: translateX(102%); box-shadow: var(--shadow-modal); }
-  html.hosted[data-drawer='library'] .library,
-  html.hosted[data-drawer='inspector'] .inspector { transform: none; }
-  html.hosted .drawer-backdrop { position: absolute; inset: 0; z-index: 5; background: var(--mask); }
-  html.hosted[data-drawer='library'] .drawer-backdrop,
-  html.hosted[data-drawer='inspector'] .drawer-backdrop { display: block; }
-}

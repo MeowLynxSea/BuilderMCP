@@ -95,7 +95,7 @@ npm run tauri dev
 
 `search_palette` 可传 `"mod_id": "minecraft"` 只查原版方块，也可以同时传 `query` 搜索名称。
 
-`import_resource_pack` 接受运行编辑器的机器上的绝对 `path`。桌面版按原路径链接 ZIP、JAR 和包含 `assets` 的解包资源包目录，侧栏模式支持 ZIP 和 JAR。用户需要先在「工具 → MCP 设置」勾选「允许 MCP 导入资源包」。权限仅在本次编辑器会话有效。导入成功后，新包位于全局资源包列表顶部，可用 `search_palette` 查询方块。
+`import_resource_pack` 接受运行编辑器的机器上的绝对 `path`。编辑器按原路径链接 ZIP、JAR 和包含 `assets` 的解包资源包目录。用户需要先在「工具 → MCP 设置」勾选「允许 MCP 导入资源包」。权限仅在本次编辑器会话有效。导入成功后，新包位于全局资源包列表顶部，可用 `search_palette` 查询方块。
 
 调用 `select_box` 和 `copy_selection` 后，向 `paste_selection` 传入目标 `origin` 即可放置副本。MCP 和编辑器共用剪贴板。
 
@@ -136,7 +136,3 @@ MCP 写入或预览旗帜时可传入 `blockEntity` 和旗帜状态。拼图方�
 ```
 
 普通箱子、陷阱箱和铜箱子可在右侧设置战利品表，数据随 Java `.nbt` 和 `.litematic` 保存。MCP 的 `set_blocks` 可传入 `blockEntity: {"lootTable":"minecraft:chests/simple_dungeon","lootTableSeed":"9223372036854775807"}`。种子用有符号 64 位十进制字符串表示，省略或设为 `"0"` 时由游戏随机生成。
-
-## DSH 插件
-
-`dsh/` 是把同一份编辑器前端做成 DSH（DeepSeek Harness）插件的 bundle：在 DSH 右侧栏打开「方块工坊」页签，页面通过 iframe 加载 `/builder-mcp/`，插件同时在该进程内提供 `http://127.0.0.1:38741/mcp`，模型与用户操作同一个侧栏场景。构建与安装见 [dsh/README.md](dsh/README.md)；侧栏模式暂不支持基岩版 `.mcstructure`。

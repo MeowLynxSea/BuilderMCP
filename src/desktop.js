@@ -1,13 +1,9 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
-import { browserPacks, connectHostedMcp, hostMinecraftTranslations, hosted, readHostFile, writeHostFile } from './hosted.js';
 import { JAVA_STRUCTURE_FORMATS } from './scene.js';
 
 export const desktop = isTauri();
-export { hosted };
-/** 可以读写资源包、保存到宿主文件的模式（桌面版，或 DSH 侧栏托管版）。 */
-export const fileHost = desktop || hosted;
 export const PACK_ARCHIVE_FORMATS = ['zip', 'jar'];
 export const STRUCTURE_FORMATS = desktop ? [...JAVA_STRUCTURE_FORMATS, 'mcstructure'] : JAVA_STRUCTURE_FORMATS;
 
@@ -27,25 +23,6 @@ export function fileInfo(path) {
   const dot = filename.lastIndexOf('.');
   if (dot < 0) return { filename, name: filename, extension: '' };
   return { filename, name: filename.slice(0, dot), extension: filename.slice(dot + 1).toLowerCase() };
-}
-
-export async function mcpResourcePackSource(path) {
-  if (desktop) return path;
-  const { filename, extension } = fileInfo(path);
-  if (!PACK_ARCHIVE_FORMATS.includes(extension)) throw new Error('The sidebar accepts .zip and .jar resource packs.');
-
-  const url = new URL('api/file', location.href);
-  url.searchParams.set('path', path);
-  const response = await fetch(url);
-  if (!response.ok) {
-    const failure = await response.json().catch(() => null);
-    throw new Error(failure?.error ?? 'Could not read the resource pack (HTTP ' + response.status + ').');
-  }
-  if (Number(response.headers.get('content-length')) > 384 * 1024 * 1024) {
-    await response.body?.cancel();
-    throw new Error('The resource pack exceeds 384 MiB.');
-  }
-  return new File([await response.blob()], filename);
 }
 
 export function structureFileInfo(path) {
@@ -100,10 +77,6 @@ function downloadFile(bytes, name, extension) {
 }
 
 export async function saveFile(bytes, name, extension) {
-  if (hosted) {
-    const saved = await writeHostFile(bytes, safeFilename(name) + '.' + extension);
-    return saved.path;
-  }
   if (!desktop) return downloadFile(bytes, name, extension);
   const path = await chooseSavePath(name, extension);
   if (!path) return null;
@@ -112,37 +85,22 @@ export async function saveFile(bytes, name, extension) {
 }
 
 export async function readStructureFile(path) {
-  const { name, format } = structureFileInfo(path);
-  if (hosted) {
-    const { decodeStructure } = await import('./structure.js');
-    return { path, format, project: await decodeStructure(await readHostFile(path), format, name) };
-  }
   return invoke('read_structure_file', { path });
 }
 
 export async function saveStructureFile(project, path, format, overwrite, { preserveOrigin = true } = {}) {
   if (desktop) return invoke('save_structure_file', { path, format, overwrite, preserveOrigin, project });
-  if (hosted && format === 'mcstructure') throw new Error('DSH 侧栏模式暂不支持基岩版 .mcstructure，请使用桌面版保存。');
   const { encodeStructure } = await import('./structure.js');
   const bytes = encodeStructure(project, format, { preserveOrigin, softwareVersion: __BUILDER_MCP_VERSION__ });
   const name = safeFilename(project.name ?? 'build');
-  if (!hosted) {
-    return { path: downloadFile(bytes, name, format), format, bytes: bytes.length };
-  }
-  const saved = await writeHostFile(bytes, path ?? `${name}.${format}`, overwrite);
-  return { path: saved.path, format, bytes: bytes.length };
+  return { path: downloadFile(bytes, name, format), format, bytes: bytes.length };
 }
 
 export async function saveReplayFile(buffer, path, overwrite) {
-  if (hosted) {
-    const data = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-    const saved = await writeHostFile(data, path ?? 'replay.webm', overwrite);
-    return { path: saved.path, bytes: data.length };
-  }
   return invoke('save_replay_file', { path, overwrite, data: encodeBase64(new Uint8Array(buffer)) });
 }
 
-export const packsOnDisk = hosted ? browserPacks : {
+export const packsOnDisk = {
   list: () => invoke('list_resource_packs'),
   setOrder: ids => invoke('set_resource_pack_order', { ids }),
   read: async id => new Uint8Array(await invoke('read_resource_pack', { id })),
@@ -164,12 +122,9 @@ export const packsOnDisk = hosted ? browserPacks : {
   import: path => invoke('import_resource_pack', { path }),
 };
 
-export const minecraftTranslations = hosted
-  ? hostMinecraftTranslations
-  : (version, locale) => invoke('minecraft_translations', { version, locale });
+export const minecraftTranslations = (version, locale) => invoke('minecraft_translations', { version, locale });
 
 export async function connectMcp(dispatch) {
-  if (hosted) return connectHostedMcp(dispatch);
   let queue = Promise.resolve();
   await listen('builder-mcp-request', event => {
     const { id, name, arguments: args } = event.payload;
