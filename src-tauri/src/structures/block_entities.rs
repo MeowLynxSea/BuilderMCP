@@ -30,7 +30,7 @@ static LEGACY_PATTERNS: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
         .expect("legacy banner pattern IDs")
 });
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(super) enum BlockEntityData {
     Banner(Banner),
@@ -38,7 +38,7 @@ pub(super) enum BlockEntityData {
     Chest(Chest),
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Chest {
     loot_table: String,
@@ -47,18 +47,18 @@ pub(super) struct Chest {
     loot_table_seed: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Banner {
     patterns: Vec<BannerLayer>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct BannerLayer {
     pattern: String,
     color: String,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Jigsaw {
     name: String,
     target: String,
@@ -69,7 +69,7 @@ pub(super) struct Jigsaw {
     placement_priority: i32,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Joint {
     Aligned,

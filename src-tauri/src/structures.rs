@@ -593,6 +593,45 @@ fn build_region(
     Ok(region)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PackedStructureHeader {
+    version: u8,
+    name: String,
+    data_version: i32,
+    palette: Vec<PackedPaletteEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PackedPaletteEntry {
+    state: SceneBlockState,
+    block_entity: Option<Box<block_entities::BlockEntityData>>,
+}
+
+pub(crate) fn unpack(bytes: &[u8]) -> Result<Structure, String> {
+    let invalid = "Invalid binary structure payload.";
+    let (length, payload) = bytes.split_first_chunk::<4>().ok_or(invalid)?;
+    let (header, records) = payload.split_at_checked(u32::from_le_bytes(*length) as usize).ok_or(invalid)?;
+    if records.len() % 16 != 0 {
+        return Err(invalid.into());
+    }
+    let PackedStructureHeader { version, name, data_version, palette } =
+        serde_json::from_slice(header).map_err(|error| error.to_string())?;
+    let mut blocks = Vec::new();
+    blocks.try_reserve_exact(records.len() / 16).map_err(|error| error.to_string())?;
+    for record in records.chunks_exact(16) {
+        let pos = std::array::from_fn(|axis| {
+            let start = axis * 4;
+            i32::from_le_bytes(record[start..start + 4].try_into().unwrap())
+        });
+        let index = u32::from_le_bytes(record[12..].try_into().unwrap()) as usize;
+        let entry = palette.get(index).ok_or(invalid)?;
+        blocks.push(PlacedBlock { pos, state: entry.state.clone(), block_entity: entry.block_entity.clone() });
+    }
+    Ok(Structure { version, name, data_version, blocks })
+}
+
 pub fn encode(
     project: &Structure,
     format: StructureFormat,

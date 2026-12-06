@@ -334,26 +334,26 @@ export class Viewport {
     this.invalidate();
   }
 
-  sceneChanged({ reset, changes, side }) {
+  sceneChanged({ reset, changes }) {
     if (this.replaying) return;
     if (reset) {
       this.rebuild();
       return;
     }
     if (changes) {
-      if (changes.size) this.pendingEdits.push(this.indexChanges(changes, side, this.chunkUpdates));
+      if (changes.size) this.pendingEdits.push(this.indexChanges(changes, this.chunkUpdates));
       this.searchHighlightDirty = true;
     }
     this.updateSelection();
   }
 
-  *indexChanges(changes, side, dirty) {
+  *indexChanges(changes, dirty) {
     // Connected panes can also change whether a neighboring cell covers a face.
     const reach = this.catalog.connectedSheets.size ? 2 : 1;
     for (const [key, change] of changes) {
       const [x, y, z] = (change.before ?? change.after).pos;
       const chunk = chunkKey(x, y, z);
-      const block = change[side];
+      const block = change.after;
       if (block) {
         if (!this.chunks.has(chunk)) this.chunks.set(chunk, new Map());
         this.chunks.get(chunk).set(key, block);
@@ -390,9 +390,9 @@ export class Viewport {
     this.rebuild(blocks);
   }
 
-  replayStep({ changes, side }) {
+  replayStep({ changes }) {
     const dirty = new Set();
-    for (const _ of this.indexChanges(changes, side, dirty)) {}
+    for (const _ of this.indexChanges(changes, dirty)) {}
     for (const key of dirty) this.rebuildChunk(key);
     this.invalidate();
   }

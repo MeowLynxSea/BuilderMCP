@@ -2,6 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { JAVA_STRUCTURE_FORMATS } from './scene.js';
+import { packStructure } from './structure-ipc.js';
 
 export const desktop = isTauri();
 export const PACK_ARCHIVE_FORMATS = ['zip', 'jar'];
@@ -89,7 +90,7 @@ export async function readStructureFile(path) {
 }
 
 export async function saveStructureFile(project, path, format, overwrite, { preserveOrigin = true } = {}) {
-  if (desktop) return invoke('save_structure_file', { path, format, overwrite, preserveOrigin, project });
+  if (desktop) return saveBinary('save_structure_file', packStructure(project), { path, format, overwrite, preserveOrigin });
   const { encodeStructure } = await import('./structure.js');
   const bytes = encodeStructure(project, format, { preserveOrigin, softwareVersion: __BUILDER_MCP_VERSION__ });
   const name = safeFilename(project.name ?? 'build');
@@ -97,7 +98,12 @@ export async function saveStructureFile(project, path, format, overwrite, { pres
 }
 
 export async function saveReplayFile(buffer, path, overwrite) {
-  return invoke('save_replay_file', { path, overwrite, data: encodeBase64(new Uint8Array(buffer)) });
+  return saveBinary('save_replay_file', buffer, { path, overwrite });
+}
+
+function saveBinary(command, bytes, options) {
+  const metadata = new TextEncoder().encode(JSON.stringify(options));
+  return invoke(command, bytes, { headers: { 'X-Builder-Save-Options': encodeBase64(metadata) } });
 }
 
 export const packsOnDisk = {

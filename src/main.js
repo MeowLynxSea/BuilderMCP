@@ -1014,14 +1014,14 @@ function getReplayExport({ export_id }) {
   return { ...info };
 }
 
-function recordSceneChange({ reset, changes, side }) {
+function recordSceneChange({ reset, changes }) {
   if (reset) {
     cancelReplayExport();
     recording = lastRecording = null;
     if (playback) stopPlayback();
     else updateReplayControls();
   } else if (recording && changes?.size) {
-    recording.steps.push({ changes, side });
+    recording.steps.push({ changes });
     updateReplayProgress();
   }
 }

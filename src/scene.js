@@ -1,5 +1,5 @@
 import { dataVersionFor } from './minecraft-versions.js';
-import { blockEntityOf } from './block-entities.js';
+import { blockEntityOf, sameBlockEntity } from './block-entities.js';
 
 export const DEFAULT_DATA_VERSION = dataVersionFor('1.21.1');
 export const JAVA_STRUCTURE_FORMATS = ['nbt', 'litematic'];
@@ -49,6 +49,27 @@ export function stateOf(input) {
 
 export function stateKey({ name, properties }) {
   return properties ? `${name}[${Object.entries(properties).map(pair => pair.join('=')).join(',')}]` : name;
+}
+
+function sameState(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.name !== b.name) return false;
+  const left = a.properties;
+  const right = b.properties;
+  if (left === right) return true;
+  if (!left || !right) return false;
+  let count = 0;
+  for (const key in left) {
+    if (left[key] !== right[key]) return false;
+    count++;
+  }
+  for (const key in right) count--;
+  return count === 0;
+}
+
+function sameBlockData(before, after) {
+  return sameState(before.state, after.state) && sameBlockEntity(before.blockEntity, after.blockEntity);
 }
 
 export function boxBetween(a, b) {
@@ -227,8 +248,9 @@ export class BuildScene {
       updates.set(cellKey(pos), placedBlock(pos, state, blockEntity));
       yield;
     }
-    const changes = yield* this.#apply(updates, updates.keys());
-    if (!changes) this.#select(updates.keys());
+    const keys = [...updates.keys()];
+    const changes = yield* this.#apply(updates, keys);
+    if (!changes) this.#select(keys);
     return changes;
   }
 
@@ -236,7 +258,8 @@ export class BuildScene {
     this.assertIdle();
     const after = projectMetadata(name, dataVersion);
     if (after.name === this.name && after.dataVersion === this.dataVersion) return;
-    this.#commit(new Map(), this.selection, { before: { name: this.name, dataVersion: this.dataVersion }, after });
+    this.#commit(new Map(), new Map(), this.selection, this.blocks.size, undefined,
+      { before: { name: this.name, dataVersion: this.dataVersion }, after });
   }
 
   setBlock(entry) {
@@ -282,9 +305,8 @@ export class BuildScene {
     this.#checkBlockCount(volume - (hollow ? interior : 0));
 
     const updates = new Map();
-    if (hollow) {
-      const box = { min, max, size };
-      yield* this.#clearBox(box, updates);
+    if (hollow && interior) {
+      yield* this.#clearBox({ min: min.map(n => n + 1), max: max.map(n => n - 1) }, updates);
     }
     for (let y = min[1]; y <= max[1]; y++) {
       for (let z = min[2]; z <= max[2]; z++) {
@@ -295,7 +317,7 @@ export class BuildScene {
           const key = cellKey(pos);
           const before = this.blocks.get(key);
           const data = entity === undefined && before?.state.name === state.name ? before.blockEntity : blockEntity;
-          updates.set(key, placedBlock(pos, state, data));
+          if (!before || !sameBlockData(before, { state, blockEntity: data })) updates.set(key, placedBlock(pos, state, data));
         }
       }
     }
@@ -395,73 +417,86 @@ export class BuildScene {
   }
 
   *#apply(updates, selection) {
-    const changes = new Map();
     let count = this.blocks.size;
     for (const [key, after] of updates) {
       yield;
-      const before = this.blocks.get(key) ?? null;
-      if ((!before && !after) || (before && after && (before.state === after.state || stateKey(before.state) === stateKey(after.state))
-        && (before.blockEntity === after.blockEntity || JSON.stringify(before.blockEntity) === JSON.stringify(after.blockEntity)))) continue;
-      count += Number(Boolean(after)) - Number(Boolean(before));
-      changes.set(key, { before, after });
+      const before = this.blocks.get(key);
+      if ((!before && !after) || (before && after && sameBlockData(before, after))) updates.delete(key);
+      else count += Number(Boolean(after)) - Number(Boolean(before));
     }
     this.#checkBlockCount(count);
-    if (changes.size) {
-      let staged;
-      if (changes.size >= STAGED_EDIT_SIZE) staged = yield* this.#stage(changes, 'after');
+    if (updates.size) {
+      const inverse = updates.size <= MAX_HISTORY_CHANGES ? yield* this.#invert(updates) : null;
+      const staged = updates.size >= STAGED_EDIT_SIZE ? yield* this.#stage(updates) : undefined;
       this.#checkBlockCount(count);
-      this.#commit(changes, selection, undefined, count, staged);
+      this.#commit(updates, inverse, selection, count, staged);
     }
-    return changes.size;
+    return updates.size;
   }
 
-  *#stage(changes, side) {
-    const blocks = new Map();
-    for (const [key, block] of this.blocks) {
-      const next = changes.has(key) ? changes.get(key)[side] : block;
-      if (next) blocks.set(key, next);
+  *#invert(updates) {
+    const inverse = new Map();
+    for (const key of updates.keys()) {
+      inverse.set(key, this.blocks.get(key) ?? null);
       yield;
     }
-    for (const [key, change] of changes) {
-      if (change[side] && !this.blocks.has(key)) blocks.set(key, change[side]);
+    return inverse;
+  }
+
+  *#stage(updates) {
+    const blocks = new Map();
+    for (const [key, block] of this.blocks) {
+      const next = updates.get(key);
+      if (next !== null) blocks.set(key, next ?? block);
+      yield;
+    }
+    for (const [key, block] of updates) {
+      if (block && !this.blocks.has(key)) blocks.set(key, block);
       yield;
     }
     return blocks;
   }
 
-  #commit(changes, selection, metadata, afterCount = this.blocks.size, staged) {
-    const entry = {
-      changes, metadata,
-      beforeSelection: this.selection, afterSelection: new Set(selection),
-      beforeRevision: this.revision, afterRevision: ++this.lastRevision,
-      beforeCount: this.blocks.size, afterCount,
-    };
-    this.history.push(entry);
+  #commit(updates, inverse, selection, afterCount, staged, metadata) {
+    const revision = ++this.lastRevision;
+    const afterSelection = new Set(selection);
     this.future = [];
-    let kept = 0;
-    for (let i = this.history.length - 1; i >= 0; i--) {
-      kept += this.history[i].changes.size;
-      if (i < this.history.length - 60 || kept > MAX_HISTORY_CHANGES) {
-        this.history.splice(0, i + 1);
-        break;
+    if (inverse) {
+      this.history.push({
+        updates: inverse, metadata,
+        beforeSelection: this.selection, afterSelection,
+        beforeRevision: this.revision, afterRevision: revision,
+        beforeCount: this.blocks.size, afterCount,
+      });
+      let kept = 0;
+      for (let i = this.history.length - 1; i >= 0; i--) {
+        kept += this.history[i].updates.size;
+        if (i < this.history.length - 60 || kept > MAX_HISTORY_CHANGES) {
+          this.history.splice(0, i + 1);
+          break;
+        }
       }
+    } else {
+      // Older edits cannot be undone across an edit that wasn't recorded.
+      this.history = [];
     }
-    this.#restore(entry, 'after', staged);
+    const changes = new Map();
+    for (const [key, after] of updates) changes.set(key, { before: this.blocks.get(key) ?? null, after });
+    this.#restore(changes, afterSelection, revision, staged, metadata?.after);
   }
 
-  #restore(entry, side, staged) {
+  #restore(changes, keys, revision, staged, metadata) {
     if (staged) this.blocks = staged;
-    else for (const [key, change] of entry.changes) {
-      const block = change[side];
-      if (block) this.blocks.set(key, block);
+    else for (const [key, change] of changes) {
+      if (change.after) this.blocks.set(key, change.after);
       else this.blocks.delete(key);
     }
-    if (entry.metadata) Object.assign(this, entry.metadata[side]);
-    this.revision = entry[`${side}Revision`];
+    if (metadata) Object.assign(this, metadata);
+    this.revision = revision;
     const selection = new Set();
-    for (const key of entry[`${side}Selection`]) if (this.blocks.has(key)) selection.add(key);
+    for (const key of keys) if (this.blocks.has(key)) selection.add(key);
     this.selection = selection;
-    this.notify({ changes: entry.changes, side });
+    this.notify({ changes, side: 'after' });
   }
 
   undo() { return this.#edit(this.#restoreHistory('before')); }
@@ -474,12 +509,23 @@ export class BuildScene {
     if (!entry) return false;
     const count = entry[`${side}Count`];
     this.#checkBlockCount(count);
-    let staged;
-    if (entry.changes.size >= STAGED_EDIT_SIZE) staged = yield* this.#stage(entry.changes, side);
+    const { updates: inverse } = entry;
+    const changes = new Map();
+    const nextInverse = new Map();
+    const updates = new Map();
+    for (const [key, target] of inverse) {
+      const current = this.blocks.get(key) ?? null;
+      changes.set(key, { before: current, after: target });
+      updates.set(key, target);
+      nextInverse.set(key, current);
+      yield;
+    }
+    const staged = updates.size >= STAGED_EDIT_SIZE ? yield* this.#stage(updates) : undefined;
     this.#checkBlockCount(count);
     from.pop();
+    entry.updates = nextInverse;
     to.push(entry);
-    this.#restore(entry, side, staged);
+    this.#restore(changes, entry[`${side}Selection`], entry[`${side}Revision`], staged, entry.metadata?.[side]);
     return true;
   }
 }

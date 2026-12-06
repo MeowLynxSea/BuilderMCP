@@ -95,6 +95,18 @@ export function blockEntityOf(state, value) {
   }
 }
 
+export function sameBlockEntity(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.patterns) {
+    return a.patterns.length === b.patterns?.length && a.patterns.every((layer, i) =>
+      layer.pattern === b.patterns[i].pattern && layer.color === b.patterns[i].color);
+  }
+  if (a.lootTable !== undefined) return a.lootTable === b.lootTable && a.lootTableSeed === b.lootTableSeed;
+  return a.name === b.name && a.target === b.target && a.pool === b.pool && a.final_state === b.final_state &&
+    a.joint === b.joint && a.selection_priority === b.selection_priority && a.placement_priority === b.placement_priority;
+}
+
 export function readBlockEntity(state, tag) {
   if (!tag || typeof tag !== 'object') return undefined;
   try {

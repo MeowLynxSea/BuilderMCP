@@ -3,13 +3,13 @@ use crate::{
     structures::{self, MAX_STRUCTURE_BYTES, Structure, StructureFormat},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde::Serialize;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, ipc::{InvokeBody, Request}};
 use tauri_plugin_fs::FsExt;
 use uuid::Uuid;
 
@@ -112,15 +112,36 @@ pub async fn read_structure_file(path: PathBuf) -> Result<OpenedStructure, Strin
     .await
 }
 
-#[tauri::command]
-pub async fn save_structure_file(
-    app: AppHandle,
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StructureSaveOptions {
     path: Option<PathBuf>,
     format: StructureFormat,
-    project: Structure,
     overwrite: bool,
     preserve_origin: bool,
-) -> Result<SavedStructure, String> {
+}
+
+#[derive(Deserialize)]
+struct ReplaySaveOptions {
+    path: Option<PathBuf>,
+    overwrite: bool,
+}
+
+fn binary_save_request<T: DeserializeOwned>(request: Request<'_>) -> Result<(T, Vec<u8>), String> {
+    let header = request.headers().get("x-builder-save-options").ok_or("Missing save options.")?;
+    let options = STANDARD.decode(header.as_bytes()).map_err(|error| error.to_string())?;
+    let options = serde_json::from_slice(&options).map_err(|error| error.to_string())?;
+    let bytes = match request.body() {
+        InvokeBody::Raw(bytes) => bytes.clone(),
+        // Tauri falls back to a JSON byte array if custom-protocol IPC is blocked.
+        InvokeBody::Json(value) => Vec::<u8>::deserialize(value).map_err(|error| error.to_string())?,
+    };
+    Ok((options, bytes))
+}
+
+#[tauri::command]
+pub async fn save_structure_file(app: AppHandle, request: Request<'_>) -> Result<SavedStructure, String> {
+    let (StructureSaveOptions { path, format, overwrite, preserve_origin }, payload) = binary_save_request(request)?;
     let generate_path = path.is_none();
     let path = match path {
         Some(path) if structure_format(&path)? == format => path,
@@ -135,6 +156,8 @@ pub async fn save_structure_file(
             .join(format!("build-{}.{}", Uuid::new_v4(), format.extension())),
     };
     file_io(move || {
+        let project = structures::unpack(&payload)?;
+        drop(payload);
         let bytes = structures::encode(&project, format, preserve_origin)?;
         if generate_path {
             fs::create_dir_all(path.parent().ok_or("Invalid save path.")?)
@@ -151,12 +174,8 @@ pub async fn save_structure_file(
 }
 
 #[tauri::command]
-pub async fn save_replay_file(
-    app: AppHandle,
-    path: Option<PathBuf>,
-    data: String,
-    overwrite: bool,
-) -> Result<SavedReplay, String> {
+pub async fn save_replay_file(app: AppHandle, request: Request<'_>) -> Result<SavedReplay, String> {
+    let (ReplaySaveOptions { path, overwrite }, bytes) = binary_save_request(request)?;
     let generate_path = path.is_none();
     let path = match path {
         Some(path)
@@ -176,7 +195,6 @@ pub async fn save_replay_file(
             .join(format!("replay-{}.webm", Uuid::new_v4())),
     };
     file_io(move || {
-        let bytes = STANDARD.decode(data).map_err(|error| error.to_string())?;
         if !bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
             return Err("The replay encoder returned invalid WebM data.".into());
         }
