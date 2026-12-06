@@ -159,7 +159,8 @@ export class Viewport {
     this.views = new Map();
     this.models = new Map();
     this.modelSurfaces = new Map();
-    this.textureUpdates = new Set();
+    this.chunkUpdates = new Set();
+    this.pendingEdits = [];
     this.materials = new Map();
     this.textures = new Map();
     this.textureArrays = new BlockTextureArrays(this.renderer);
@@ -198,7 +199,7 @@ export class Viewport {
       if (!start || start.id !== event.pointerId) return;
       this.pointerStart = null;
       if (start.button === event.button && Math.hypot(event.clientX - start.x, event.clientY - start.y) <= CLICK_TOLERANCE) {
-        this.callbacks.click?.(this.pick(event.clientX, event.clientY), event);
+        if (!this.pendingEdits.length && !this.chunkUpdates.size) this.callbacks.click?.(this.pick(event.clientX, event.clientY), event);
       }
     });
     this.canvas.addEventListener('pointercancel', () => { this.pointerStart = null; });
@@ -244,24 +245,22 @@ export class Viewport {
     if (this.nextFrame) return;
     this.nextFrame = requestAnimationFrame(now => {
       this.nextFrame = null;
-      if (this.textureUpdates.size) {
-        const deadline = performance.now() + 8;
-        for (const chunk of this.textureUpdates) {
-          this.rebuildChunk(chunk);
-          if (performance.now() >= deadline) break;
-        }
+      if (this.pendingEdits.length || this.chunkUpdates.size) {
+        this.processChunkUpdates();
         this.viewDirty = true;
       }
       const changed = this.advanceTextures(now);
       if (this.viewDirty) {
         this.viewDirty = false;
-        if (this.samplePointer && !this.dragging) this.callbacks.hover?.(this.pick(...this.samplePointer));
+        if (this.samplePointer && !this.dragging && !this.pendingEdits.length && !this.chunkUpdates.size) {
+          this.callbacks.hover?.(this.pick(...this.samplePointer));
+        }
         this.render();
       } else if (changed) {
         this.renderer.render(this.world, this.camera);
       }
       if (this.callbacks.fps) this.#sampleFps(now);
-      if (this.animatedTextures.size || this.textureUpdates.size || this.callbacks.fps) this.requestFrame();
+      if (this.animatedTextures.size || this.pendingEdits.length || this.chunkUpdates.size || this.callbacks.fps) this.requestFrame();
     });
   }
 
@@ -331,7 +330,7 @@ export class Viewport {
     this.modelSurfaces.clear();
     this.materials.clear();
     this.textures.clear();
-    for (const key of this.chunks.keys()) this.rebuildChunk(key);
+    for (const key of this.chunks.keys()) this.chunkUpdates.add(key);
     this.invalidate();
   }
 
@@ -342,14 +341,13 @@ export class Viewport {
       return;
     }
     if (changes) {
-      this.updateBlocks(changes, side);
+      if (changes.size) this.pendingEdits.push(this.indexChanges(changes, side, this.chunkUpdates));
       this.searchHighlightDirty = true;
     }
     this.updateSelection();
   }
 
-  updateBlocks(changes, side) {
-    const dirty = new Set();
+  *indexChanges(changes, side, dirty) {
     // Connected panes can also change whether a neighboring cell covers a face.
     const reach = this.catalog.connectedSheets.size ? 2 : 1;
     for (const [key, change] of changes) {
@@ -365,8 +363,21 @@ export class Viewport {
           for (let cz = chunkIndex(z - reach); cz <= chunkIndex(z + reach); cz++) dirty.add(`${cx},${cy},${cz}`);
         }
       }
+      yield;
     }
-    for (const key of dirty) this.rebuildChunk(key);
+  }
+
+  processChunkUpdates() {
+    const deadline = performance.now() + 8;
+    let steps = 0;
+    while (this.pendingEdits.length) {
+      if (this.pendingEdits[0].next().done) this.pendingEdits.shift();
+      if (++steps % 128 === 0 && performance.now() >= deadline) return;
+    }
+    for (const key of this.chunkUpdates) {
+      this.rebuildChunk(key);
+      if (performance.now() >= deadline) break;
+    }
   }
 
   startReplay(blocks) {
@@ -380,7 +391,9 @@ export class Viewport {
   }
 
   replayStep({ changes, side }) {
-    this.updateBlocks(changes, side);
+    const dirty = new Set();
+    for (const _ of this.indexChanges(changes, side, dirty)) {}
+    for (const key of dirty) this.rebuildChunk(key);
     this.invalidate();
   }
 
@@ -394,7 +407,7 @@ export class Viewport {
   clearViews() {
     for (const view of this.views.values()) this.disposeView(view);
     this.views.clear();
-    this.textureUpdates.clear();
+    this.chunkUpdates.clear();
     for (const source of this.textures.values()) source.waitingChunks?.clear();
   }
 
@@ -412,6 +425,7 @@ export class Viewport {
 
   rebuild(blocks = this.build.blocks) {
     this.clearViews();
+    this.pendingEdits.length = 0;
     this.chunks.clear();
     for (const [key, block] of blocks) {
       const chunk = chunkKey(...block.pos);
@@ -433,7 +447,7 @@ export class Viewport {
   }
 
   rebuildChunk(key) {
-    this.textureUpdates.delete(key);
+    this.chunkUpdates.delete(key);
     const old = this.views.get(key);
     if (old) { this.disposeView(old); this.views.delete(key); }
     const blocks = this.chunks.get(key);
@@ -611,7 +625,7 @@ export class Viewport {
       if (this.textures.get(key) !== source) return null;
       source.image = image;
       source.opaque = image.opaque === true || image.missing === true;
-      for (const chunk of source.waitingChunks) this.textureUpdates.add(chunk);
+      for (const chunk of source.waitingChunks) this.chunkUpdates.add(chunk);
       if (source.waitingChunks.size) this.requestFrame();
       source.waitingChunks = null;
       if (image.animation) {
@@ -628,9 +642,15 @@ export class Viewport {
   async finishChunkUpdates() {
     while (true) {
       const loading = [...this.textures.values()].filter(source => source.waitingChunks?.size);
-      if (!loading.length && !this.textureUpdates.size) return;
-      await Promise.all(loading.map(source => source.ready));
-      for (const chunk of this.textureUpdates) this.rebuildChunk(chunk);
+      if (!loading.length && !this.pendingEdits.length && !this.chunkUpdates.size) return;
+      if (loading.length) await Promise.all(loading.map(source => source.ready));
+      if (this.replaying) {
+        for (const key of this.chunkUpdates) this.rebuildChunk(key);
+      } else if (this.pendingEdits.length || this.chunkUpdates.size) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        this.processChunkUpdates();
+        this.invalidate();
+      }
     }
   }
 

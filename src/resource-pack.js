@@ -93,15 +93,20 @@ export async function loadArchive(bytes, progress) {
   const entries = Object.entries(files);
   const total = entries.length;
   let processed = 0;
-  let lastUpdate = performance.now();
-  async function reportIndex() {
-    progress({ stage: 'index', processed, total });
+  let lastUpdate = -Infinity;
+  let deadline = performance.now() + 8;
+  async function pauseIndex() {
+    const now = performance.now();
+    if (progress && now - lastUpdate >= 50) {
+      progress({ stage: 'index', processed, total });
+      lastUpdate = now;
+    }
     await yieldToUi();
-    lastUpdate = performance.now();
+    deadline = performance.now() + 8;
   }
-  if (progress) await reportIndex();
+  if (progress) await pauseIndex();
   for (const [filename, data] of entries) {
-    if (progress && performance.now() - lastUpdate >= 50) await reportIndex();
+    if (performance.now() >= deadline) await pauseIndex();
     if (filename === 'version.json') {
       const version = parseJson(data);
       if (Number.isInteger(version?.world_version) && typeof version.id === 'string' && /^[a-z0-9][a-z0-9._+-]{0,79}$/i.test(version.id)) {
@@ -159,9 +164,10 @@ export async function loadArchive(bytes, progress) {
   }
   languageEntries.sort((a, b) => Number(b.legacy) - Number(a.legacy));
   for (const { locale, legacy, data } of languageEntries) {
-    if (progress && performance.now() - lastUpdate >= 50) await reportIndex();
+    if (performance.now() >= deadline) await pauseIndex();
     const entries = pack.languages.get(locale) ?? new Map();
     for (const [key, value] of translations(data, legacy)) {
+      if (performance.now() >= deadline) await pauseIndex();
       if ((key.startsWith('block.') || key.startsWith('item.')) && typeof value === 'string' && value.trim()) entries.set(key, value);
     }
     if (entries.size) pack.languages.set(locale, entries);

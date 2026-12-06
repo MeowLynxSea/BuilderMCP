@@ -59,15 +59,21 @@ test('removing a block at a chunk boundary rebuilds both sides after updating th
   const previous = new Map([[key, block]]);
   const chunks = new Map([['-1,0,0', previous]]);
   const rebuilt = [];
-  const view = {
-    catalog, chunks,
+  const view = Object.create(Viewport.prototype);
+  Object.assign(view, {
+    catalog, chunks, pendingEdits: [], chunkUpdates: new Set(),
+    updateSelection() {},
     rebuildChunk(chunk) {
       assert.equal(previous.has(key), false);
       rebuilt.push(chunk);
+      this.chunkUpdates.delete(chunk);
     },
-  };
+  });
 
-  Viewport.prototype.updateBlocks.call(view, new Map([[key, { before: block, after: null }]]), 'after');
+  view.sceneChanged({ changes: new Map([[key, { before: block, after: null }]]), side: 'after' });
+  assert.equal(previous.has(key), true);
+  assert.deepEqual(rebuilt, []);
+  view.processChunkUpdates();
   assert.deepEqual(rebuilt, ['-1,0,0', '0,0,0']);
 });
 

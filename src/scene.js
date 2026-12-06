@@ -7,6 +7,7 @@ export const DEFAULT_BLOCK_LIMIT = 2 ** 31;
 export const MAX_COORDINATE = 1_000_000;
 const MAX_FILL_VOLUME = 2_000_000;
 const MAX_HISTORY_CHANGES = 500_000;
+const STAGED_EDIT_SIZE = 16_384;
 const resourceId = /^[a-z0-9_.-]+:[a-z0-9_./-]+$/;
 const propertyName = /^(?:[a-z0-9_]+|[a-z0-9_.-]+:[a-z0-9_.-]+)$/;
 const propertyValue = /^[a-z0-9_.-]+$/;
@@ -104,6 +105,7 @@ function projectMetadata(name, dataVersion) {
 
 export class BuildScene {
   #clipboard;
+  #editing = false;
   blocks = new Map();
   selection = new Set();
   listeners = new Set();
@@ -118,6 +120,31 @@ export class BuildScene {
     this.load(project);
   }
 
+  get editing() { return this.#editing; }
+
+  assertIdle() {
+    if (this.#editing) throw new Error('批量编辑正在进行，请稍后再试。');
+  }
+
+  async #edit(work) {
+    this.assertIdle();
+    this.#editing = true;
+    try {
+      let deadline = performance.now() + 6;
+      let steps = 0;
+      let step = work.next();
+      for (; !step.done; step = work.next()) {
+        if (++steps % 128 === 0 && performance.now() >= deadline) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          deadline = performance.now() + 6;
+        }
+      }
+      return step.value;
+    } finally {
+      this.#editing = false;
+    }
+  }
+
   onChange(listener) {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -128,6 +155,7 @@ export class BuildScene {
   }
 
   load({ version, name, dataVersion, blocks }) {
+    this.assertIdle();
     if (version !== 1 || !Array.isArray(blocks)) throw new Error('项目格式不受支持。');
     const metadata = projectMetadata(name, dataVersion);
     const loaded = new Map();
@@ -154,7 +182,14 @@ export class BuildScene {
   get clipboardSize() { return this.#clipboard.selection?.size.slice() ?? null; }
 
   select(keys) {
-    this.selection = new Set([...keys].filter(key => this.blocks.has(key)));
+    this.assertIdle();
+    return this.#select(keys);
+  }
+
+  #select(keys) {
+    const selection = new Set();
+    for (const key of keys) if (this.blocks.has(key)) selection.add(key);
+    this.selection = selection;
     this.notify({ selection: true });
     return this.selection.size;
   }
@@ -177,7 +212,9 @@ export class BuildScene {
     return { count: blocks.length, size: this.clipboardSize };
   }
 
-  pasteSelection(origin) {
+  pasteSelection(origin) { return this.#edit(this.#pasteSelection(origin)); }
+
+  *#pasteSelection(origin) {
     const selection = this.#clipboard.selection;
     if (!selection) throw new Error('请先复制选区。');
     const { blocks, size } = selection;
@@ -188,25 +225,38 @@ export class BuildScene {
     for (const { pos: offset, state, blockEntity } of blocks) {
       const pos = target.map((n, axis) => n + offset[axis]);
       updates.set(cellKey(pos), placedBlock(pos, state, blockEntity));
+      yield;
     }
-    const changes = this.apply(updates, updates.keys());
-    if (!changes) this.select(updates.keys());
+    const changes = yield* this.#apply(updates, updates.keys());
+    if (!changes) this.#select(updates.keys());
     return changes;
   }
 
   setMetadata(name, dataVersion) {
+    this.assertIdle();
     const after = projectMetadata(name, dataVersion);
     if (after.name === this.name && after.dataVersion === this.dataVersion) return;
-    this.commit(new Map(), this.selection, { before: { name: this.name, dataVersion: this.dataVersion }, after });
+    this.#commit(new Map(), this.selection, { before: { name: this.name, dataVersion: this.dataVersion }, after });
   }
 
-  setBlocks(entries, selection = this.selection) {
-    if (!Array.isArray(entries)) throw new Error('需要一个方块列表。');
+  setBlock(entry) {
+    this.assertIdle();
+    const work = this.#setBlocks([entry]);
+    let step;
+    do { step = work.next(); } while (!step.done);
+    return step.value;
+  }
+
+  setBlocks(entries, resolveState) { return this.#edit(this.#setBlocks(entries, resolveState)); }
+
+  *#setBlocks(entries, resolveState) {
     const updates = new Map();
     for (const input of entries) {
+      yield;
+      if (input === null && !resolveState) continue;
       const pos = [...point(input?.pos)];
       const key = cellKey(pos);
-      const state = input.state === null ? null : stateOf(input.state);
+      const state = input.state === null ? null : stateOf(resolveState ? resolveState(input.state) : input.state);
       if (!state || isAir(state.name)) {
         updates.set(key, null);
         continue;
@@ -216,13 +266,15 @@ export class BuildScene {
         : before?.state.name === state.name ? before.blockEntity : undefined;
       updates.set(key, placedBlock(pos, state, entity));
     }
-    return this.apply(updates, selection);
+    return yield* this.#apply(updates, this.selection);
   }
 
-  fillBox(a, b, input, hollow = false, entity) {
+  fillBox(...args) { return this.#edit(this.#fillBox(...args)); }
+
+  *#fillBox(a, b, input, hollow = false, entity) {
     const { min, max, size } = boxBetween(point(a), point(b));
     const state = stateOf(input);
-    if (isAir(state.name)) return this.removeBox(min, max);
+    if (isAir(state.name)) return yield* this.#removeBox(min, max);
     const blockEntity = blockEntityOf(state, entity);
     const volume = size[0] * size[1] * size[2];
     const interior = size.reduce((n, edge) => n * Math.max(0, edge - 2), 1);
@@ -232,11 +284,12 @@ export class BuildScene {
     const updates = new Map();
     if (hollow) {
       const box = { min, max, size };
-      for (const [key, { pos }] of this.blocks) if (inBox(pos, box)) updates.set(key, null);
+      yield* this.#clearBox(box, updates);
     }
     for (let y = min[1]; y <= max[1]; y++) {
       for (let z = min[2]; z <= max[2]; z++) {
         for (let x = min[0]; x <= max[0]; x++) {
+          yield;
           if (hollow && x > min[0] && x < max[0] && y > min[1] && y < max[1] && z > min[2] && z < max[2]) continue;
           const pos = [x, y, z];
           const key = cellKey(pos);
@@ -246,26 +299,49 @@ export class BuildScene {
         }
       }
     }
-    return this.apply(updates, this.selection);
+    return yield* this.#apply(updates, this.selection);
   }
 
-  removeBox(a, b) {
-    const box = boxBetween(point(a), point(b));
+  removeBox(a, b) { return this.#edit(this.#removeBox(a, b)); }
+
+  *#removeBox(a, b) {
     const updates = new Map();
-    for (const [key, { pos }] of this.blocks) if (inBox(pos, box)) updates.set(key, null);
-    return this.apply(updates, this.selection);
+    yield* this.#clearBox(boxBetween(point(a), point(b)), updates);
+    return yield* this.#apply(updates, this.selection);
   }
 
-  removeSelection() {
-    return this.apply(new Map([...this.selection].map(key => [key, null])), new Set());
+  *#clearBox(box, updates) {
+    for (const [key, { pos }] of this.blocks) {
+      if (inBox(pos, box)) updates.set(key, null);
+      yield;
+    }
+  }
+
+  removeSelection() { return this.#edit(this.#removeSelection()); }
+
+  *#removeSelection() {
+    const updates = new Map();
+    for (const key of this.selection) {
+      updates.set(key, null);
+      yield;
+    }
+    return yield* this.#apply(updates, []);
   }
 
   paintSelection(input, entity) {
-    const state = stateOf(input);
-    return this.setBlocks(this.selected.map(({ pos }) => entity === undefined ? { pos, state } : { pos, state, blockEntity: entity }));
+    const scene = this;
+    return this.setBlocks((function* () {
+      const state = stateOf(input);
+      for (const key of scene.selection) {
+        const { pos } = scene.blocks.get(key);
+        yield entity === undefined ? { pos, state } : { pos, state, blockEntity: entity };
+      }
+    })());
   }
 
-  transform({ origin, rotation = 0, size } = {}) {
+  transform(args) { return this.#edit(this.#transform(args)); }
+
+  *#transform({ origin, rotation = 0, size } = {}) {
     const selected = this.selected;
     const bounds = boundsOf(selected);
     if (!bounds) throw new Error('请先选择方块。');
@@ -278,10 +354,15 @@ export class BuildScene {
     const target = origin === undefined ? bounds.min : point(origin, '选区原点');
     point(target.map((n, i) => n + targetSize[i] - 1), '选区末端');
     const scaleBoundary = (n, axis) => Math.ceil(n * targetSize[axis] / rotatedSize[axis] - 0.5);
-    const updates = new Map([...this.selection].map(key => [key, null]));
+    const updates = new Map();
+    for (const key of this.selection) {
+      updates.set(key, null);
+      yield;
+    }
     const outsideCount = this.blocks.size - selected.length;
     const keys = new Set();
     for (const { pos, state, blockEntity } of selected) {
+      yield;
       const [x, y, z] = pos.map((n, i) => n - bounds.min[i]);
       const rotated = [[x, y, z], [depth - 1 - z, y, x], [width - 1 - x, y, depth - 1 - z], [z, y, width - 1 - x]][turns];
       const min = rotated.map(scaleBoundary);
@@ -298,12 +379,13 @@ export class BuildScene {
             if (this.blocks.has(key) && !this.selection.has(key)) throw new Error(`变换与 (${key}) 处的方块重叠。`);
             updates.set(key, placedBlock(nextPos, nextState, blockEntity));
             keys.add(key);
+            yield;
           }
         }
       }
     }
     if (!keys.size) throw new Error('缩小后选区为空，请增大目标尺寸。');
-    return this.apply(updates, keys);
+    return yield* this.#apply(updates, keys);
   }
 
   #checkBlockCount(count) {
@@ -312,22 +394,42 @@ export class BuildScene {
     }
   }
 
-  apply(updates, selection) {
+  *#apply(updates, selection) {
     const changes = new Map();
     let count = this.blocks.size;
     for (const [key, after] of updates) {
+      yield;
       const before = this.blocks.get(key) ?? null;
-      if ((!before && !after) || (before && after && stateKey(before.state) === stateKey(after.state)
-        && JSON.stringify(before.blockEntity) === JSON.stringify(after.blockEntity))) continue;
+      if ((!before && !after) || (before && after && (before.state === after.state || stateKey(before.state) === stateKey(after.state))
+        && (before.blockEntity === after.blockEntity || JSON.stringify(before.blockEntity) === JSON.stringify(after.blockEntity)))) continue;
       count += Number(Boolean(after)) - Number(Boolean(before));
       changes.set(key, { before, after });
     }
     this.#checkBlockCount(count);
-    if (changes.size) this.commit(changes, selection, undefined, count);
+    if (changes.size) {
+      let staged;
+      if (changes.size >= STAGED_EDIT_SIZE) staged = yield* this.#stage(changes, 'after');
+      this.#checkBlockCount(count);
+      this.#commit(changes, selection, undefined, count, staged);
+    }
     return changes.size;
   }
 
-  commit(changes, selection, metadata, afterCount = this.blocks.size) {
+  *#stage(changes, side) {
+    const blocks = new Map();
+    for (const [key, block] of this.blocks) {
+      const next = changes.has(key) ? changes.get(key)[side] : block;
+      if (next) blocks.set(key, next);
+      yield;
+    }
+    for (const [key, change] of changes) {
+      if (change[side] && !this.blocks.has(key)) blocks.set(key, change[side]);
+      yield;
+    }
+    return blocks;
+  }
+
+  #commit(changes, selection, metadata, afterCount = this.blocks.size, staged) {
     const entry = {
       changes, metadata,
       beforeSelection: this.selection, afterSelection: new Set(selection),
@@ -344,38 +446,40 @@ export class BuildScene {
         break;
       }
     }
-    this.restore(entry, 'after');
+    this.#restore(entry, 'after', staged);
   }
 
-  restore(entry, side) {
-    for (const [key, change] of entry.changes) {
+  #restore(entry, side, staged) {
+    if (staged) this.blocks = staged;
+    else for (const [key, change] of entry.changes) {
       const block = change[side];
       if (block) this.blocks.set(key, block);
       else this.blocks.delete(key);
     }
     if (entry.metadata) Object.assign(this, entry.metadata[side]);
     this.revision = entry[`${side}Revision`];
-    this.selection = new Set([...entry[`${side}Selection`]].filter(key => this.blocks.has(key)));
+    const selection = new Set();
+    for (const key of entry[`${side}Selection`]) if (this.blocks.has(key)) selection.add(key);
+    this.selection = selection;
     this.notify({ changes: entry.changes, side });
   }
 
-  undo() {
-    const entry = this.history.at(-1);
-    if (!entry) return false;
-    this.#checkBlockCount(entry.beforeCount);
-    this.history.pop();
-    this.future.push(entry);
-    this.restore(entry, 'before');
-    return true;
-  }
+  undo() { return this.#edit(this.#restoreHistory('before')); }
 
-  redo() {
-    const entry = this.future.at(-1);
+  redo() { return this.#edit(this.#restoreHistory('after')); }
+
+  *#restoreHistory(side) {
+    const [from, to] = side === 'before' ? [this.history, this.future] : [this.future, this.history];
+    const entry = from.at(-1);
     if (!entry) return false;
-    this.#checkBlockCount(entry.afterCount);
-    this.future.pop();
-    this.history.push(entry);
-    this.restore(entry, 'after');
+    const count = entry[`${side}Count`];
+    this.#checkBlockCount(count);
+    let staged;
+    if (entry.changes.size >= STAGED_EDIT_SIZE) staged = yield* this.#stage(entry.changes, side);
+    this.#checkBlockCount(count);
+    from.pop();
+    to.push(entry);
+    this.#restore(entry, side, staged);
     return true;
   }
 }

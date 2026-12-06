@@ -494,7 +494,7 @@ function renderSelectionState(selected, force = false) {
   selectionStateFields.replaceChildren(...rows);
 }
 
-selectionStateFields.addEventListener('change', ({ target: field }) => {
+selectionStateFields.addEventListener('change', async ({ target: field }) => {
   const key = field.name;
   const value = field.value.trim();
   if (!value) {
@@ -502,13 +502,15 @@ selectionStateFields.addEventListener('change', ({ target: field }) => {
     return;
   }
   try {
-    const updates = [];
-    for (const { pos, state } of inspectedSelection) {
-      const properties = state.properties ?? {};
-      const current = Object.hasOwn(properties, key) ? properties[key] : catalog.stateProperties(state.name)[key]?.[0];
-      if (current !== value) updates.push({ pos, state: { ...state, properties: { ...properties, [key]: value } } });
-    }
-    const changes = build.setBlocks(updates);
+    const selection = inspectedSelection;
+    const resourceCatalog = catalog;
+    const changes = await editScene(scene => scene.setBlocks((function* () {
+      for (const { pos, state } of selection) {
+        const properties = state.properties ?? {};
+        const current = Object.hasOwn(properties, key) ? properties[key] : resourceCatalog.stateProperties(state.name)[key]?.[0];
+        yield current === value ? null : { pos, state: { ...state, properties: { ...properties, [key]: value } } };
+      }
+    })()));
     if (changes) status(`已修改 ${changes.toLocaleString()} 个方块的状态`);
     else field.value = value;
   } catch (error) {
@@ -643,7 +645,7 @@ entityForm.addEventListener('submit', event => {
       if (!entity.lootTableSeed.trim()) delete entity.lootTableSeed;
       if (!entity.lootTable.trim()) entity = null;
     }
-    if (build.setBlocks([{ pos: block.pos, state: block.state, blockEntity: entity }])) status('已更新方块实体数据');
+    if (build.setBlock({ pos: block.pos, state: block.state, blockEntity: entity })) status('已更新方块实体数据');
   } catch (error) { handleError(error); }
 });
 
@@ -736,7 +738,17 @@ function copySelection() {
   return copied;
 }
 
-function clickScene(hit, event) {
+async function editScene(action) {
+  if (projectBusy) throw new Error('另一个项目文件操作正在进行。');
+  const scene = build;
+  scene.assertIdle();
+  setBusy(true);
+  try { return await action(scene); }
+  finally { setBusy(false); }
+}
+
+async function clickScene(hit, event) {
+  if (build.editing) return;
   try {
     if (event.button === 1 || tool === 'pick') {
       const block = hit?.cell && build.blocks.get(cellKey(hit.cell));
@@ -759,20 +771,20 @@ function clickScene(hit, event) {
     }
     if (!hit) return;
     if (tool === 'paste') {
-      const changes = build.pasteSelection(hit.place);
+      const changes = await editScene(scene => scene.pasteSelection(hit.place));
       toggleTool('select');
       status(changes ? `粘贴更新了 ${changes.toLocaleString()} 个方块` : '目标位置已有相同方块');
       return;
     }
     const blockEntity = brushEntity ?? null;
-    if (tool === 'place') build.setBlocks([{ pos: hit.place, state: brush, blockEntity }]);
+    if (tool === 'place') build.setBlock({ pos: hit.place, state: brush, blockEntity });
     if (tool === 'replace' && hit.cell) {
       const changes = build.selection.has(cellKey(hit.cell))
-        ? build.paintSelection(brush, blockEntity)
-        : build.setBlocks([{ pos: hit.cell, state: brush, blockEntity }]);
+        ? await editScene(scene => scene.paintSelection(brush, blockEntity))
+        : build.setBlock({ pos: hit.cell, state: brush, blockEntity });
       status(changes ? `已替换 ${changes.toLocaleString()} 个方块` : '目标已是当前画笔状态');
     }
-    if (tool === 'erase' && hit.cell) build.setBlocks([{ pos: hit.cell, state: null }]);
+    if (tool === 'erase' && hit.cell) build.setBlock({ pos: hit.cell, state: null });
     if (tool === 'box' || tool === 'fill') {
       const pos = hit.cell ?? hit.place;
       if (!firstCorner) {
@@ -784,7 +796,7 @@ function clickScene(hit, event) {
         const count = build.selectBox(firstCorner, pos);
         status(`已选中 ${count.toLocaleString()} 个方块`);
       } else {
-        const count = build.fillBox(firstCorner, pos, brush, false, blockEntity);
+        const count = await editScene(scene => scene.fillBox(firstCorner, pos, brush, false, blockEntity));
         status(`填充更新了 ${count.toLocaleString()} 个方块`);
       }
       firstCorner = null;
@@ -793,8 +805,8 @@ function clickScene(hit, event) {
   } catch (error) { handleError(error); }
 }
 
-function applyHistory(action) {
-  if (!build[action]()) return false;
+async function applyHistory(action) {
+  if (!await editScene(scene => scene[action]())) return false;
   firstCorner = null;
   viewport?.setHover(null);
   status(action === 'undo' ? '已撤销' : '已重做');
@@ -835,6 +847,7 @@ function updateReplayControls() {
 }
 
 function startRecording() {
+  build.assertIdle();
   if (!viewport) throw new Error('三维视图不可用。');
   if (playback || activeReplayExport) throw new Error('请等回放或导出结束后再录制。');
   if (!recording) {
@@ -847,6 +860,7 @@ function startRecording() {
 }
 
 function stopRecording() {
+  build.assertIdle();
   if (!recording) return { recording: false, stopped: false, stepCount: 0, hasReplay: Boolean(lastRecording) };
   const stepCount = recording.steps.length;
   if (stepCount) lastRecording = recording;
@@ -892,6 +906,7 @@ function advancePlayback() {
 }
 
 function togglePlayback() {
+  if (build.editing) return;
   if (activeReplayExport) {
     cancelReplayExport('已取消回放导出');
     return;
@@ -1012,6 +1027,7 @@ function recordSceneChange({ reset, changes, side }) {
 }
 
 async function projectAction(action) {
+  build.assertIdle();
   if (projectBusy) throw new Error('另一个项目文件操作正在进行。');
   projectBusy = true;
   setBusy(true);
@@ -1083,7 +1099,7 @@ async function guardWindowClose() {
   const appWindow = getCurrentWindow();
   await appWindow.onCloseRequested(async event => {
     event.preventDefault();
-    if (projectBusy) return;
+    if (projectBusy || build.editing) return;
     try {
       await projectAction(async () => {
         const checked = new Map();
@@ -1140,7 +1156,7 @@ function createProjectTabControls(project) {
   const select = document.createElement('button');
   select.className = 'project-tab-select';
   select.addEventListener('click', () => {
-    if (!projectBusy) activateProject(project);
+    if (!projectBusy && !build.editing) activateProject(project);
   });
   const label = document.createElement('span');
   label.className = 'project-tab-name';
@@ -1991,8 +2007,8 @@ for (const button of presetButtons) button.addEventListener('click', () => {
 });
 for (const button of projectionButtons) button.addEventListener('click', () => setProjection(button.dataset.projection));
 for (const [view, endpoint] of compassEndpoints) endpoint.addEventListener('click', () => frame(view, viewport?.projection));
-for (const button of document.querySelectorAll('[data-rotation]')) button.addEventListener('click', () => {
-  try { build.transform({ rotation: Number(button.dataset.rotation) }); }
+for (const button of document.querySelectorAll('[data-rotation]')) button.addEventListener('click', async () => {
+  try { await editScene(scene => scene.transform({ rotation: Number(button.dataset.rotation) })); }
   catch (error) { handleError(error); }
 });
 byId('work-layer').addEventListener('change', event => {
@@ -2004,9 +2020,9 @@ byId('work-layer').addEventListener('change', event => {
   }
   viewport?.setLayer(input.valueAsNumber);
 });
-byId('transform').addEventListener('submit', event => {
+byId('transform').addEventListener('submit', async event => {
   event.preventDefault();
-  try { build.transform({ origin: originFields.map(input => input.valueAsNumber), size: sizeFields.map(input => input.valueAsNumber) }); }
+  try { await editScene(scene => scene.transform({ origin: originFields.map(input => input.valueAsNumber), size: sizeFields.map(input => input.valueAsNumber) })); }
   catch (error) { handleError(error); }
 });
 byId('project-form').addEventListener('submit', event => {
@@ -2061,7 +2077,7 @@ onClick('grid-toggle', event => event.currentTarget.setAttribute('aria-pressed',
 onClick('frame', () => frame());
 onClick('export-image', saveViewportImage);
 onClick('select-all', () => { toggleTool('select'); build.select(build.blocks.keys()); });
-onClick('delete-selection', () => { if (build.removeSelection()) status('已删除选区'); });
+onClick('delete-selection', async () => { if (await editScene(scene => scene.removeSelection())) status('已删除选区'); });
 onClick('pack-manager', () => { renderPacks(); openDialog(byId('pack-dialog')); });
 for (const button of packImportButtons) {
   button.addEventListener('click', () => packAction(async () => {
@@ -2221,7 +2237,7 @@ document.addEventListener('keydown', event => {
       brushPopover.hidePopover();
     } else if (tool === 'paste') {
       toggleTool('select');
-    } else if (!editing) {
+    } else if (!editing && !build.editing) {
       firstCorner = null;
       build.select([]);
       status(tools[tool]);
@@ -2233,7 +2249,7 @@ document.addEventListener('keydown', event => {
   if (Object.hasOwn(shortcut, key) || ['f', 'delete', '/'].includes(key)) headerMenus.close(true);
   if (shortcut[key]) toggleTool(shortcut[key]);
   if (key === 'f') frame();
-  if (key === 'delete') build.removeSelection();
+  if (key === 'delete' && !build.editing) byId('delete-selection').click();
   if (key === '/') { event.preventDefault(); byId('search-blocks').click(); }
 });
 
@@ -2281,6 +2297,7 @@ if (desktop) {
       openProjects: () => projectTabs.map(project => ({ ...projectInfo(project), active: project === activeProject })),
       access: () => mcpAccess,
       importResourcePack: importMcpResourcePack,
+      editScene,
       applyHistory,
       copySelection,
       startRecording,

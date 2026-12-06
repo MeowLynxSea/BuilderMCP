@@ -34,24 +34,24 @@ export function editorMcp(activeScene, editor) {
       const blocks = editor.catalog().find(query, 'all', mod_id);
       return page(blocks.map(({ name, label, state, properties }) => ({ name, label, state, properties })), offset, limit, 100);
     },
-    set_blocks: ({ blocks }, scene) => {
+    set_blocks: async ({ blocks }, scene) => {
       if (!Array.isArray(blocks) || blocks.length > 20_000) throw new Error('Provide a blocks array with up to 20,000 entries.');
       const catalog = editor.catalog();
-      const changes = scene.setBlocks(blocks.map(block => ({ ...block, state: block.state === null ? null : catalog.state(block.state) })));
+      const changes = await scene.setBlocks(blocks, state => catalog.state(state));
       return { changes, blockCount: scene.blocks.size };
     },
-    fill_box: ({ from, to, state, hollow = false }, scene) => {
+    fill_box: async ({ from, to, state, hollow = false }, scene) => {
       if (typeof hollow !== 'boolean') throw new Error('hollow must be a boolean.');
-      return { changes: scene.fillBox(from, to, editor.catalog().state(state), hollow), blockCount: scene.blocks.size };
+      return { changes: await scene.fillBox(from, to, editor.catalog().state(state), hollow), blockCount: scene.blocks.size };
     },
-    remove_box: ({ from, to }, scene) => ({ changes: scene.removeBox(from, to), blockCount: scene.blocks.size }),
+    remove_box: async ({ from, to }, scene) => ({ changes: await scene.removeBox(from, to), blockCount: scene.blocks.size }),
     select_box: ({ from, to }, scene) => ({ count: scene.selectBox(from, to), bounds: boundsOf(scene.selected) }),
     copy_selection: () => editor.copySelection(),
-    paste_selection: ({ origin }, scene) => ({ changes: scene.pasteSelection(origin), count: scene.selection.size, bounds: boundsOf(scene.selected) }),
-    transform_selection: (args, scene) => ({ changes: scene.transform(args), count: scene.selection.size, bounds: boundsOf(scene.selected) }),
-    undo_redo: ({ action }, scene) => {
+    paste_selection: async ({ origin }, scene) => ({ changes: await scene.pasteSelection(origin), count: scene.selection.size, bounds: boundsOf(scene.selected) }),
+    transform_selection: async (args, scene) => ({ changes: await scene.transform(args), count: scene.selection.size, bounds: boundsOf(scene.selected) }),
+    undo_redo: async ({ action }, scene) => {
       if (action !== 'undo' && action !== 'redo') throw new Error('action must be undo or redo.');
-      return { applied: editor.applyHistory(action), blockCount: scene.blocks.size };
+      return { applied: await editor.applyHistory(action), blockCount: scene.blocks.size };
     },
     start_recording: () => editor.startRecording(),
     stop_recording: () => editor.stopRecording(),
@@ -95,8 +95,14 @@ export function editorMcp(activeScene, editor) {
     if (access === 'read_only' && !readOnlyTools.has(name)) {
       throw new Error('This tool requires read/write MCP access. The editor is in read-only mode.');
     }
-    const result = await handlers[name](args, activeScene());
-    if (['set_blocks', 'fill_box', 'remove_box', 'paste_selection', 'transform_selection'].includes(name)) editor.status('MCP 修改了场景');
-    return result;
+    const scene = activeScene();
+    if (!readOnlyTools.has(name)) scene.assertIdle();
+    const run = () => handlers[name](args, scene);
+    if (['set_blocks', 'fill_box', 'remove_box', 'paste_selection', 'transform_selection'].includes(name)) {
+      const result = await (editor.editScene ? editor.editScene(run) : run());
+      editor.status('MCP 修改了场景');
+      return result;
+    }
+    return run();
   };
 }
