@@ -3,15 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#191d24" />
+    <meta name="theme-color" content="#1c1c1e" />
     <link rel="icon" href="/src-tauri/icons/32x32.png" />
     <title>方块工坊 · Builder MCP</title>
     <script type="module" src="/src/main.js"></script>
   </head>
   <body>
     <header class="editor-header">
-      <div class="topbar" id="topbar">
-        <nav class="main-menus" aria-label="主菜单">
+      <div class="topbar" id="topbar" data-tauri-drag-region>
+        <nav class="main-menus" aria-label="主菜单" data-tauri-drag-region>
           <div class="dropdown">
             <button class="button quiet menu-trigger" id="file-menu-button" aria-haspopup="menu" aria-controls="file-menu" aria-expanded="false">文件<i data-icon="chevron-down" class="chevron"></i></button>
             <div class="menu" id="file-menu" role="menu" aria-labelledby="file-menu-button" hidden>
@@ -69,6 +69,8 @@
             </div>
           </div>
         </nav>
+        <h1 class="window-title" id="window-title" data-tauri-drag-region>方块工坊</h1>
+        <div class="topbar-end">
         <div class="dropdown export-dropdown">
           <button class="button primary" id="export-menu-button" aria-haspopup="menu" aria-controls="export-menu" aria-expanded="false" title="导出 (Ctrl+Shift+E)" aria-keyshortcuts="Control+Shift+E Control+Shift+S Meta+Shift+E Meta+Shift+S"><i data-icon="download"></i><span>导出</span><i data-icon="chevron-down" class="chevron"></i></button>
           <div class="menu" id="export-menu" role="menu" aria-labelledby="export-menu-button" hidden>
@@ -78,6 +80,12 @@
             <hr role="separator" />
             <button id="export-image" disabled><i data-icon="image-down"></i><span>透明图片</span><small>.png</small></button>
           </div>
+        </div>
+        <div class="window-controls" id="window-controls" role="group" aria-label="窗口控制" hidden>
+          <button type="button" class="window-control" id="window-minimize" aria-label="最小化"><i data-icon="minus"></i></button>
+          <button type="button" class="window-control" id="window-maximize" aria-label="最大化或还原"><i data-icon="square" class="maximize-icon"></i><i data-icon="copy" class="restore-icon"></i></button>
+          <button type="button" class="window-control" id="window-close" aria-label="关闭"><i data-icon="x"></i></button>
+        </div>
         </div>
       </div>
       <nav class="project-tabs" id="project-tabs" aria-label="打开的项目"></nav>
@@ -97,7 +105,7 @@
           <label class="palette-highlight"><input type="checkbox" id="palette-highlight" />高亮场景中的匹配方块</label>
           <label class="palette-select" title="按方块 ID 中冒号前的命名空间筛选"><span><i data-icon="package"></i>Mod ID</span><select id="block-mod-id" disabled><option value="">全部模组</option></select></label>
           <label class="palette-select" title="优先显示所选语言，缺失的译名使用英文"><span><i data-icon="languages"></i>方块语言</span><select id="block-language"></select></label>
-          <div class="filters" id="palette-filters" aria-label="方块类别">
+          <div class="filters segmented" id="palette-filters" aria-label="方块类别">
             <button data-category="all" aria-pressed="true">全部</button><button data-category="stone" aria-pressed="false">石材</button><button data-category="wood" aria-pressed="false">木材</button><button data-category="nature" aria-pressed="false">自然</button><button data-category="decor" aria-pressed="false">装饰</button>
           </div>
         </div>
@@ -148,7 +156,7 @@
               <button type="button" class="compass-endpoint" data-axis-view="top" aria-label="Y 轴俯视" title="从 +Y 方向俯视"></button>
               <button type="button" class="compass-endpoint" data-axis-view="front" aria-label="Z 轴正视" title="从 +Z 方向正视"></button>
             </div>
-            <div class="view-presets" role="group" aria-label="相机投影">
+            <div class="view-presets segmented" role="group" aria-label="相机投影">
               <button id="projection-perspective" data-projection="perspective" aria-pressed="true" title="透视投影">透视</button>
               <button id="projection-orthographic" data-projection="orthographic" aria-pressed="false" title="正交投影">正交</button>
             </div>

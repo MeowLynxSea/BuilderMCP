@@ -2,7 +2,7 @@ import {
   Box, Boxes, BoxSelect, Check, ChevronDown, CircleAlert, CircleDot, CircleHelp, ClipboardPaste, Copy,
   Download, Eraser, FileBox, FilePlus, FolderArchive, FolderOpen, Grid3x3, GripVertical, ImageDown, Languages, Layers, Mouse, MousePointer2,
   Move3d, Package, PackagePlus, PaintBucket, Pipette, Play, Plus, Redo2, RefreshCw, Replace, RotateCcw, RotateCw,
-  Save, Scan, ScanLine, Search, Settings2, SlidersHorizontal, Square, SquareDashedMousePointer, Star, Trash2, Undo2, X, createElement,
+  Minus, Save, Scan, ScanLine, Search, Settings2, SlidersHorizontal, Square, SquareDashedMousePointer, Star, Trash2, Undo2, X, createElement,
 } from 'lucide';
 import { isAbsolute } from '@tauri-apps/api/path';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -69,7 +69,7 @@ const icons = {
   'grid-3x3': Grid3x3, 'grip-vertical': GripVertical, 'image-down': ImageDown,
   languages: Languages, layers: Layers, mouse: Mouse, 'mouse-pointer-2': MousePointer2, 'move-3d': Move3d, package: Package,
   'package-plus': PackagePlus, 'paint-bucket': PaintBucket, pipette: Pipette, play: Play, plus: Plus, 'redo-2': Redo2, 'refresh-cw': RefreshCw, replace: Replace,
-  'rotate-ccw': RotateCcw, 'rotate-cw': RotateCw, save: Save, scan: Scan, 'scan-line': ScanLine, search: Search,
+  minus: Minus, 'rotate-ccw': RotateCcw, 'rotate-cw': RotateCw, save: Save, scan: Scan, 'scan-line': ScanLine, search: Search,
   'settings-2': Settings2, 'sliders-horizontal': SlidersHorizontal, square: Square, 'square-dashed-mouse-pointer': SquareDashedMousePointer,
   star: Star, 'trash-2': Trash2, 'undo-2': Undo2, x: X,
 };
@@ -722,10 +722,10 @@ function hover(hit) {
     const size = build.clipboardSize;
     const end = pos.map((n, axis) => n + size[axis] - 1);
     const fits = [pos, end].every(corner => corner.every(n => Math.abs(n) <= MAX_COORDINATE));
-    viewport.setHover(pos, end, fits ? '#a5e191' : '#ef938b');
+    viewport.setHover(pos, end, fits ? '#30d158' : '#ff453a');
     return;
   }
-  viewport.setHover(firstCorner ?? pos, pos, tool === 'erase' ? '#ef938b' : '#ffd28b');
+  viewport.setHover(firstCorner ?? pos, pos, tool === 'erase' ? '#ff453a' : '#ff9f0a');
 }
 
 function copySelection() {
@@ -1168,6 +1168,28 @@ function renderProjectTabs() {
   });
   if (tabs.children.length !== items.length || items.some((item, i) => item !== tabs.children[i])) tabs.replaceChildren(...items);
   activeProject.controls.item.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  // 工具栏居中的窗口标题沿用 macOS 文档窗口：项目名加「已编辑」。
+  const info = projectInfo(activeProject);
+  byId('window-title').textContent = info.dirty ? `${info.name} — 已编辑` : info.name;
+}
+
+// 三个平台的工具栏都是标题行：macOS 保留系统红绿灯，Windows 与 Linux 去掉边框后自绘窗口控制按钮。
+const platform = navigator.userAgentData?.platform ?? navigator.platform;
+const isMac = desktop && /mac/i.test(platform);
+if (isMac) document.documentElement.classList.add('mac');
+
+// 自绘最小化、最大化和关闭。
+if (desktop && !isMac) {
+  const root = document.documentElement;
+  const appWindow = getCurrentWindow();
+  byId('window-controls').hidden = false;
+  byId('window-minimize').addEventListener('click', () => void appWindow.minimize());
+  byId('window-maximize').addEventListener('click', () => void appWindow.toggleMaximize());
+  // close() 仍会经过 onCloseRequested，未保存的修改照样会先询问。
+  byId('window-close').addEventListener('click', () => void appWindow.close());
+  void appWindow.onResized(() => {
+    void appWindow.isMaximized().then(maximized => root.classList.toggle('maximized', maximized));
+  });
 }
 
 function observeScene() {

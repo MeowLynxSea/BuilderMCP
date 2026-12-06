@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "title": "方块工坊 · Builder MCP",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 960,
+        "minHeight": 600,
+        "backgroundColor": "#1c1c1e",
+        "center": true,
+        "decorations": false
+      }
+    ]
+  }
+}

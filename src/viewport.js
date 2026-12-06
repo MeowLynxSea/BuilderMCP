@@ -33,7 +33,7 @@ function workGrid() {
     transparent: true, depthWrite: false, side: THREE.DoubleSide,
     uniforms: {
       anchor: { value: new THREE.Vector2() }, distance: { value: 26 },
-      fine: { value: new THREE.Color('#536375') }, major: { value: new THREE.Color('#71869c') },
+      fine: { value: new THREE.Color('#55555a') }, major: { value: new THREE.Color('#7a7a80') },
     },
     vertexShader: `
       varying vec2 point;
@@ -150,8 +150,8 @@ export class Viewport {
 
     this.grid = workGrid();
     this.group = new THREE.Group();
-    this.hoverOutline = outline('#ffd28b');
-    this.selectionOutline = outline('#64d3cb');
+    this.hoverOutline = outline('#ff9f0a');
+    this.selectionOutline = outline('#0a84ff');
     this.searchMatch = null;
     this.searchHighlightDirty = false;
     this.world.add(this.grid, this.group, this.hoverOutline, this.selectionOutline);
@@ -692,7 +692,7 @@ export class Viewport {
     }
   }
 
-  setHover(a, b = a, color = '#ffd28b') {
+  setHover(a, b = a, color = '#ff9f0a') {
     showBox(this.hoverOutline, a && b ? boxBetween(a, b) : null);
     this.hoverOutline.material.color.set(color);
   }
@@ -887,8 +887,8 @@ export class Viewport {
     const ctx = canvas.getContext('2d');
     const [w, h] = [canvas.width, canvas.height];
     const bg = ctx.createRadialGradient(w * 0.53, h * 0.44, 0, w * 0.5, h * 0.5, Math.hypot(w, h) * 0.62);
-    bg.addColorStop(0, '#28343f');
-    bg.addColorStop(1, '#181e27');
+    bg.addColorStop(0, '#2e2e31');
+    bg.addColorStop(1, '#1c1c1e');
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(this.canvas, 0, 0, w, h);
@@ -953,9 +953,9 @@ export function drawCompass(canvas, quaternion, endpoints) {
   const size = canvas.width;
   const center = size / 2;
   const axes = [
-    ['right', 'X', '#f19a8d', new THREE.Vector3(1, 0, 0)],
-    ['top', 'Y', '#a0d9a6', Y_UP.clone()],
-    ['front', 'Z', '#95bdf6', new THREE.Vector3(0, 0, 1)],
+    ['right', 'X', '#ff6b60', new THREE.Vector3(1, 0, 0)],
+    ['top', 'Y', '#30d158', Y_UP.clone()],
+    ['front', 'Z', '#4da3ff', new THREE.Vector3(0, 0, 1)],
   ];
   const inverse = quaternion.clone().invert();
   axes.forEach(([, , , vector]) => vector.applyQuaternion(inverse));
@@ -979,7 +979,7 @@ export function drawCompass(canvas, quaternion, endpoints) {
     context.beginPath();
     context.arc(dx, dy, 8, 0, Math.PI * 2);
     context.fill();
-    context.fillStyle = '#1c222a';
+    context.fillStyle = '#1c1c1e';
     context.font = 'bold 10px ui-monospace, monospace';
     context.textAlign = 'center';
     context.textBaseline = 'middle';
