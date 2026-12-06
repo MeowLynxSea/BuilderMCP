@@ -18,7 +18,7 @@ export function bindHeaderMenus(bar) {
       const command = commandFor(button);
       button.disabled = command.disabled || Boolean(command.closest('[inert]'));
       if (button.hasAttribute('aria-checked')) button.setAttribute('aria-checked', command.getAttribute('aria-pressed'));
-      if (button.hasAttribute('data-command-label')) button.querySelector('span').textContent = command.getAttribute('aria-label');
+      if (button.hasAttribute('data-command-label')) button.querySelector('.ctx-label').textContent = command.getAttribute('aria-label');
     }
   }
 
@@ -29,16 +29,29 @@ export function bindHeaderMenus(bar) {
     const left = trigger.closest('.export-dropdown') ? anchor.right - menu.offsetWidth : anchor.left;
     const rightLimit = document.documentElement.clientWidth - menu.offsetWidth - 8;
     menu.style.left = `${Math.max(8, Math.min(rightLimit, left))}px`;
-    menu.style.top = `${anchor.bottom + 5}px`;
+    menu.style.top = `${anchor.bottom + 6}px`;
   }
 
   function close(focus = false) {
     if (!active) return false;
     const { trigger, menu } = active;
     active = null;
-    menu.hidden = true;
     trigger.setAttribute('aria-expanded', 'false');
     if (focus) trigger.focus({ preventScroll: true });
+    // 退出也要运动：菜单保持挂载播退出动画，结束后才隐藏。
+    const token = menu.closing = {};
+    const finish = () => {
+      clearTimeout(token.timer);
+      if (menu.closing !== token) return;
+      menu.closing = null;
+      delete menu.dataset.state;
+      menu.hidden = true;
+    };
+    token.timer = setTimeout(finish, 200);
+    menu.addEventListener('animationend', function onEnd(event) {
+      menu.removeEventListener('animationend', onEnd);
+      if (event.animationName.endsWith('context-menu-out')) finish();
+    });
     return true;
   }
 
@@ -49,6 +62,10 @@ export function bindHeaderMenus(bar) {
   function open(trigger, last = false) {
     close();
     const menu = menus.get(trigger);
+    // 退出动画未播完就重新打开：取消这次退出，直接回到打开态。
+    clearTimeout(menu.closing?.timer);
+    menu.closing = null;
+    delete menu.dataset.state;
     active = { trigger, menu };
     refresh();
     menu.hidden = false;

@@ -3,11 +3,15 @@ import {
   Download, Eraser, FileBox, FilePlus, FolderArchive, FolderOpen, Grid3x3, GripVertical, ImageDown, Languages, Layers, Mouse, MousePointer2,
   Move3d, Package, PackagePlus, PaintBucket, Pipette, Play, Plus, Redo2, RefreshCw, Replace, RotateCcw, RotateCw,
   Minus, Save, Scan, ScanLine, Search, Settings2, SlidersHorizontal, Square, SquareDashedMousePointer, Star, Trash2, Undo2, X, createElement,
+  Image, Info, Keyboard, Palette, Plug,
 } from 'lucide';
 import { isAbsolute } from '@tauri-apps/api/path';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import Sortable from 'sortablejs';
 import './styles.css';
+import { apply as applyAppearance, subscribe as subscribeAppearance } from './appearance.js';
+import { initPreferences, registerPanel, requestCategory, showPreferences } from './preferences.js';
+import { bindDialogs, closeDialog, openDialog, runningTask, toast } from './ui.js';
 import { blockEntityKind, defaultJigsaw, DYE_COLORS, MAX_BANNER_LAYERS } from './block-entities.js';
 import {
   chooseStructureFiles, chooseStructureSavePath, configureMcp, connectMcp, decodeBase64, desktop, fileHost, fileInfo, hosted,
@@ -36,11 +40,9 @@ const brushFields = byId('brush-properties');
 const modIdFilter = byId('block-mod-id');
 const unsavedDialog = byId('unsaved-dialog');
 const fileProgress = byId('file-progress');
-const settingsDialog = byId('app-settings-dialog');
 const settingsLanguage = byId('settings-language');
 const settingsVersion = byId('settings-minecraft-version');
 const settingsLimit = byId('settings-block-limit');
-const settingsError = byId('app-settings-error');
 const packList = byId('pack-list');
 const packImportButtons = document.querySelectorAll('[data-pack-type]');
 const packProgressPanels = document.querySelectorAll('[data-pack-progress]');
@@ -71,7 +73,7 @@ const icons = {
   'package-plus': PackagePlus, 'paint-bucket': PaintBucket, pipette: Pipette, play: Play, plus: Plus, 'redo-2': Redo2, 'refresh-cw': RefreshCw, replace: Replace,
   minus: Minus, 'rotate-ccw': RotateCcw, 'rotate-cw': RotateCw, save: Save, scan: Scan, 'scan-line': ScanLine, search: Search,
   'settings-2': Settings2, 'sliders-horizontal': SlidersHorizontal, square: Square, 'square-dashed-mouse-pointer': SquareDashedMousePointer,
-  star: Star, 'trash-2': Trash2, 'undo-2': Undo2, x: X,
+  star: Star, 'trash-2': Trash2, 'undo-2': Undo2, x: X, image: Image, info: Info, keyboard: Keyboard, palette: Palette, plug: Plug,
 };
 
 function icon(name) {
@@ -122,7 +124,6 @@ let activeReplayExport = null;
 const replayExports = new Map();
 let mcp = { url: '', error: hosted ? '' : desktop ? '' : '请使用桌面应用启动 MCP 服务。' };
 let viewport;
-let toastTimer;
 const mcpAccessModes = {
   disabled: { label: '已禁用', note: '拒绝所有 MCP 工具调用。' },
   read_only: { label: '只读', note: '可查看项目、方块、截图、模型预览和回放导出进度。' },
@@ -148,13 +149,11 @@ function status(message) {
   byId('status-message').textContent = message;
 }
 
-function toast(message, error = false) {
-  const element = byId('toast');
-  clearTimeout(toastTimer);
-  element.classList.toggle('error', error);
-  element.replaceChildren(icon(error ? 'circle-alert' : 'check'), document.createTextNode(message));
-  element.hidden = false;
-  toastTimer = setTimeout(() => { element.hidden = true; }, error ? 6500 : 2900);
+// 长任务进行中状态灯转为琥珀色呼吸，任务可以嵌套。
+let busyCount = 0;
+function setBusy(active) {
+  busyCount = Math.max(0, busyCount + (active ? 1 : -1));
+  byId('status-dot').classList.toggle('busy', busyCount > 0);
 }
 
 function errorMessage(error) {
@@ -355,7 +354,7 @@ function renderPalette(resetScroll = true) {
   if (visible.length === matches.length) more?.remove();
   else if (!more) {
     const button = document.createElement('button');
-    button.className = 'button subtle palette-more';
+    button.className = 'btn palette-more';
     button.textContent = '显示更多';
     button.addEventListener('click', () => { paletteLimit += PALETTE_PAGE_SIZE; renderPalette(false); });
     palette.append(button);
@@ -554,7 +553,7 @@ function bannerLayer({ pattern, color }) {
   dye.value = color;
   const remove = document.createElement('button');
   remove.type = 'button';
-  remove.className = 'icon-button small danger';
+  remove.className = 'icon-btn icon-btn-sm danger';
   remove.setAttribute('aria-label', '移除图案');
   remove.append(icon('trash-2'));
   remove.addEventListener('click', () => {
@@ -722,10 +721,10 @@ function hover(hit) {
     const size = build.clipboardSize;
     const end = pos.map((n, axis) => n + size[axis] - 1);
     const fits = [pos, end].every(corner => corner.every(n => Math.abs(n) <= MAX_COORDINATE));
-    viewport.setHover(pos, end, fits ? '#30d158' : '#ff453a');
+    viewport.setHover(pos, end, fits ? '#3fb27f' : '#e5534b');
     return;
   }
-  viewport.setHover(firstCorner ?? pos, pos, tool === 'erase' ? '#ff453a' : '#ff9f0a');
+  viewport.setHover(firstCorner ?? pos, pos, tool === 'erase' ? '#e5534b' : '#d9a13b');
 }
 
 function copySelection() {
@@ -1015,8 +1014,12 @@ function recordSceneChange({ reset, changes, side }) {
 async function projectAction(action) {
   if (projectBusy) throw new Error('另一个项目文件操作正在进行。');
   projectBusy = true;
+  setBusy(true);
   try { return await action(); }
-  finally { projectBusy = false; }
+  finally {
+    projectBusy = false;
+    setBusy(false);
+  }
 }
 
 async function withFileProgress(title, action) {
@@ -1038,8 +1041,12 @@ async function withFileProgress(title, action) {
       }, 100);
     });
   };
+  setBusy(true);
   try { return await action(report); }
-  finally { fileProgress.hidePopover(); }
+  finally {
+    fileProgress.hidePopover();
+    setBusy(false);
+  }
 }
 
 function chooseUnsavedAction(operation, project) {
@@ -1048,7 +1055,7 @@ function chooseUnsavedAction(operation, project) {
   byId('unsaved-format-field').hidden = Boolean(project.file?.format);
   byId('unsaved-format').value = 'litematic';
   unsavedDialog.returnValue = 'cancel';
-  unsavedDialog.showModal();
+  openDialog(unsavedDialog);
   return new Promise(resolve => {
     unsavedDialog.addEventListener('close', () => resolve(unsavedDialog.returnValue), { once: true });
   });
@@ -1129,7 +1136,7 @@ function updateProjectTab(project) {
 
 function createProjectTabControls(project) {
   const item = document.createElement('div');
-  item.className = 'project-tab';
+  item.className = 't-tab project-tab';
   const select = document.createElement('button');
   select.className = 'project-tab-select';
   select.addEventListener('click', () => {
@@ -1142,7 +1149,7 @@ function createProjectTabControls(project) {
   dot.title = '有未保存的修改';
   select.append(icon('file-box'), label, dot);
   const close = document.createElement('button');
-  close.className = 'icon-button small project-tab-close';
+  close.className = 'icon-btn icon-btn-sm project-tab-close';
   close.title = '关闭项目';
   close.append(icon('x'));
   close.addEventListener('click', () => closeProjectTab(project).catch(handleError));
@@ -1156,10 +1163,12 @@ function renderProjectTabs() {
     const { item, select, label, dot } = project.controls ??= createProjectTabControls(project);
     if (project === activeProject) {
       select.setAttribute('aria-current', 'page');
+      item.classList.add('active');
       label.id = 'project-name';
       dot.id = 'project-dirty';
     } else {
       select.removeAttribute('aria-current');
+      item.classList.remove('active');
       label.removeAttribute('id');
       dot.removeAttribute('id');
     }
@@ -1178,10 +1187,11 @@ const platform = navigator.userAgentData?.platform ?? navigator.platform;
 const isMac = desktop && /mac/i.test(platform);
 if (isMac) document.documentElement.classList.add('mac');
 
+const appWindow = desktop ? getCurrentWindow() : null;
+
 // 自绘最小化、最大化和关闭。
 if (desktop && !isMac) {
   const root = document.documentElement;
-  const appWindow = getCurrentWindow();
   byId('window-controls').hidden = false;
   byId('window-minimize').addEventListener('click', () => void appWindow.minimize());
   byId('window-maximize').addEventListener('click', () => void appWindow.toggleMaximize());
@@ -1190,6 +1200,16 @@ if (desktop && !isMac) {
   void appWindow.onResized(() => {
     void appWindow.isMaximized().then(maximized => root.classList.toggle('maximized', maximized));
   });
+}
+
+// 原生全屏时标题栏拖拽带整体让位，工作区面板顶到窗口上沿。
+if (desktop) {
+  const syncFullscreen = async () => {
+    try { byId('app-shell').classList.toggle('fullscreen', await appWindow.isFullscreen()); }
+    catch { /* is-fullscreen 不可用：保持窗口态。 */ }
+  };
+  void appWindow.onResized(() => void syncFullscreen());
+  void syncFullscreen();
 }
 
 function observeScene() {
@@ -1214,7 +1234,7 @@ function activateProject(project) {
   viewport?.frame();
   observeScene();
   brushPopover.hidePopover();
-  byId('project-dialog').close();
+  closeDialog(byId('project-dialog'));
   headerMenus.close();
   firstCorner = null;
   selectionBounds = undefined;
@@ -1445,7 +1465,7 @@ function renderLanguages() {
   input.replaceChildren(...options);
   input.value = locale;
   input.toggleAttribute('aria-busy', languageRequests.has(`${officialVersion}/${locale}`));
-  const draft = settingsDialog.open ? settingsLanguage.value : locale;
+  const draft = settingsLanguage.value || locale;
   settingsLanguage.replaceChildren(...options.map(option => option.cloneNode(true)));
   settingsLanguage.value = options.some(option => option.value === draft) ? draft : locale;
 }
@@ -1536,7 +1556,7 @@ function renderPacks() {
     row.className = 'pack-row';
     row.dataset.packId = pack.id;
     const handle = document.createElement('button');
-    handle.className = 'icon-button small pack-handle';
+    handle.className = 'icon-btn icon-btn-sm pack-handle';
     handle.title = '拖动排序，也可使用方向键';
     handle.setAttribute('aria-label', `调整 ${pack.name} 的顺序`);
     handle.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown');
@@ -1580,13 +1600,13 @@ function renderPacks() {
     }
     const reload = document.createElement('button');
     reload.type = 'button';
-    reload.className = 'icon-button small pack-reload';
+    reload.className = 'icon-btn icon-btn-sm pack-reload';
     reload.title = '重新加载资源包';
     reload.setAttribute('aria-label', `重新加载 ${pack.name}`);
     reload.append(icon('refresh-cw'));
     reload.addEventListener('click', () => reloadPack(pack.id));
     const remove = document.createElement('button');
-    remove.className = 'icon-button small danger pack-remove';
+    remove.className = 'icon-btn icon-btn-sm danger pack-remove';
     remove.title = '从资源包列表移除';
     remove.setAttribute('aria-label', `移除 ${pack.name}`);
     remove.append(icon('trash-2'));
@@ -1604,6 +1624,8 @@ function renderPacks() {
 
 for (const panel of packProgressPanels) panel.append(byId('pack-progress-template').content.cloneNode(true));
 
+let packToast = null;
+
 function showPackProgress(progress) {
   for (const panel of packProgressPanels) {
     panel.hidden = !progress;
@@ -1614,17 +1636,25 @@ function showPackProgress(progress) {
     label.textContent = name || '当前资源包';
     label.title = label.textContent;
     panel.querySelector('[data-progress-stage]').textContent = files ? stage + ' ' + processed + ' / ' + files : stage;
-    const totalBar = panel.querySelector('[data-progress-total]');
-    const packBar = panel.querySelector('[data-progress-pack]');
-    if (total) {
-      totalBar.max = total;
-      totalBar.value = Math.min(total, completed + (files ? processed / files : 0));
-    } else totalBar.removeAttribute('value');
-    if (files) {
-      packBar.max = files;
-      packBar.value = processed;
-    } else packBar.removeAttribute('value');
+    const fraction = files ? processed / files : 0;
+    setProgressBar(panel.querySelector('[data-progress-total]'), total ? completed + fraction : null, total);
+    setProgressBar(panel.querySelector('[data-progress-pack]'), files ? processed : null, files);
   }
+  // 右下角的持续任务通知与面板内进度同步，主窗口被遮挡时也能看到进展。
+  if (progress) {
+    packToast ??= runningTask('正在处理资源包');
+    packToast.update({ stage: progress.stage, name: progress.name || '资源包', ratio: progress.total ? (progress.completed + (progress.files ? progress.processed / progress.files : 0)) / progress.total : null });
+  } else {
+    packToast?.close();
+    packToast = null;
+  }
+}
+
+/** 进度条填充：没有总量时是不定长的滑动条。 */
+function setProgressBar(fill, value, max) {
+  if (!fill) return;
+  fill.parentElement.classList.toggle('indeterminate', !max);
+  fill.style.width = max ? `${Math.round(Math.min(max, value) / max * 100)}%` : '';
 }
 
 async function loadPack(pack, total, completed) {
@@ -1650,6 +1680,7 @@ function packAction(action, { refreshList = renderPacks, propagateError = false 
 
 async function runPackAction(action, refreshList, propagateError) {
   packBusy = true;
+  setBusy(true);
   const message = byId('pack-error');
   message.hidden = true;
   updatePackControls();
@@ -1661,6 +1692,7 @@ async function runPackAction(action, refreshList, propagateError) {
     if (!byId('pack-dialog').open) handleError(error);
   } finally {
     packBusy = false;
+    setBusy(false);
     showPackProgress(null);
     refreshList();
   }
@@ -1805,6 +1837,17 @@ function saveAppSettings(next) {
   }
 }
 
+/** 编辑器设置改动即时生效；保存失败时提示并把面板刷新回真实值。 */
+function commitAppSettings(patch) {
+  try {
+    saveAppSettings({ ...appSettings, ...patch });
+    status('已应用设置');
+  } catch (error) {
+    handleError(error);
+    fillEditorSettings();
+  }
+}
+
 function updateLimitWarning() {
   const over = settingsLimit.valueAsNumber > BLOCK_COUNT_WARNING;
   byId('settings-limit-warning').hidden = !over;
@@ -1815,14 +1858,12 @@ function minecraftVersionOptions() {
   return MINECRAFT_RELEASES.map(([version]) => new Option(version, version));
 }
 
-function showAppSettings() {
+function fillEditorSettings() {
   settingsLanguage.value = appSettings.locale;
   settingsVersion.replaceChildren(new Option('沿用当前项目（首次启动为 1.21.1）', ''), ...minecraftVersionOptions());
   settingsVersion.value = appSettings.minecraftVersion;
   settingsLimit.value = appSettings.blockLimit;
-  settingsError.hidden = true;
   updateLimitWarning();
-  settingsDialog.showModal();
 }
 
 function projectSettings() {
@@ -1834,7 +1875,7 @@ function projectSettings() {
   if (!currentVersion) options.unshift(new Option('保留原版本', currentValue));
   versions.replaceChildren(...options);
   versions.value = currentValue;
-  byId('project-dialog').showModal();
+  openDialog(byId('project-dialog'));
 }
 
 async function openDroppedFiles(files) {
@@ -1849,8 +1890,8 @@ async function openDroppedFiles(files) {
   }
   if (archives.length) await packAction(() => importPacks(archives));
   if (structures.length && await openEditorProjects(() => structures)) {
-    byId('pack-dialog').close();
-    byId('project-dialog').close();
+    closeDialog(byId('pack-dialog'));
+    closeDialog(byId('project-dialog'));
   }
   if (unsupported.length) {
     const formats = fileHost ? '支持 ZIP、JAR、NBT 和 Litematic。' : '桌面应用可打开 MCStructure 和导入资源包。';
@@ -1910,10 +1951,7 @@ paletteFavorites.addEventListener('click', () => {
   resetPalette();
 });
 modIdFilter.addEventListener('change', resetPalette);
-byId('block-language').addEventListener('change', event => {
-  try { saveAppSettings({ ...appSettings, locale: event.target.value }); }
-  catch (error) { handleError(error); }
-});
+byId('block-language').addEventListener('change', event => commitAppSettings({ locale: event.target.value }));
 palette.addEventListener('click', event => {
   const favorite = event.target.closest('.tile-favorite');
   if (favorite) {
@@ -1952,7 +1990,6 @@ byId('close-brush-popover').addEventListener('click', () => brushPopover.hidePop
 paletteScroll.addEventListener('scroll', positionBrushPopover);
 window.addEventListener('resize', positionBrushPopover);
 
-for (const button of document.querySelectorAll('[data-close]')) button.addEventListener('click', () => button.closest('dialog').close());
 for (const button of presetButtons) button.addEventListener('click', () => {
   const preset = button.dataset.preset;
   viewport?.rotateToPreset(preset);
@@ -1983,33 +2020,34 @@ byId('project-form').addEventListener('submit', event => {
   try {
     const version = byId('edit-minecraft-version').value;
     build.setMetadata(byId('edit-name').value, dataVersionFor(version) ?? Number(version));
-    byId('project-dialog').close();
+    closeDialog(byId('project-dialog'));
   } catch (error) { handleError(error); }
 });
 settingsLimit.max = String(Number.MAX_SAFE_INTEGER);
 settingsLimit.addEventListener('input', updateLimitWarning);
-onClick('reset-block-limit', () => {
-  settingsLimit.value = DEFAULT_BLOCK_LIMIT;
-  updateLimitWarning();
-});
-byId('app-settings-form').addEventListener('submit', event => {
-  event.preventDefault();
-  try {
-    saveAppSettings({ blockLimit: settingsLimit.valueAsNumber, locale: settingsLanguage.value, minecraftVersion: settingsVersion.value });
-    settingsDialog.close();
-    status('已应用设置');
-  } catch (error) {
-    settingsError.textContent = errorMessage(error);
-    settingsError.hidden = false;
+onClick('reset-block-limit', () => commitAppSettings({ blockLimit: DEFAULT_BLOCK_LIMIT }));
+settingsLimit.addEventListener('change', () => {
+  if (settingsLimit.checkValidity() && Number.isSafeInteger(settingsLimit.valueAsNumber)) commitAppSettings({ blockLimit: settingsLimit.valueAsNumber });
+  else {
+    settingsLimit.value = appSettings.blockLimit;
+    updateLimitWarning();
+    handleError(new Error('方块上限需要是非负整数。'));
   }
 });
+settingsLanguage.addEventListener('change', event => commitAppSettings({ locale: event.target.value }));
+settingsVersion.addEventListener('change', event => commitAppSettings({ minecraftVersion: event.target.value }));
+registerPanel('editor', fillEditorSettings);
+registerPanel('mcp', () => showMcpSettings());
+initPreferences();
+bindDialogs();
 
 onClick('project-new', () => projectAction(() => newProject()));
 onClick('project-open', () => openEditorProjects(chooseStructureFiles));
 onClick('project-save', () => saveProject());
 onClick('project-close', () => closeProjectTab(activeProject));
 onClick('project-settings', projectSettings);
-onClick('app-settings', showAppSettings);
+onClick('app-settings', () => showPreferences());
+byId('about-version').textContent = __BUILDER_MCP_VERSION__;
 onClick('scene-settings', projectSettings);
 onClick('search-blocks', () => paletteSearch.focus());
 for (const button of byId('export-menu').querySelectorAll('[data-format]')) button.addEventListener('click', () => {
@@ -2030,7 +2068,7 @@ onClick('frame', () => frame());
 onClick('export-image', saveViewportImage);
 onClick('select-all', () => { toggleTool('select'); build.select(build.blocks.keys()); });
 onClick('delete-selection', () => { if (build.removeSelection()) status('已删除选区'); });
-onClick('pack-manager', () => { renderPacks(); byId('pack-dialog').showModal(); });
+onClick('pack-manager', () => { renderPacks(); openDialog(byId('pack-dialog')); });
 for (const button of packImportButtons) {
   button.addEventListener('click', () => packAction(async () => {
     await importPacks(await packsOnDisk.choose(button.dataset.packType));
@@ -2064,21 +2102,20 @@ if (hosted) {
   }, true);
   setDrawer('');
 }
-onClick('help', () => byId('help-dialog').showModal());
+onClick('help', () => showPreferences('shortcuts'));
 
 function renderMcp(resetPort = false) {
   const online = Boolean(mcp.url && !mcp.error);
   const accessMode = mcpAccessModes[mcpAccess];
   const stateLabel = online ? accessMode.label : mcp.error ? '不可用' : '启动中';
   const description = mcp.error || (online ? 'MCP 服务正在监听本机连接。' : '正在启动 MCP 服务…');
-  for (const id of ['mcp-status', 'mcp-statusbar']) {
-    const indicator = byId(id);
-    indicator.classList.toggle('online', online && mcpAccess !== 'disabled');
-    indicator.classList.toggle('offline', Boolean(mcp.error));
-    indicator.title = online ? `${description}\n${mcp.url}` : description;
-  }
+  // 状态灯沿用系统状态点的语义：在线绿、启动中琥珀呼吸、出错红、其余灰。
+  const indicator = byId('mcp-statusbar');
+  const state = online && mcpAccess === 'disabled' ? 'offline' : mcp.error ? 'unreachable' : online ? 'online' : 'connecting';
+  for (const name of ['online', 'offline', 'connecting', 'unreachable']) indicator.classList.toggle(name, state === name);
+  indicator.title = `${description}${online ? `\n${mcp.url}` : ''}`;
   byId('mcp-status-label').textContent = `MCP ${stateLabel}`;
-  byId('mcp-dialog-status').textContent = description;
+  byId('mcp-panel-status').textContent = description;
   byId('mcp-address').value = mcp.url;
   byId('copy-mcp').disabled = !online;
   const port = byId('mcp-port');
@@ -2148,21 +2185,23 @@ byId('mcp-allow-pack-import').addEventListener('change', event => {
 function showMcpSettings() {
   byId('mcp-settings-result').hidden = true;
   renderMcp(true);
-  byId('mcp-dialog').showModal();
 }
-onClick('mcp-status', showMcpSettings);
-onClick('mcp-statusbar', showMcpSettings);
-onClick('app-settings-mcp', showMcpSettings);
+onClick('mcp-statusbar', () => showPreferences('mcp'));
+// 工具菜单的「MCP 设置」深链到偏好设置的对应分类；捕获阶段先于菜单自身的点击处理。
+document.addEventListener('click', event => {
+  const link = event.target.closest('[data-settings-category]');
+  if (link) requestCategory(link.dataset.settingsCategory);
+}, true);
 onClick('copy-mcp', async () => {
   const input = byId('mcp-address');
   input.select();
   if (!document.execCommand('copy')) await navigator.clipboard.writeText(mcp.url);
-  byId('mcp-dialog-status').textContent = '已复制连接地址。';
+  byId('mcp-panel-status').textContent = '已复制连接地址。';
 });
 
 const menuShortcuts = {
   n: 'project-new', o: 'project-open', s: 'project-save', w: 'project-close', ',': 'app-settings',
-  'shift+e': 'export-menu-button', 'shift+s': 'export-menu-button', 'shift+m': 'mcp-status', 'shift+p': 'pack-manager',
+  'shift+e': 'export-menu-button', 'shift+s': 'export-menu-button', 'shift+m': 'mcp-statusbar', 'shift+p': 'pack-manager',
 };
 const clipboardShortcuts = { c: 'copy-selection', v: 'paste-selection' };
 
@@ -2254,6 +2293,8 @@ try {
   for (const button of [...projectionButtons, ...presetButtons, ...compassEndpoints.values()]) button.disabled = true;
   console.error(error);
 }
+applyAppearance();
+subscribeAppearance(() => viewport?.setTheme());
 observeScene();
 renderProjectTabs();
 updateReplayControls();

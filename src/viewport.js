@@ -151,7 +151,7 @@ export class Viewport {
     this.grid = workGrid();
     this.group = new THREE.Group();
     this.hoverOutline = outline('#ff9f0a');
-    this.selectionOutline = outline('#0a84ff');
+    this.selectionOutline = outline('#4c8dff');
     this.searchMatch = null;
     this.searchHighlightDirty = false;
     this.world.add(this.grid, this.group, this.hoverOutline, this.selectionOutline);
@@ -692,7 +692,22 @@ export class Viewport {
     }
   }
 
-  setHover(a, b = a, color = '#ff9f0a') {
+  /** 跟随应用主题重取视口内的实色（主题 token 是 styles.css 里的 --vp-* 十六进制值）。 */
+  setTheme() {
+    const style = getComputedStyle(document.documentElement);
+    const color = name => style.getPropertyValue(name).trim();
+    const theme = { center: color('--vp-center'), edge: color('--vp-edge'), label: color('--vp-label') };
+    const fine = color('--vp-grid-fine');
+    const major = color('--vp-grid-major');
+    if (!theme.center || !theme.edge || !theme.label || !fine || !major) return;
+    this.theme = theme;
+    this.grid.material.uniforms.fine.value.set(fine);
+    this.grid.material.uniforms.major.value.set(major);
+    this.callbacks.orientation?.(this.camera.quaternion);
+    this.invalidate();
+  }
+
+  setHover(a, b = a, color = '#d9a13b') {
     showBox(this.hoverOutline, a && b ? boxBetween(a, b) : null);
     this.hoverOutline.material.color.set(color);
   }
@@ -887,8 +902,8 @@ export class Viewport {
     const ctx = canvas.getContext('2d');
     const [w, h] = [canvas.width, canvas.height];
     const bg = ctx.createRadialGradient(w * 0.53, h * 0.44, 0, w * 0.5, h * 0.5, Math.hypot(w, h) * 0.62);
-    bg.addColorStop(0, '#2e2e31');
-    bg.addColorStop(1, '#1c1c1e');
+    bg.addColorStop(0, this.theme?.center ?? '#1f2125');
+    bg.addColorStop(1, this.theme?.edge ?? '#0e0f11');
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(this.canvas, 0, 0, w, h);
@@ -948,14 +963,18 @@ export class Viewport {
   }
 }
 
-export function drawCompass(canvas, quaternion, endpoints) {
+/** 坐标轴字母的底色：由视口在主题变化时同步（--vp-label）。 */
+let compassLabel = '#1a1c1f';
+
+export function drawCompass(canvas, quaternion, endpoints, label = compassLabel) {
+  compassLabel = label;
   const context = canvas.getContext('2d');
   const size = canvas.width;
   const center = size / 2;
   const axes = [
-    ['right', 'X', '#ff6b60', new THREE.Vector3(1, 0, 0)],
-    ['top', 'Y', '#30d158', Y_UP.clone()],
-    ['front', 'Z', '#4da3ff', new THREE.Vector3(0, 0, 1)],
+    ['right', 'X', '#e5534b', new THREE.Vector3(1, 0, 0)],
+    ['top', 'Y', '#3fb27f', Y_UP.clone()],
+    ['front', 'Z', '#4c8dff', new THREE.Vector3(0, 0, 1)],
   ];
   const inverse = quaternion.clone().invert();
   axes.forEach(([, , , vector]) => vector.applyQuaternion(inverse));
@@ -979,8 +998,8 @@ export function drawCompass(canvas, quaternion, endpoints) {
     context.beginPath();
     context.arc(dx, dy, 8, 0, Math.PI * 2);
     context.fill();
-    context.fillStyle = '#1c1c1e';
-    context.font = 'bold 10px ui-monospace, monospace';
+    context.fillStyle = label;
+    context.font = '600 10px "JetBrains Mono Variable", ui-monospace, monospace';
     context.textAlign = 'center';
     context.textBaseline = 'middle';
     context.fillText(label, dx, dy + 0.5);

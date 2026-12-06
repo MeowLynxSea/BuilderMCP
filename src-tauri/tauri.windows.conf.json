@@ -8,9 +8,9 @@
         "height": 900,
         "minWidth": 960,
         "minHeight": 600,
-        "backgroundColor": "#1c1c1e",
         "center": true,
-        "decorations": false
+        "decorations": false,
+        "transparent": true
       }
     ]
   }

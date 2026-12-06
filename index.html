@@ -1,112 +1,114 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#1c1c1e" />
     <link rel="icon" href="/src-tauri/icons/32x32.png" />
     <title>方块工坊 · Builder MCP</title>
     <script type="module" src="/src/main.js"></script>
   </head>
   <body>
-    <header class="editor-header">
-      <div class="topbar" id="topbar" data-tauri-drag-region>
-        <nav class="main-menus" aria-label="主菜单" data-tauri-drag-region>
-          <div class="dropdown">
-            <button class="button quiet menu-trigger" id="file-menu-button" aria-haspopup="menu" aria-controls="file-menu" aria-expanded="false">文件<i data-icon="chevron-down" class="chevron"></i></button>
-            <div class="menu" id="file-menu" role="menu" aria-labelledby="file-menu-button" hidden>
-              <button id="project-new" aria-keyshortcuts="Control+N Meta+N"><i data-icon="file-plus"></i><span>新建项目</span><kbd>Ctrl+N</kbd></button>
-              <button id="project-open" aria-keyshortcuts="Control+O Meta+O"><i data-icon="folder-open"></i><span>打开文件…</span><kbd>Ctrl+O</kbd></button>
-              <button id="project-save" aria-keyshortcuts="Control+S Meta+S"><i data-icon="save"></i><span>保存</span><kbd>Ctrl+S</kbd></button>
-              <hr role="separator" />
-              <button id="project-settings"><i data-icon="sliders-horizontal"></i><span>项目设置…</span></button>
-              <button id="project-close" aria-keyshortcuts="Control+W Meta+W"><i data-icon="x"></i><span>关闭当前标签页</span><kbd>Ctrl+W</kbd></button>
-              <hr role="separator" />
-              <button id="app-settings" aria-keyshortcuts="Control+, Meta+,"><i data-icon="settings-2"></i><span>应用设置…</span><kbd>Ctrl+,</kbd></button>
+    <!-- 窗口背景层：背景图 / 实时模糊档下透出，位于骨架之下。 -->
+    <div class="app-shell" id="app-shell">
+    <header class="drag-region editor-header" id="topbar" data-tauri-drag-region>
+      <nav class="main-menus" aria-label="主菜单" data-tauri-drag-region>
+        <div class="dropdown">
+          <button class="menu-trigger titlebar-btn titlebar-menu" id="file-menu-button" aria-haspopup="menu" aria-controls="file-menu" aria-expanded="false">文件</button>
+          <div class="menu ctx-menu" id="file-menu" role="menu" aria-labelledby="file-menu-button" hidden>
+            <button id="project-new" class="ctx-item" aria-keyshortcuts="Control+N Meta+N"><span class="ctx-icon"><i data-icon="file-plus"></i></span><span class="ctx-label">新建项目</span><kbd class="ctx-shortcut">Ctrl+N</kbd></button>
+            <button id="project-open" class="ctx-item" aria-keyshortcuts="Control+O Meta+O"><span class="ctx-icon"><i data-icon="folder-open"></i></span><span class="ctx-label">打开文件…</span><kbd class="ctx-shortcut">Ctrl+O</kbd></button>
+            <button id="project-save" class="ctx-item" aria-keyshortcuts="Control+S Meta+S"><span class="ctx-icon"><i data-icon="save"></i></span><span class="ctx-label">保存</span><kbd class="ctx-shortcut">Ctrl+S</kbd></button>
+            <div class="ctx-sep" role="separator"></div>
+            <button id="project-settings" class="ctx-item"><span class="ctx-icon"><i data-icon="sliders-horizontal"></i></span><span class="ctx-label">项目设置…</span></button>
+            <button id="project-close" class="ctx-item" aria-keyshortcuts="Control+W Meta+W"><span class="ctx-icon"><i data-icon="x"></i></span><span class="ctx-label">关闭当前标签页</span><kbd class="ctx-shortcut">Ctrl+W</kbd></button>
+          </div>
+        </div>
+        <div class="dropdown">
+          <button class="menu-trigger titlebar-btn titlebar-menu" id="edit-menu-button" aria-haspopup="menu" aria-controls="edit-menu" aria-expanded="false">编辑</button>
+          <div class="menu ctx-menu" id="edit-menu" role="menu" aria-labelledby="edit-menu-button" hidden>
+            <button data-command="undo" class="ctx-item" aria-keyshortcuts="Control+Z Meta+Z"><span class="ctx-icon"><i data-icon="undo-2"></i></span><span class="ctx-label">撤销</span><kbd class="ctx-shortcut">Ctrl+Z</kbd></button>
+            <button data-command="redo" class="ctx-item" aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z"><span class="ctx-icon"><i data-icon="redo-2"></i></span><span class="ctx-label">重做</span><kbd class="ctx-shortcut">Ctrl+Y</kbd></button>
+            <div class="ctx-sep" role="separator"></div>
+            <button data-command="copy-selection" class="ctx-item" aria-keyshortcuts="Control+C Meta+C"><span class="ctx-icon"><i data-icon="copy"></i></span><span class="ctx-label">复制选区</span><kbd class="ctx-shortcut">Ctrl+C</kbd></button>
+            <button data-command="paste-selection" class="ctx-item" aria-keyshortcuts="Control+V Meta+V"><span class="ctx-icon"><i data-icon="clipboard-paste"></i></span><span class="ctx-label">粘贴选区</span><kbd class="ctx-shortcut">Ctrl+V</kbd></button>
+            <div class="ctx-sep" role="separator"></div>
+            <button data-command="select-all" class="ctx-item" aria-keyshortcuts="Control+A Meta+A"><span class="ctx-icon"><i data-icon="box-select"></i></span><span class="ctx-label">全选</span><kbd class="ctx-shortcut">Ctrl+A</kbd></button>
+            <button data-command="delete-selection" class="ctx-item danger" aria-keyshortcuts="Delete"><span class="ctx-icon"><i data-icon="trash-2"></i></span><span class="ctx-label">删除选区</span><kbd class="ctx-shortcut">Del</kbd></button>
+          </div>
+        </div>
+        <div class="dropdown">
+          <button class="menu-trigger titlebar-btn titlebar-menu" id="view-menu-button" aria-haspopup="menu" aria-controls="view-menu" aria-expanded="false">视图</button>
+          <div class="menu ctx-menu" id="view-menu" role="menu" aria-labelledby="view-menu-button" hidden>
+            <button id="search-blocks" class="ctx-item" aria-keyshortcuts="/"><span class="ctx-icon"><i data-icon="search"></i></span><span class="ctx-label">搜索方块</span><kbd class="ctx-shortcut">/</kbd></button>
+            <button data-command="grid-toggle" class="ctx-item" role="menuitemcheckbox" aria-checked="true"><span class="ctx-icon"><i data-icon="grid-3x3"></i></span><span class="ctx-label">显示网格</span><span class="ctx-check"><i data-icon="check"></i></span></button>
+            <button data-command="frame" class="ctx-item" aria-keyshortcuts="F"><span class="ctx-icon"><i data-icon="scan"></i></span><span class="ctx-label">聚焦建筑</span><kbd class="ctx-shortcut">F</kbd></button>
+            <div class="ctx-sep" role="separator"></div>
+            <button data-command="view-angled" class="ctx-item"><span class="ctx-icon"><i data-icon="box"></i></span><span class="ctx-label">斜视角</span></button>
+            <button data-command="view-isometric" class="ctx-item"><span class="ctx-icon"><i data-icon="box"></i></span><span class="ctx-label">等轴视角</span></button>
+            <button data-command="projection-perspective" class="ctx-item" role="menuitemradio" aria-checked="true"><span class="ctx-icon"><i data-icon="box"></i></span><span class="ctx-label">透视投影</span><span class="ctx-check"><i data-icon="check"></i></span></button>
+            <button data-command="projection-orthographic" class="ctx-item" role="menuitemradio" aria-checked="false"><span class="ctx-icon"><i data-icon="square"></i></span><span class="ctx-label">正交投影</span><span class="ctx-check"><i data-icon="check"></i></span></button>
+            <div class="hosted-drawers" role="group" aria-label="侧栏面板">
+              <div class="ctx-sep" role="separator"></div>
+              <button id="toggle-library" class="ctx-item" role="menuitemcheckbox" aria-checked="false"><span class="ctx-icon"><i data-icon="boxes"></i></span><span class="ctx-label">显示方块库</span><span class="ctx-check"><i data-icon="check"></i></span></button>
+              <button id="toggle-inspector" class="ctx-item" role="menuitemcheckbox" aria-checked="false"><span class="ctx-icon"><i data-icon="sliders-horizontal"></i></span><span class="ctx-label">显示属性面板</span><span class="ctx-check"><i data-icon="check"></i></span></button>
             </div>
           </div>
-          <div class="dropdown">
-            <button class="button quiet menu-trigger" id="edit-menu-button" aria-haspopup="menu" aria-controls="edit-menu" aria-expanded="false">编辑<i data-icon="chevron-down" class="chevron"></i></button>
-            <div class="menu" id="edit-menu" role="menu" aria-labelledby="edit-menu-button" hidden>
-              <button data-command="undo" aria-keyshortcuts="Control+Z Meta+Z"><i data-icon="undo-2"></i><span>撤销</span><kbd>Ctrl+Z</kbd></button>
-              <button data-command="redo" aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z"><i data-icon="redo-2"></i><span>重做</span><kbd>Ctrl+Y</kbd></button>
-              <hr role="separator" />
-              <button data-command="copy-selection" aria-keyshortcuts="Control+C Meta+C"><i data-icon="copy"></i><span>复制选区</span><kbd>Ctrl+C</kbd></button>
-              <button data-command="paste-selection" aria-keyshortcuts="Control+V Meta+V"><i data-icon="clipboard-paste"></i><span>粘贴选区</span><kbd>Ctrl+V</kbd></button>
-              <hr role="separator" />
-              <button data-command="select-all" aria-keyshortcuts="Control+A Meta+A"><i data-icon="box-select"></i><span>全选</span><kbd>Ctrl+A</kbd></button>
-              <button data-command="delete-selection" aria-keyshortcuts="Delete"><i data-icon="trash-2"></i><span>删除选区</span><kbd>Del</kbd></button>
-            </div>
+        </div>
+        <div class="dropdown">
+          <button class="menu-trigger titlebar-btn titlebar-menu" id="tools-menu-button" aria-haspopup="menu" aria-controls="tools-menu" aria-expanded="false">工具</button>
+          <div class="menu ctx-menu" id="tools-menu" role="menu" aria-labelledby="tools-menu-button" hidden>
+            <button data-command="pack-manager" class="ctx-item" aria-keyshortcuts="Control+Shift+P Meta+Shift+P"><span class="ctx-icon"><i data-icon="package"></i></span><span class="ctx-label">资源包管理…</span><kbd class="ctx-shortcut">Ctrl+Shift+P</kbd></button>
+            <button data-command="app-settings" data-settings-category="mcp" class="ctx-item" aria-keyshortcuts="Control+Shift+M Meta+Shift+M"><span class="ctx-icon"><i data-icon="plug"></i></span><span class="ctx-label">MCP 设置</span><kbd class="ctx-shortcut">Ctrl+Shift+M</kbd></button>
+            <div class="ctx-sep" role="separator"></div>
+            <button data-command="record-edits" data-command-label class="ctx-item"><span class="ctx-icon"><i data-icon="circle-dot"></i></span><span class="ctx-label">录制操作</span></button>
+            <button data-command="replay-edits" data-command-label class="ctx-item"><span class="ctx-icon"><i data-icon="play"></i></span><span class="ctx-label">回放操作</span></button>
+            <div class="ctx-sep" role="separator"></div>
+            <button data-command="help" class="ctx-item" aria-keyshortcuts="F1"><span class="ctx-icon"><i data-icon="keyboard"></i></span><span class="ctx-label">操作快捷键…</span><kbd class="ctx-shortcut">F1</kbd></button>
+            <button data-command="app-settings" class="ctx-item" aria-keyshortcuts="Control+, Meta+,"><span class="ctx-icon"><i data-icon="settings-2"></i></span><span class="ctx-label">偏好设置…</span><kbd class="ctx-shortcut">Ctrl+,</kbd></button>
           </div>
-          <div class="dropdown">
-            <button class="button quiet menu-trigger" id="view-menu-button" aria-haspopup="menu" aria-controls="view-menu" aria-expanded="false">视图<i data-icon="chevron-down" class="chevron"></i></button>
-            <div class="menu" id="view-menu" role="menu" aria-labelledby="view-menu-button" hidden>
-              <button id="search-blocks" aria-keyshortcuts="/"><i data-icon="search"></i><span>搜索方块</span><kbd>/</kbd></button>
-              <button data-command="grid-toggle" role="menuitemcheckbox" aria-checked="true"><i data-icon="grid-3x3"></i><span>显示网格</span></button>
-              <button data-command="frame" aria-keyshortcuts="F"><i data-icon="scan"></i><span>聚焦建筑</span><kbd>F</kbd></button>
-              <hr role="separator" />
-              <button data-command="view-angled"><i data-icon="box"></i><span>斜视角</span></button>
-              <button data-command="view-isometric"><i data-icon="box"></i><span>等轴视角</span></button>
-              <button data-command="projection-perspective" role="menuitemradio" aria-checked="true"><i data-icon="box"></i><span>透视投影</span></button>
-              <button data-command="projection-orthographic" role="menuitemradio" aria-checked="false"><i data-icon="square"></i><span>正交投影</span></button>
-              <div class="hosted-drawers" role="group" aria-label="侧栏面板">
-                <hr role="separator" />
-                <button id="toggle-library" role="menuitemcheckbox" aria-checked="false"><i data-icon="boxes"></i><span>显示方块库</span></button>
-                <button id="toggle-inspector" role="menuitemcheckbox" aria-checked="false"><i data-icon="sliders-horizontal"></i><span>显示属性面板</span></button>
-              </div>
-            </div>
-          </div>
-          <div class="dropdown">
-            <button class="button quiet menu-trigger" id="tools-menu-button" aria-haspopup="menu" aria-controls="tools-menu" aria-expanded="false">工具<i data-icon="chevron-down" class="chevron"></i></button>
-            <div class="menu" id="tools-menu" role="menu" aria-labelledby="tools-menu-button" hidden>
-              <button data-command="pack-manager" aria-keyshortcuts="Control+Shift+P Meta+Shift+P"><i data-icon="package"></i><span>资源包管理…</span><kbd>Ctrl+Shift+P</kbd></button>
-              <button id="mcp-status" class="mcp-indicator" aria-keyshortcuts="Control+Shift+M Meta+Shift+M"><i data-icon="settings-2"></i><span>MCP 设置</span><span class="connection-dot" aria-hidden="true"></span><kbd>Ctrl+Shift+M</kbd></button>
-              <hr role="separator" />
-              <button data-command="record-edits" data-command-label><i data-icon="circle-dot"></i><span>录制操作</span></button>
-              <button data-command="replay-edits" data-command-label><i data-icon="play"></i><span>回放操作</span></button>
-              <hr role="separator" />
-              <button data-command="help" aria-keyshortcuts="F1"><i data-icon="circle-help"></i><span>操作快捷键…</span><kbd>F1</kbd></button>
-            </div>
-          </div>
-        </nav>
-        <h1 class="window-title" id="window-title" data-tauri-drag-region>方块工坊</h1>
-        <div class="topbar-end">
+        </div>
+      </nav>
+      <h1 class="drag-title" id="window-title" data-tauri-drag-region>方块工坊</h1>
+      <div class="titlebar-tools" data-tauri-drag-region>
         <div class="dropdown export-dropdown">
-          <button class="button primary" id="export-menu-button" aria-haspopup="menu" aria-controls="export-menu" aria-expanded="false" title="导出 (Ctrl+Shift+E)" aria-keyshortcuts="Control+Shift+E Control+Shift+S Meta+Shift+E Meta+Shift+S"><i data-icon="download"></i><span>导出</span><i data-icon="chevron-down" class="chevron"></i></button>
-          <div class="menu" id="export-menu" role="menu" aria-labelledby="export-menu-button" hidden>
-            <button data-format="nbt"><i data-icon="file-box"></i><span>Java 版结构</span><small>.nbt</small></button>
-            <button data-format="litematic"><i data-icon="layers"></i><span>投影文件</span><small>.litematic</small></button>
-            <button data-format="mcstructure" data-desktop-format hidden disabled><i data-icon="box"></i><span>基岩版结构</span><small>.mcstructure</small></button>
-            <hr role="separator" />
-            <button id="export-image" disabled><i data-icon="image-down"></i><span>透明图片</span><small>.png</small></button>
+          <button class="btn btn-primary btn-sm" id="export-menu-button" aria-haspopup="menu" aria-controls="export-menu" aria-expanded="false" aria-label="导出" aria-keyshortcuts="Control+Shift+E Control+Shift+S Meta+Shift+E Meta+Shift+S"><i data-icon="download"></i><span>导出</span><i data-icon="chevron-down" class="chevron"></i></button>
+          <div class="menu ctx-menu" id="export-menu" role="menu" aria-labelledby="export-menu-button" hidden>
+            <button data-format="nbt" class="ctx-item"><span class="ctx-icon"><i data-icon="file-box"></i></span><span class="ctx-label">Java 版结构</span><span class="ctx-detail">.nbt</span></button>
+            <button data-format="litematic" class="ctx-item"><span class="ctx-icon"><i data-icon="layers"></i></span><span class="ctx-label">投影文件</span><span class="ctx-detail">.litematic</span></button>
+            <button data-format="mcstructure" class="ctx-item" data-desktop-format hidden disabled><span class="ctx-icon"><i data-icon="box"></i></span><span class="ctx-label">基岩版结构</span><span class="ctx-detail">.mcstructure</span></button>
+            <div class="ctx-sep" role="separator"></div>
+            <button id="export-image" class="ctx-item" disabled><span class="ctx-icon"><i data-icon="image-down"></i></span><span class="ctx-label">透明图片</span><span class="ctx-detail">.png</span></button>
           </div>
         </div>
+        <button type="button" class="titlebar-btn" id="app-settings" data-tip="偏好设置 (Ctrl+,)" aria-label="偏好设置" aria-haspopup="dialog" aria-controls="app-settings-dialog"><i data-icon="settings-2"></i></button>
         <div class="window-controls" id="window-controls" role="group" aria-label="窗口控制" hidden>
-          <button type="button" class="window-control" id="window-minimize" aria-label="最小化"><i data-icon="minus"></i></button>
-          <button type="button" class="window-control" id="window-maximize" aria-label="最大化或还原"><i data-icon="square" class="maximize-icon"></i><i data-icon="copy" class="restore-icon"></i></button>
-          <button type="button" class="window-control" id="window-close" aria-label="关闭"><i data-icon="x"></i></button>
-        </div>
+          <button type="button" class="wc-btn titlebar-btn" id="window-minimize" data-tip="最小化" aria-label="最小化"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5h10" stroke="currentColor" strokeWidth="1" /></svg></button>
+          <button type="button" class="wc-btn titlebar-btn" id="window-maximize" data-tip="最大化" aria-label="最大化或还原"><svg class="maximize-icon" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9" stroke="currentColor" strokeWidth="1" fill="none" /></svg><svg class="restore-icon" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M3.5 0.5h6v6H8V2H3.5zM0.5 3.5h6v6h-6z" stroke="currentColor" strokeWidth="1" fill="none" /></svg></button>
+          <button type="button" class="wc-btn wc-close titlebar-btn" id="window-close" data-tip="关闭" aria-label="关闭"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0 0l10 10M10 0L0 10" stroke="currentColor" strokeWidth="1" /></svg></button>
         </div>
       </div>
-      <nav class="project-tabs" id="project-tabs" aria-label="打开的项目"></nav>
     </header>
 
-    <main class="workspace" aria-label="建筑编辑器">
+    <main class="main-view">
+      <div class="workbar">
+        <nav class="t-tabs" id="project-tabs" aria-label="打开的项目"></nav>
+      </div>
+      <div class="workspace">
       <aside class="library" aria-label="方块库">
         <div class="library-top">
           <div class="panel-heading">
-            <h1><i data-icon="boxes"></i>方块库</h1>
+            <h2><i data-icon="boxes"></i>方块库</h2>
             <div class="palette-heading-actions">
-              <button type="button" id="palette-favorites" class="palette-favorites" aria-pressed="false" aria-label="只显示收藏方块" title="只显示收藏方块"><i data-icon="star"></i><span>收藏</span></button>
-              <span class="count" id="palette-count">0</span>
+              <button type="button" id="palette-favorites" class="icon-btn icon-btn-sm" aria-pressed="false" aria-label="只显示收藏方块" title="只显示收藏方块"><i data-icon="star"></i></button>
+              <span class="t-badge t-num" id="palette-count">0</span>
             </div>
           </div>
-          <label class="search"><i data-icon="search"></i><input type="search" id="palette-search" placeholder="搜索方块或 ID" aria-label="搜索方块或 ID" /><kbd>/</kbd></label>
-          <label class="palette-highlight"><input type="checkbox" id="palette-highlight" />高亮场景中的匹配方块</label>
-          <label class="palette-select" title="按方块 ID 中冒号前的命名空间筛选"><span><i data-icon="package"></i>Mod ID</span><select id="block-mod-id" disabled><option value="">全部模组</option></select></label>
-          <label class="palette-select" title="优先显示所选语言，缺失的译名使用英文"><span><i data-icon="languages"></i>方块语言</span><select id="block-language"></select></label>
-          <div class="filters segmented" id="palette-filters" aria-label="方块类别">
-            <button data-category="all" aria-pressed="true">全部</button><button data-category="stone" aria-pressed="false">石材</button><button data-category="wood" aria-pressed="false">木材</button><button data-category="nature" aria-pressed="false">自然</button><button data-category="decor" aria-pressed="false">装饰</button>
+          <label class="search-box"><i data-icon="search"></i><input type="search" class="input" id="palette-search" placeholder="搜索方块或 ID" aria-label="搜索方块或 ID" /><kbd class="key">/</kbd></label>
+          <label class="t-check palette-highlight"><input type="checkbox" id="palette-highlight" /><span class="t-check-box"><span class="t-check-mark"><i data-icon="check"></i></span></span><span class="t-check-label">高亮场景中的匹配方块</span></label>
+          <label class="palette-select"><span><i data-icon="package"></i>Mod ID</span><select class="select" id="block-mod-id" disabled><option value="">全部模组</option></select></label>
+          <label class="palette-select"><span><i data-icon="languages"></i>方块语言</span><select class="select" id="block-language"></select></label>
+          <div class="t-seg t-seg-sm t-seg-full filters" id="palette-filters" aria-label="方块类别">
+            <button data-category="all" class="t-seg-item" aria-pressed="true">全部</button><button data-category="stone" class="t-seg-item" aria-pressed="false">石材</button><button data-category="wood" class="t-seg-item" aria-pressed="false">木材</button><button data-category="nature" class="t-seg-item" aria-pressed="false">自然</button><button data-category="decor" class="t-seg-item" aria-pressed="false">装饰</button>
           </div>
         </div>
         <div class="palette-scroll" id="palette-scroll"><div id="palette" class="palette"></div></div>
@@ -114,37 +116,37 @@
         <div class="pack-footer">
           <div class="pack-emblem"><i data-icon="package"></i></div>
           <div class="pack-caption"><strong>资源包</strong><span id="pack-summary">尚未加载资源包</span></div>
-          <button class="button subtle" id="pack-manager"><i data-icon="plus"></i>导入</button>
+          <button class="btn btn-sm" id="pack-manager"><i data-icon="plus"></i>导入</button>
         </div>
       </aside>
 
       <section class="editor" aria-label="三维视图">
         <div class="viewbar">
           <div class="view-actions" id="tools" role="group" aria-label="编辑工具">
-            <button class="icon-button" id="undo" title="撤销 (Ctrl+Z)" aria-label="撤销" aria-keyshortcuts="Control+z" disabled><i data-icon="undo-2"></i></button>
-            <button class="icon-button" id="redo" title="重做 (Ctrl+Y 或 Ctrl+Shift+Z)" aria-label="重做" aria-keyshortcuts="Control+y Control+Shift+z" disabled><i data-icon="redo-2"></i></button>
+            <button class="icon-btn" id="undo" title="撤销 (Ctrl+Z)" aria-label="撤销" aria-keyshortcuts="Control+z" disabled><i data-icon="undo-2"></i></button>
+            <button class="icon-btn" id="redo" title="重做 (Ctrl+Y 或 Ctrl+Shift+Z)" aria-label="重做" aria-keyshortcuts="Control+y Control+Shift+z" disabled><i data-icon="redo-2"></i></button>
             <span class="toolbar-divider"></span>
-            <button class="icon-button" id="copy-selection" title="复制选区 (Ctrl+C)" aria-label="复制选区" aria-keyshortcuts="Control+c Meta+c" disabled><i data-icon="copy"></i></button>
-            <button class="icon-button" id="paste-selection" data-tool="paste" title="粘贴选区 (Ctrl+V)" aria-label="粘贴选区" aria-keyshortcuts="Control+v Meta+v" aria-pressed="false" disabled><i data-icon="clipboard-paste"></i></button>
+            <button class="icon-btn" id="copy-selection" title="复制选区 (Ctrl+C)" aria-label="复制选区" aria-keyshortcuts="Control+c Meta+c" disabled><i data-icon="copy"></i></button>
+            <button class="icon-btn" id="paste-selection" data-tool="paste" title="粘贴选区 (Ctrl+V)" aria-label="粘贴选区" aria-keyshortcuts="Control+v Meta+v" aria-pressed="false" disabled><i data-icon="clipboard-paste"></i></button>
             <span class="toolbar-divider"></span>
-            <button data-tool="select" class="icon-button" title="选择 (V) · Shift 多选" aria-label="选择" aria-pressed="true"><i data-icon="mouse-pointer-2"></i></button>
-            <button data-tool="place" class="icon-button" title="放置 (P)" aria-label="放置" aria-pressed="false" disabled><i data-icon="plus"></i></button>
-            <button data-tool="replace" class="icon-button" title="替换方块 (R)" aria-label="替换方块" aria-keyshortcuts="R" aria-pressed="false" disabled><i data-icon="replace"></i></button>
-            <button data-tool="erase" class="icon-button" title="擦除 (E)" aria-label="擦除" aria-pressed="false"><i data-icon="eraser"></i></button>
+            <button data-tool="select" class="icon-btn" title="选择 (V) · Shift 多选" aria-label="选择" aria-pressed="true"><i data-icon="mouse-pointer-2"></i></button>
+            <button data-tool="place" class="icon-btn" title="放置 (P)" aria-label="放置" aria-pressed="false" disabled><i data-icon="plus"></i></button>
+            <button data-tool="replace" class="icon-btn" title="替换方块 (R)" aria-label="替换方块" aria-keyshortcuts="R" aria-pressed="false" disabled><i data-icon="replace"></i></button>
+            <button data-tool="erase" class="icon-btn" title="擦除 (E)" aria-label="擦除" aria-pressed="false"><i data-icon="eraser"></i></button>
             <span class="toolbar-divider"></span>
-            <button data-tool="box" class="icon-button" title="框选 (B)" aria-label="框选" aria-pressed="false"><i data-icon="square-dashed-mouse-pointer"></i></button>
-            <button data-tool="fill" class="icon-button" title="批量放置 (G)" aria-label="批量放置" aria-pressed="false" disabled><i data-icon="paint-bucket"></i></button>
-            <button data-tool="pick" class="icon-button" title="吸取方块 (I) · 中键单击" aria-label="吸取方块" aria-pressed="false"><i data-icon="pipette"></i></button>
+            <button data-tool="box" class="icon-btn" title="框选 (B)" aria-label="框选" aria-pressed="false"><i data-icon="square-dashed-mouse-pointer"></i></button>
+            <button data-tool="fill" class="icon-btn" title="批量放置 (G)" aria-label="批量放置" aria-pressed="false" disabled><i data-icon="paint-bucket"></i></button>
+            <button data-tool="pick" class="icon-btn" title="吸取方块 (I) · 中键单击" aria-label="吸取方块" aria-pressed="false"><i data-icon="pipette"></i></button>
           </div>
           <div class="view-actions" role="group" aria-label="视图操作">
-            <button class="icon-button" id="grid-toggle" title="显示网格" aria-label="显示网格" aria-pressed="true"><i data-icon="grid-3x3"></i></button>
-            <button class="icon-button" id="frame" title="聚焦建筑 (F)" aria-label="聚焦建筑"><i data-icon="scan"></i></button>
+            <button class="icon-btn" id="grid-toggle" title="显示网格" aria-label="显示网格" aria-pressed="true"><i data-icon="grid-3x3"></i></button>
+            <button class="icon-btn" id="frame" title="聚焦建筑 (F)" aria-label="聚焦建筑"><i data-icon="scan"></i></button>
             <span class="toolbar-divider"></span>
-            <button type="button" class="icon-button view-preset" id="view-angled" data-preset="angled" title="旋转到斜视角">斜视</button>
-            <button type="button" class="icon-button view-preset" id="view-isometric" data-preset="isometric" title="旋转到等轴视角">等轴</button>
+            <button type="button" class="icon-btn view-preset" id="view-angled" data-preset="angled" title="旋转到斜视角">斜视</button>
+            <button type="button" class="icon-btn view-preset" id="view-isometric" data-preset="isometric" title="旋转到等轴视角">等轴</button>
             <span class="toolbar-divider"></span>
-            <button class="icon-button" id="record-edits" title="录制操作" aria-label="录制操作" disabled><i data-icon="circle-dot"></i></button>
-            <button class="icon-button" id="replay-edits" title="回放操作" aria-label="回放操作" disabled><i data-icon="play"></i></button>
+            <button class="icon-btn" id="record-edits" title="录制操作" aria-label="录制操作" disabled><i data-icon="circle-dot"></i></button>
+            <button class="icon-btn" id="replay-edits" title="回放操作" aria-label="回放操作" disabled><i data-icon="play"></i></button>
           </div>
         </div>
         <div class="viewport" id="viewport">
@@ -156,13 +158,13 @@
               <button type="button" class="compass-endpoint" data-axis-view="top" aria-label="Y 轴俯视" title="从 +Y 方向俯视"></button>
               <button type="button" class="compass-endpoint" data-axis-view="front" aria-label="Z 轴正视" title="从 +Z 方向正视"></button>
             </div>
-            <div class="view-presets segmented" role="group" aria-label="相机投影">
-              <button id="projection-perspective" data-projection="perspective" aria-pressed="true" title="透视投影">透视</button>
-              <button id="projection-orthographic" data-projection="orthographic" aria-pressed="false" title="正交投影">正交</button>
+            <div class="t-seg t-seg-sm view-presets" role="group" aria-label="相机投影">
+              <button id="projection-perspective" class="t-seg-item" data-projection="perspective" aria-pressed="true" title="透视投影">透视</button>
+              <button id="projection-orthographic" class="t-seg-item" data-projection="orthographic" aria-pressed="false" title="正交投影">正交</button>
             </div>
           </div>
           <div class="canvas-hints" id="canvas-hints"><span><i data-icon="mouse"></i>中键单击吸取 · 拖动旋转</span><span>右键平移</span><span>滚轮缩放</span></div>
-          <button class="icon-button help-button" id="help" aria-label="操作快捷键" title="操作快捷键"><i data-icon="circle-help"></i></button>
+          <button class="icon-btn help-button" id="help" aria-label="操作快捷键" title="操作快捷键 (F1)"><i data-icon="circle-help"></i></button>
         </div>
       </section>
 
@@ -170,181 +172,296 @@
         <div class="panel-heading inspector-title"><h2><i data-icon="sliders-horizontal"></i>检查器</h2></div>
         <div class="inspector-scroll">
           <section class="inspector-section" id="selection-state" aria-labelledby="selection-state-title" hidden>
-            <h3 id="selection-state-title"><i data-icon="box"></i>选中方块</h3>
+            <h3 id="selection-state-title" class="st-group-title"><i data-icon="box"></i>选中方块</h3>
             <div class="selected-block-card" id="selected-block-card" hidden>
               <span class="selected-block-thumbnail" id="selected-block-thumbnail" aria-hidden="true"></span>
               <div><strong id="selected-block-name"></strong><code id="selected-block-id"></code></div>
             </div>
-            <p class="selected-block-mixed property-empty" id="selected-block-mixed" hidden>已选中多种方块</p>
+            <p class="property-empty" id="selected-block-mixed" hidden>已选中多种方块</p>
             <div class="selection-state-fields" id="selection-state-fields"></div>
           </section>
           <section class="inspector-section selection-section">
-            <div class="section-heading"><h3><i data-icon="scan-line"></i>选区变换</h3><span class="small-count" id="selection-count">0</span></div>
-            <div id="selection-empty" class="selection-empty">
-              <i data-icon="box-select"></i><strong>当前没有选区</strong><span>用选取工具在视图中选择方块</span>
-              <button class="button subtle" id="select-all">选择全部</button>
+            <div class="section-heading"><h3 class="st-group-title"><i data-icon="scan-line"></i>选区变换</h3><span class="t-badge t-num" id="selection-count">0</span></div>
+            <div id="selection-empty" class="empty-state selection-empty">
+              <span class="empty-icon"><i data-icon="box-select"></i></span><strong>当前没有选区</strong><span>用选取工具在视图中选择方块</span>
+              <button class="btn btn-sm" id="select-all">选择全部</button>
             </div>
             <form id="transform" class="transform" hidden>
               <fieldset><legend>原点</legend><div class="axis-inputs" id="transform-origin"></div></fieldset>
               <fieldset><legend>尺寸</legend><div class="axis-inputs" id="transform-size"></div></fieldset>
-              <button type="submit" class="button subtle full"><i data-icon="move-3d"></i>应用移动和缩放</button>
-              <div class="transform-row"><button type="button" class="button subtle" data-rotation="-90" title="逆时针转 90°"><i data-icon="rotate-ccw"></i>−90°</button><button type="button" class="button subtle" data-rotation="90" title="顺时针转 90°"><i data-icon="rotate-cw"></i>90°</button></div>
-              <button type="button" class="button subtle danger" id="delete-selection" title="删除选区 (Delete)"><i data-icon="trash-2"></i>删除</button>
+              <button type="submit" class="btn full"><i data-icon="move-3d"></i>应用移动和缩放</button>
+              <div class="transform-row"><button type="button" class="btn" data-rotation="-90" title="逆时针转 90°"><i data-icon="rotate-ccw"></i>−90°</button><button type="button" class="btn" data-rotation="90" title="顺时针转 90°"><i data-icon="rotate-cw"></i>90°</button></div>
+              <button type="button" class="btn btn-danger" id="delete-selection" title="删除选区 (Delete)"><i data-icon="trash-2"></i>删除</button>
             </form>
           </section>
           <section class="inspector-section" id="block-entity-panel" hidden>
-            <h3><i data-icon="settings-2"></i><span id="block-entity-title"></span></h3>
+            <h3 class="st-group-title"><i data-icon="settings-2"></i><span id="block-entity-title"></span></h3>
             <form id="block-entity-form" class="transform">
               <div id="block-entity-fields" class="block-entity-fields"></div>
-              <button type="button" id="banner-add-layer" class="button subtle" hidden><i data-icon="plus"></i>添加图案</button>
-              <button type="submit" class="button subtle">应用到选中方块</button>
+              <button type="button" id="banner-add-layer" class="btn btn-sm" hidden><i data-icon="plus"></i>添加图案</button>
+              <button type="submit" class="btn">应用到选中方块</button>
             </form>
             <datalist id="banner-pattern-ids"></datalist>
             <datalist id="chest-loot-table-ids"></datalist>
           </section>
           <section class="inspector-section scene-section">
-            <div class="section-heading"><h3><i data-icon="layers"></i>场景</h3><button class="icon-button small" id="scene-settings" title="项目设置" aria-label="项目设置"><i data-icon="settings-2"></i></button></div>
-            <dl class="scene-stats">
-              <div><dt>方块总数</dt><dd id="scene-count">0</dd></div>
-              <div><dt>方块上限</dt><dd id="scene-block-limit"></dd></div>
-              <div><dt>包围盒尺寸</dt><dd id="scene-bounds">—</dd></div>
-              <div><dt>Java 版导出版本</dt><dd id="minecraft-version">—</dd></div>
+            <div class="section-heading"><h3 class="st-group-title"><i data-icon="layers"></i>场景</h3><button class="icon-btn icon-btn-sm" id="scene-settings" title="项目设置" aria-label="项目设置"><i data-icon="settings-2"></i></button></div>
+            <dl class="scene-stats row-table">
+              <div class="row-item"><dt class="row-label">方块总数</dt><dd class="row-detail" id="scene-count">0</dd></div>
+              <div class="row-item"><dt class="row-label">方块上限</dt><dd class="row-detail" id="scene-block-limit"></dd></div>
+              <div class="row-item"><dt class="row-label">包围盒尺寸</dt><dd class="row-detail" id="scene-bounds">—</dd></div>
+              <div class="row-item"><dt class="row-label">Java 版导出版本</dt><dd class="row-detail" id="minecraft-version">—</dd></div>
             </dl>
             <p class="setting-note limit-warning scene-warning" id="scene-limit-warning" role="status" hidden>已超过方块上限。可删除方块或进行不增加总数的编辑。</p>
             <p class="setting-note limit-warning scene-warning" id="scene-performance-warning" role="status" hidden>场景超过 100 万方块，编辑和渲染可能卡顿。</p>
           </section>
         </div>
       </aside>
-    </main>
-
-    <footer class="statusbar">
-      <div class="status-message"><span class="status-dot"></span><span id="status-message" role="status">就绪</span></div>
-      <div class="status-data">
-        <span id="replay-progress" hidden></span>
-        <span id="cursor-position" class="coordinates">X — &nbsp; Y — &nbsp; Z —</span>
-        <label class="work-layer"><i data-icon="layers"></i>工作层 <input id="work-layer" type="number" min="-1000000" max="1000000" value="0" aria-label="工作层 Y 坐标" /></label>
-        <span class="edition" id="edition">Minecraft Java</span>
-        <span class="viewport-fps" id="viewport-fps" title="按浏览器动画帧间隔计算，每半秒更新。">— FPS</span>
-        <button class="mcp-indicator status-mcp" id="mcp-statusbar" type="button" aria-haspopup="dialog" aria-controls="mcp-dialog">
-          <span class="connection-dot" aria-hidden="true"></span><span id="mcp-status-label">MCP</span>
-        </button>
       </div>
-    </footer>
 
-    <dialog id="pack-dialog" class="dialog">
-      <div class="dialog-header"><div><h2>全局资源包</h2><p>拖动把手排序。资源包从下往上加载，上层优先。</p></div><button class="icon-button" data-close aria-label="关闭"><i data-icon="x"></i></button></div>
-      <div class="pack-progress" data-pack-progress hidden></div>
-      <div id="pack-list" class="pack-list"></div>
-      <div class="dialog-error" id="pack-error" role="alert" hidden></div>
-      <div class="dialog-actions">
-        <button class="button quiet" data-pack-type="folder" title="选择包含 assets 的资源包根目录"><i data-icon="folder-open"></i>导入解包资源包</button>
-        <button class="button subtle" data-pack-type="archive-folder" title="批量导入所选目录中的 ZIP 和 JAR"><i data-icon="folder-archive"></i>批量导入目录</button>
-        <button class="button primary" data-pack-type="archive"><i data-icon="package-plus"></i>导入 ZIP / JAR</button>
+      <footer class="statusbar">
+        <div class="status-message"><span class="status-dot" id="status-dot"></span><span id="status-message" role="status">就绪</span></div>
+        <div class="status-data">
+          <span id="replay-progress" class="t-badge" hidden></span>
+          <span id="cursor-position" class="coordinates t-num">X — &nbsp; Y — &nbsp; Z —</span>
+          <label class="work-layer"><i data-icon="layers"></i>工作层 <input id="work-layer" class="input" type="number" min="-1000000" max="1000000" value="0" aria-label="工作层 Y 坐标" /></label>
+          <span class="edition" id="edition">Minecraft Java</span>
+          <span class="viewport-fps t-num" id="viewport-fps" title="按浏览器动画帧间隔计算，每半秒更新。">— FPS</span>
+          <button class="status-mcp" id="mcp-statusbar" type="button" aria-haspopup="dialog" aria-controls="app-settings-dialog" title="MCP 设置">
+            <span class="status-dot connection-dot" aria-hidden="true"></span><span id="mcp-status-label">MCP</span>
+          </button>
+        </div>
+      </footer>
+    </main>
+    </div>
+
+    <dialog id="pack-dialog" class="dlg-card" aria-labelledby="pack-dialog-title">
+      <div class="dlg-header"><div><h2 id="pack-dialog-title">全局资源包</h2><p>拖动把手排序。资源包从下往上加载，上层优先。</p></div><button class="icon-btn" data-close aria-label="关闭"><i data-icon="x"></i></button></div>
+      <div class="dlg-body">
+        <div class="pack-progress" data-pack-progress hidden></div>
+        <div id="pack-list" class="pack-list"></div>
+        <p class="error-banner dialog-error" id="pack-error" role="alert" hidden></p>
+      </div>
+      <div class="dlg-footer">
+        <button class="btn" data-pack-type="folder" title="选择包含 assets 的资源包根目录"><i data-icon="folder-open"></i>导入解包资源包</button>
+        <button class="btn" data-pack-type="archive-folder" title="批量导入所选目录中的 ZIP 和 JAR"><i data-icon="folder-archive"></i>批量导入目录</button>
+        <button class="btn btn-primary" data-pack-type="archive"><i data-icon="package-plus"></i>导入 ZIP / JAR</button>
       </div>
     </dialog>
 
     <template id="pack-progress-template">
-      <div class="pack-progress-label"><span>资源包总进度</span><span data-progress-count></span></div>
-      <progress data-progress-total aria-label="资源包总进度"></progress>
+      <div class="pack-progress-label"><span>资源包总进度</span><span data-progress-count class="t-num"></span></div>
+      <div class="t-progress"><span class="t-progress-fill" data-progress-total></span></div>
       <div class="pack-progress-label"><span data-progress-name>当前资源包</span><span data-progress-stage></span></div>
-      <progress data-progress-pack aria-label="当前资源包进度"></progress>
+      <div class="t-progress"><span class="t-progress-fill" data-progress-pack></span></div>
     </template>
 
-    <dialog id="app-settings-dialog" class="dialog" aria-labelledby="app-settings-title">
-      <form id="app-settings-form">
-        <div class="dialog-header"><h2 id="app-settings-title">应用设置</h2><button class="icon-button" type="button" data-close aria-label="关闭"><i data-icon="x"></i></button></div>
-        <div class="dialog-fields">
-          <label>方块语言<select id="settings-language"></select></label>
-          <label>新建项目的 Java 版版本<select id="settings-minecraft-version"></select></label>
-          <div class="limit-field">
-            <label for="settings-block-limit">每个场景的方块上限</label>
-            <div class="limit-input-row">
-              <input id="settings-block-limit" type="number" min="0" step="1" required aria-describedby="settings-limit-note" />
-              <button class="button subtle" id="reset-block-limit" type="button">恢复默认</button>
+    <dialog id="app-settings-dialog" class="dlg-card st-card" aria-labelledby="app-settings-title">
+      <div class="dlg-header"><h2 id="app-settings-title">偏好设置</h2><button class="icon-btn" type="button" data-close aria-label="关闭"><i data-icon="x"></i></button></div>
+      <div class="dlg-body st-layout">
+        <nav class="st-nav" aria-label="设置分类">
+          <div class="st-nav-list" id="settings-nav" role="tablist" aria-orientation="vertical">
+            <span class="st-nav-indicator" aria-hidden="true"></span>
+            <button class="st-nav-item" role="tab" data-category="appearance" aria-controls="settings-appearance" tabindex="-1"><i data-icon="palette"></i>外观</button>
+            <button class="st-nav-item" role="tab" data-category="editor" aria-controls="settings-editor" tabindex="-1"><i data-icon="boxes"></i>编辑器</button>
+            <button class="st-nav-item" role="tab" data-category="mcp" aria-controls="settings-mcp" tabindex="-1"><i data-icon="plug"></i>MCP</button>
+            <button class="st-nav-item" role="tab" data-category="shortcuts" aria-controls="settings-shortcuts" tabindex="-1"><i data-icon="keyboard"></i>快捷键</button>
+            <button class="st-nav-item" role="tab" data-category="about" aria-controls="settings-about" tabindex="-1"><i data-icon="info"></i>关于</button>
+          </div>
+        </nav>
+        <div class="st-body">
+          <div class="st-inner" id="settings-appearance" role="tabpanel" data-panel="appearance">
+            <div class="st-group-title">主题</div>
+            <div class="theme-cards" id="theme-cards">
+              <button type="button" class="theme-card" data-theme-id="dark"><div class="preview" data-theme="dark"><span class="preview-prompt">/</span>方块工坊</div><div class="label">暗色</div></button>
+              <button type="button" class="theme-card" data-theme-id="light"><div class="preview" data-theme="light"><span class="preview-prompt">/</span>方块工坊</div><div class="label">亮色</div></button>
+              <button type="button" class="theme-card" data-theme-id="midnight"><div class="preview" data-theme="midnight"><span class="preview-prompt">/</span>方块工坊</div><div class="label">午夜黑</div></button>
+              <button type="button" class="theme-card" data-theme-id="sepia"><div class="preview" data-theme="sepia"><span class="preview-prompt">/</span>方块工坊</div><div class="label">暖纸</div></button>
             </div>
-            <p class="setting-note" id="settings-limit-note">应用于所有标签页的手动编辑和 MCP 操作。</p>
-            <p class="setting-note limit-warning" id="settings-limit-warning" role="status" hidden>超过 100 万方块时，编辑和渲染可能卡顿。</p>
+            <div class="field">
+              <label for="settings-font-size" class="t-num" id="font-size-label">界面字号：14</label>
+              <div class="slider-row">
+                <button type="button" class="btn" id="font-size-minus" aria-label="减小界面字号"><i data-icon="minus"></i></button>
+                <input type="range" class="t-slider" id="settings-font-size" min="12" max="20" step="1" />
+                <button type="button" class="btn" id="font-size-plus" aria-label="增大界面字号"><i data-icon="plus"></i></button>
+              </div>
+              <span class="hint">界面基准字号，菜单、面板与对话框随之缩放。</span>
+            </div>
+
+            <div class="st-group-title">强调色</div>
+            <div class="field">
+              <div class="accent-swatches" id="accent-swatches">
+                <button type="button" class="swatch swatch-theme" data-accent="theme" title="跟随主题" aria-label="跟随主题"></button>
+                <button type="button" class="swatch" data-accent="#4c8dff" style="background:#4c8dff" title="蓝色" aria-label="蓝色"></button>
+                <button type="button" class="swatch" data-accent="#9a6bff" style="background:#9a6bff" title="紫色" aria-label="紫色"></button>
+                <button type="button" class="swatch" data-accent="#f26d9e" style="background:#f26d9e" title="粉色" aria-label="粉色"></button>
+                <button type="button" class="swatch" data-accent="#e5534b" style="background:#e5534b" title="红色" aria-label="红色"></button>
+                <button type="button" class="swatch" data-accent="#f08c2e" style="background:#f08c2e" title="橙色" aria-label="橙色"></button>
+                <button type="button" class="swatch" data-accent="#d9a13b" style="background:#d9a13b" title="黄色" aria-label="黄色"></button>
+                <button type="button" class="swatch" data-accent="#3fb27f" style="background:#3fb27f" title="绿色" aria-label="绿色"></button>
+                <button type="button" class="swatch" data-accent="#2bb3a8" style="background:#2bb3a8" title="青色" aria-label="青色"></button>
+                <input type="color" class="swatch swatch-custom" id="accent-custom" value="#4c8dff" title="自定义强调色" aria-label="自定义强调色" />
+              </div>
+              <span class="hint">主按钮、开关与选中工具使用强调色，其余保持中性。</span>
+            </div>
+
+            <div class="st-group-title">窗口背景</div>
+            <div class="field">
+              <div class="t-seg t-seg-full" id="background-mode" role="group" aria-label="窗口背景">
+                <span class="t-seg-thumb" aria-hidden="true"></span>
+                <button type="button" class="t-seg-item" data-background="none" aria-pressed="true">无</button>
+                <button type="button" class="t-seg-item" data-background="live" aria-pressed="false">实时</button>
+              </div>
+              <span class="hint">「实时」用系统模糊透出窗口后面的内容，不支持的系统自动保持纯色。</span>
+            </div>
+            <div class="field" id="background-live-fields" hidden>
+              <label for="settings-live-intensity" class="t-num" id="live-intensity-label">模糊浓度：72</label>
+              <div class="slider-row">
+                <button type="button" class="btn" data-slider-step="-5" data-slider-target="settings-live-intensity" aria-label="降低模糊浓度"><i data-icon="minus"></i></button>
+                <input type="range" class="t-slider" id="settings-live-intensity" min="30" max="100" step="5" />
+                <button type="button" class="btn" data-slider-step="5" data-slider-target="settings-live-intensity" aria-label="提高模糊浓度"><i data-icon="plus"></i></button>
+              </div>
+              <span class="hint">浓度越低，窗口后面的桌面越明显。</span>
+            </div>
+
+            <div class="st-group-title">材质</div>
+            <div class="field">
+              <div class="toggle-row">
+                <label class="t-switch">
+                  <input type="checkbox" id="settings-material" />
+                  <span class="t-switch-track"><span class="t-switch-thumb"></span></span>
+                  <span class="t-switch-label" id="material-label">磨砂：关</span>
+                </label>
+              </div>
+              <span class="hint">面板、菜单与对话框转为半透明磨砂玻璃。</span>
+            </div>
+          </div>
+
+          <div class="st-inner" id="settings-editor" role="tabpanel" data-panel="editor" hidden>
+            <div class="st-group-title">常规</div>
+            <div class="field">
+              <label for="settings-language">方块语言</label>
+              <select class="select" id="settings-language"></select>
+              <span class="hint">优先显示所选语言，缺失的译名使用英文。</span>
+            </div>
+            <div class="field">
+              <label for="settings-minecraft-version">新建项目的 Java 版版本</label>
+              <select class="select" id="settings-minecraft-version"></select>
+            </div>
+            <div class="field">
+              <label for="settings-block-limit">每个场景的方块上限</label>
+              <div class="slider-row">
+                <input class="input mono" id="settings-block-limit" type="number" min="0" step="1" required aria-describedby="settings-limit-note" />
+                <button class="btn btn-ghost" id="reset-block-limit" type="button">恢复默认</button>
+              </div>
+              <span class="hint" id="settings-limit-note">应用于所有标签页的手动编辑和 MCP 操作。</span>
+              <span class="hint limit-warning" id="settings-limit-warning" role="status" hidden>超过 100 万方块时，编辑和渲染可能卡顿。</span>
+            </div>
+          </div>
+
+          <div class="st-inner" id="settings-mcp" role="tabpanel" data-panel="mcp" hidden>
+            <p class="notice" id="mcp-panel-status"></p>
+            <div class="field">
+              <label for="mcp-address">Streamable HTTP 地址</label>
+              <div class="slider-row">
+                <input class="input mono" id="mcp-address" readonly aria-label="Streamable HTTP 地址" />
+                <button class="btn" id="copy-mcp"><i data-icon="copy"></i>复制地址</button>
+              </div>
+            </div>
+            <form id="mcp-port-form" class="field" hidden>
+              <label for="mcp-port">本机端口</label>
+              <div class="slider-row">
+                <input class="input mono" id="mcp-port" type="number" min="1" max="65535" step="1" required />
+                <button id="mcp-apply-port" class="btn" type="submit">应用端口</button>
+              </div>
+            </form>
+            <div class="field">
+              <label for="mcp-access">访问权限</label>
+              <select class="select" id="mcp-access" aria-describedby="mcp-access-note" disabled>
+                <option value="disabled">不允许</option><option value="read_only">只读</option><option value="read_write">读写</option>
+              </select>
+              <span class="hint" id="mcp-access-note"></span>
+            </div>
+            <div class="field">
+              <div class="toggle-row">
+                <label class="t-switch">
+                  <input type="checkbox" id="mcp-allow-pack-import" aria-describedby="mcp-pack-import-note" disabled />
+                  <span class="t-switch-track"><span class="t-switch-thumb"></span></span>
+                  <span class="t-switch-label">允许 MCP 导入资源包</span>
+                </label>
+              </div>
+              <span class="hint" id="mcp-pack-import-note">读写模式下可临时授权添加全局资源包。重新打开编辑器后恢复关闭。</span>
+              <span class="hint" id="mcp-settings-result" role="status" hidden></span>
+            </div>
+          </div>
+
+          <div class="st-inner" id="settings-shortcuts" role="tabpanel" data-panel="shortcuts" hidden>
+            <div class="st-group-title">操作快捷键</div>
+            <div class="row-table">
+              <div class="row-item"><span class="row-label">选择 / 多选</span><span class="row-keys"><kbd class="key">V</kbd><kbd class="key">Shift</kbd> + 点击</span></div>
+              <div class="row-item"><span class="row-label">放置 / 替换 / 擦除 / 吸取</span><span class="row-keys"><kbd class="key">P</kbd><kbd class="key">R</kbd><kbd class="key">E</kbd><kbd class="key">I</kbd></span></div>
+              <div class="row-item"><span class="row-label">吸取 / 旋转视角</span><span class="row-keys">中键单击 / 拖动</span></div>
+              <div class="row-item"><span class="row-label">框选 / 批量放置</span><span class="row-keys"><kbd class="key">B</kbd><kbd class="key">G</kbd></span></div>
+              <div class="row-item"><span class="row-label">复制 / 粘贴选区</span><span class="row-keys"><kbd class="key">Ctrl+C</kbd><kbd class="key">Ctrl+V</kbd></span></div>
+              <div class="row-item"><span class="row-label">全选 / 删除选区</span><span class="row-keys"><kbd class="key">Ctrl+A</kbd><kbd class="key">Del</kbd></span></div>
+              <div class="row-item"><span class="row-label">聚焦 / 搜索</span><span class="row-keys"><kbd class="key">F</kbd><kbd class="key">/</kbd></span></div>
+              <div class="row-item"><span class="row-label">撤销</span><span class="row-keys"><kbd class="key">Ctrl+Z</kbd></span></div>
+              <div class="row-item"><span class="row-label">重做</span><span class="row-keys"><kbd class="key">Ctrl+Y</kbd><kbd class="key">Ctrl+Shift+Z</kbd></span></div>
+              <div class="row-item"><span class="row-label">新建 / 打开 / 关闭标签页</span><span class="row-keys"><kbd class="key">Ctrl+N</kbd><kbd class="key">Ctrl+O</kbd><kbd class="key">Ctrl+W</kbd></span></div>
+              <div class="row-item"><span class="row-label">保存 / 导出</span><span class="row-keys"><kbd class="key">Ctrl+S</kbd><kbd class="key">Ctrl+Shift+E</kbd></span></div>
+              <div class="row-item"><span class="row-label">偏好设置</span><span class="row-keys"><kbd class="key">Ctrl+,</kbd></span></div>
+              <div class="row-item"><span class="row-label">资源包管理 / MCP 设置</span><span class="row-keys"><kbd class="key">Ctrl+Shift+P</kbd><kbd class="key">Ctrl+Shift+M</kbd></span></div>
+            </div>
+          </div>
+
+          <div class="st-inner" id="settings-about" role="tabpanel" data-panel="about" hidden>
+            <div class="about-hero">
+              <img class="about-hero-icon" src="/src-tauri/icons/128x128.png" alt="" />
+              <div><div class="about-hero-name">方块工坊 · Builder MCP</div><p>版本 <span class="t-num" id="about-version">—</span></p></div>
+            </div>
+            <p class="notice" style="margin-top: 12px;">面向 Minecraft 的建筑编辑器，内置本机 MCP 服务，让 AI 助手与你在同一个场景里搭建、检查并导出建筑。</p>
           </div>
         </div>
-        <p class="dialog-error" id="app-settings-error" role="alert" hidden></p>
-        <div class="dialog-actions">
-          <button class="button subtle settings-mcp-link" id="app-settings-mcp" type="button"><i data-icon="settings-2"></i>MCP 设置…</button>
-          <button class="button quiet" type="button" data-close>取消</button>
-          <button class="button primary" type="submit">应用</button>
-        </div>
-      </form>
-    </dialog>
-
-    <dialog id="project-dialog" class="dialog compact">
-      <form id="project-form">
-        <div class="dialog-header"><h2>项目设置</h2><button class="icon-button" type="button" data-close aria-label="关闭"><i data-icon="x"></i></button></div>
-        <div class="dialog-fields">
-          <label>项目名称<input id="edit-name" maxlength="120" required /></label>
-          <label>Java 版导出版本<select id="edit-minecraft-version" required></select></label>
-        </div>
-        <div class="dialog-actions"><button class="button quiet" type="button" data-close>取消</button><button class="button primary" type="submit">应用</button></div>
-      </form>
-    </dialog>
-
-    <dialog id="unsaved-dialog" class="dialog compact" role="alertdialog" aria-labelledby="unsaved-title" aria-describedby="unsaved-message">
-      <form method="dialog">
-        <div class="dialog-header">
-          <div><h2 id="unsaved-title">有未保存的修改</h2><p id="unsaved-message"></p></div>
-        </div>
-        <div class="dialog-fields" id="unsaved-format-field" hidden>
-          <label>保存格式<select id="unsaved-format"><option value="litematic">Litematica 投影 (.litematic)</option><option value="nbt">Java 版结构 (.nbt)</option><option value="mcstructure" data-desktop-format hidden disabled>基岩版结构 (.mcstructure)</option></select></label>
-        </div>
-        <div class="dialog-actions">
-          <button class="button quiet" type="submit" value="cancel" autofocus>取消</button>
-          <button class="button subtle danger" type="submit" value="discard">不保存</button>
-          <button class="button primary" type="submit" value="save">保存</button>
-        </div>
-      </form>
-    </dialog>
-
-    <dialog id="mcp-dialog" class="dialog compact">
-      <div class="dialog-header"><div><h2>MCP 设置</h2><p id="mcp-dialog-status"></p></div><button class="icon-button" data-close aria-label="关闭"><i data-icon="x"></i></button></div>
-      <div class="dialog-fields">
-        <label>Streamable HTTP 地址<input id="mcp-address" readonly /></label>
-        <form id="mcp-port-form" class="mcp-port-form" hidden>
-          <label>本机端口<input id="mcp-port" type="number" min="1" max="65535" step="1" required /></label>
-          <button id="mcp-apply-port" class="button subtle" type="submit">应用端口</button>
-        </form>
-        <label>访问权限<select id="mcp-access" aria-describedby="mcp-access-note" disabled>
-          <option value="disabled">不允许</option><option value="read_only">只读</option><option value="read_write">读写</option>
-        </select></label>
-        <p class="mcp-setting-note" id="mcp-access-note"></p>
-        <div class="mcp-permission">
-          <label><input id="mcp-allow-pack-import" type="checkbox" aria-describedby="mcp-pack-import-note" disabled />允许 MCP 导入资源包</label>
-          <p id="mcp-pack-import-note">读写模式下可临时授权添加全局资源包。重新打开编辑器后恢复关闭。</p>
-        </div>
-        <p id="mcp-settings-result" class="mcp-setting-note" role="status" hidden></p>
       </div>
-      <div class="dialog-actions"><button class="button primary" id="copy-mcp"><i data-icon="copy"></i>复制地址</button></div>
+      <div class="dlg-footer">
+        <button class="btn btn-ghost" type="button" id="appearance-reset"><i data-icon="refresh-cw"></i>恢复外观默认</button>
+        <button class="btn btn-primary" type="button" data-close>完成</button>
+      </div>
     </dialog>
 
-    <dialog id="help-dialog" class="dialog compact">
-      <div class="dialog-header"><h2>操作快捷键</h2><button class="icon-button" data-close aria-label="关闭"><i data-icon="x"></i></button></div>
-      <dl class="shortcuts">
-        <div><dt>选择 / 多选</dt><dd><kbd>V</kbd><kbd>Shift</kbd> + 点击</dd></div>
-        <div><dt>放置 / 替换 / 擦除 / 吸取</dt><dd><kbd>P</kbd><kbd>R</kbd><kbd>E</kbd><kbd>I</kbd></dd></div>
-        <div><dt>吸取 / 旋转视角</dt><dd>中键单击 / 拖动</dd></div>
-        <div><dt>框选 / 批量放置</dt><dd><kbd>B</kbd><kbd>G</kbd></dd></div>
-        <div><dt>复制 / 粘贴选区</dt><dd><kbd>Ctrl+C</kbd><kbd>Ctrl+V</kbd></dd></div>
-        <div><dt>全选 / 删除选区</dt><dd><kbd>Ctrl+A</kbd><kbd>Del</kbd></dd></div>
-        <div><dt>聚焦 / 搜索</dt><dd><kbd>F</kbd><kbd>/</kbd></dd></div>
-        <div><dt>撤销</dt><dd><kbd>Ctrl+Z</kbd></dd></div>
-        <div><dt>重做</dt><dd><kbd>Ctrl+Y</kbd><kbd>Ctrl+Shift+Z</kbd></dd></div>
-        <div><dt>新建 / 打开 / 关闭标签页</dt><dd><kbd>Ctrl+N</kbd><kbd>Ctrl+O</kbd><kbd>Ctrl+W</kbd></dd></div>
-        <div><dt>保存 / 导出</dt><dd><kbd>Ctrl+S</kbd><kbd>Ctrl+Shift+E</kbd></dd></div>
-        <div><dt>应用设置</dt><dd><kbd>Ctrl+,</kbd></dd></div>
-        <div><dt>资源包管理 / MCP 设置</dt><dd><kbd>Ctrl+Shift+P</kbd><kbd>Ctrl+Shift+M</kbd></dd></div>
-      </dl>
+    <dialog id="project-dialog" class="dlg-card dlg-card-sm">
+      <form id="project-form">
+        <div class="dlg-header"><h2>项目设置</h2><button class="icon-btn" type="button" data-close aria-label="关闭"><i data-icon="x"></i></button></div>
+        <div class="dlg-body">
+          <div class="field"><label for="edit-name">项目名称</label><input class="input" id="edit-name" maxlength="120" required /></div>
+          <div class="field"><label for="edit-minecraft-version">Java 版导出版本</label><select class="select" id="edit-minecraft-version" required></select></div>
+        </div>
+        <div class="dlg-footer"><button class="btn" type="button" data-close>取消</button><button class="btn btn-primary" type="submit">应用</button></div>
+      </form>
     </dialog>
-    <div class="brush-popover" id="brush-popover" popover="manual" role="dialog" aria-labelledby="brush-popover-title">
+
+    <dialog id="unsaved-dialog" class="dlg-card dlg-card-sm" role="alertdialog" aria-labelledby="unsaved-title" aria-describedby="unsaved-message">
+      <form id="unsaved-form" method="dialog">
+        <div class="dlg-header"><h2 id="unsaved-title">有未保存的修改</h2></div>
+        <div class="dlg-body">
+          <p class="dlg-message" id="unsaved-message"></p>
+          <div class="field" id="unsaved-format-field" hidden>
+            <label for="unsaved-format">保存格式</label>
+            <select class="select" id="unsaved-format"><option value="litematic">Litematica 投影 (.litematic)</option><option value="nbt">Java 版结构 (.nbt)</option><option value="mcstructure" data-desktop-format hidden disabled>基岩版结构 (.mcstructure)</option></select>
+          </div>
+        </div>
+        <div class="dlg-footer">
+          <button class="btn" type="submit" value="cancel" autofocus>取消</button>
+          <button class="btn btn-danger" type="submit" value="discard">不保存</button>
+          <button class="btn btn-primary" type="submit" value="save">保存</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div class="brush-popover ctx-menu" id="brush-popover" popover="manual" role="dialog" aria-labelledby="brush-popover-title">
       <div class="section-heading">
         <h2 id="brush-popover-title">画笔属性</h2>
-        <button type="button" class="icon-button small" id="close-brush-popover" aria-label="关闭画笔属性" title="关闭画笔属性"><i data-icon="x"></i></button>
+        <button type="button" class="icon-btn icon-btn-sm" id="close-brush-popover" aria-label="关闭画笔属性" title="关闭画笔属性"><i data-icon="x"></i></button>
       </div>
       <div class="brush-properties" id="brush-properties"></div>
     </div>
@@ -352,13 +469,13 @@
       <div><strong>松开鼠标以处理文件</strong><span id="file-drop-formats"></span></div>
     </div>
     <div id="file-progress" class="file-progress" popover="manual" role="status" aria-atomic="true">
-      <span class="file-progress-spinner" aria-hidden="true"></span>
+      <span class="t-spinner" aria-hidden="true"></span>
       <div class="file-progress-detail">
         <strong id="file-progress-title"></strong>
         <span id="file-progress-name"></span>
         <span id="file-progress-stage"></span>
       </div>
     </div>
-    <div class="toast" id="toast" role="status" hidden></div>
-  </body>
+    <div class="t-toast-stack" id="toast-stack" role="status" aria-live="polite"></div>
+    </body>
 </html>
