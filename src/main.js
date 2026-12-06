@@ -19,6 +19,7 @@ import {
   saveFile, saveReplayFile, saveStructureFile, structureFileInfo, STRUCTURE_FORMATS,
 } from './desktop.js';
 import { editorMcp } from './editor-mcp.js';
+import mcpLimitSettings from './mcp-limits.json' with { type: 'json' };
 import { bindHeaderMenus } from './header-menus.js';
 import { DEFAULT_LOCALE, ENGLISH_LOCALE, LOCALE_KEY, localeName, normalizeLocale } from './locales.js';
 import { dataVersionFor, minecraftVersionFor, MINECRAFT_RELEASES } from './minecraft-versions.js';
@@ -980,7 +981,7 @@ async function runReplayExport(job, take, { canvas, draw }, path, overwrite) {
   }
 }
 
-async function exportReplay({ path, overwrite = false, max_edge = 1280 }) {
+async function exportReplay({ path, overwrite = false, max_edge }) {
   if (path !== undefined && (typeof path !== 'string' || !/\.webm$/i.test(path) || !await isAbsolute(path))) {
     throw new Error('请提供 .webm 文件的绝对路径。');
   }
@@ -988,7 +989,6 @@ async function exportReplay({ path, overwrite = false, max_edge = 1280 }) {
   if (recording || playback || activeReplayExport) throw new Error('请等录制、回放或导出结束后再导出。');
   if (!lastRecording) throw new Error('请先完成一段包含方块编辑的录制。');
   if (typeof overwrite !== 'boolean') throw new Error('overwrite must be a boolean.');
-  if (!Number.isInteger(max_edge) || max_edge < 256 || max_edge > 1920) throw new Error('max_edge must be an integer between 256 and 1920.');
 
   const take = lastRecording;
   const capture = viewport.createReplayCapture(max_edge);
@@ -1345,11 +1345,7 @@ function openEditorProjects(choose) {
 
 function openMcpProject({ path, paths, discard_unsaved }) {
   return projectAction(async () => {
-    if (paths !== undefined) {
-      if (path !== undefined || !Array.isArray(paths) || !paths.length || paths.length > 32 ||
-        paths.some(file => typeof file !== 'string' || !file.trim())) throw new Error('Provide 1–32 file paths in paths, or one path.');
-      return openProjectTabs(paths);
-    }
+    if (paths !== undefined) return openProjectTabs(paths);
     structureFileInfo(path);
     if (discard_unsaved !== undefined && typeof discard_unsaved !== 'boolean') throw new Error('discard_unsaved must be a boolean.');
     return withFileProgress('正在打开项目', async report => {
@@ -2036,6 +2032,10 @@ byId('project-form').addEventListener('submit', event => {
 settingsLimit.max = String(Number.MAX_SAFE_INTEGER);
 settingsLimit.addEventListener('input', updateLimitWarning);
 onClick('reset-block-limit', () => commitAppSettings({ blockLimit: DEFAULT_BLOCK_LIMIT }));
+// 边输入边生效：合法值立即写入，空值或非法值等失焦时再纠正。
+settingsLimit.addEventListener('input', () => {
+  if (settingsLimit.checkValidity() && Number.isSafeInteger(settingsLimit.valueAsNumber)) commitAppSettings({ blockLimit: settingsLimit.valueAsNumber });
+});
 settingsLimit.addEventListener('change', () => {
   if (settingsLimit.checkValidity() && Number.isSafeInteger(settingsLimit.valueAsNumber)) commitAppSettings({ blockLimit: settingsLimit.valueAsNumber });
   else {
@@ -2086,7 +2086,21 @@ for (const button of packImportButtons) {
 }
 onClick('help', () => showPreferences('shortcuts'));
 
-function renderMcp(resetPort = false) {
+const mcpLimitForm = byId('mcp-limits-form');
+const mcpLimitInputs = Object.entries(mcpLimitSettings).map(([key, { label, min, max }]) => {
+  const field = document.createElement('div');
+  field.className = 'field';
+  const input = document.createElement('input');
+  Object.assign(input, { id: `mcp-limit-${key}`, className: 'input mono', type: 'number', min, max, step: 1, required: true });
+  const title = document.createElement('label');
+  title.htmlFor = input.id;
+  title.textContent = label;
+  field.append(title, input);
+  byId('mcp-limit-fields').append(field);
+  return [key, input];
+});
+
+function renderMcp(resetFields = false) {
   const online = Boolean(mcp.url && !mcp.error);
   const accessMode = mcpAccessModes[mcpAccess];
   const stateLabel = online ? accessMode.label : mcp.error ? '不可用' : '启动中';
@@ -2102,8 +2116,8 @@ function renderMcp(resetPort = false) {
   byId('copy-mcp').disabled = !online;
   const port = byId('mcp-port');
   byId('mcp-port-form').hidden = !desktop;
-  if (resetPort) port.value = mcp.port ?? '';
-  port.disabled = byId('mcp-apply-port').disabled = !mcp.port || mcpSettingsBusy;
+  if (resetFields) port.value = mcp.port ?? '';
+  port.disabled = !mcp.port || mcpSettingsBusy;
   const access = byId('mcp-access');
   access.value = mcpAccess;
   access.disabled = !mcp.url || mcpSettingsBusy;
@@ -2111,6 +2125,11 @@ function renderMcp(resetPort = false) {
   const permission = byId('mcp-allow-pack-import');
   permission.checked = allowMcpPackImport;
   permission.disabled = !online || mcpAccess !== 'read_write' || mcpSettingsBusy;
+  mcpLimitForm.hidden = !desktop || !mcp.limits;
+  for (const control of mcpLimitForm.elements) control.disabled = mcpSettingsBusy;
+  if (resetFields && mcp.limits) {
+    for (const [key, input] of mcpLimitInputs) input.value = mcp.limits[key];
+  }
 }
 
 function receiveMcpStatus(current) {
@@ -2141,19 +2160,74 @@ async function applyMcpSettings(update) {
       feedback.classList.remove('error');
       feedback.hidden = false;
     }
+    if (update.limits !== undefined) {
+      for (const [key, input] of mcpLimitInputs) input.value = mcp.limits[key];
+      feedback.textContent = 'MCP 调用限制已应用。';
+      feedback.classList.remove('error');
+      feedback.hidden = false;
+    }
   } catch (error) {
     feedback.textContent = errorMessage(error);
     feedback.classList.add('error');
     feedback.hidden = false;
+    // 保存失败时把输入框还原成真实生效的值，避免界面与实际配置不一致。
+    if (update.limits !== undefined && mcp.limits) {
+      for (const [key, input] of mcpLimitInputs) input.value = mcp.limits[key];
+    }
+    if (update.port !== undefined) byId('mcp-port').value = mcp.port ?? '';
   } finally {
     mcpSettingsBusy = false;
     renderMcp();
   }
 }
 
-byId('mcp-port-form').addEventListener('submit', event => {
+/** 读取全部限制项；任何一项非法时返回 null。 */
+function readMcpLimits() {
+  const limits = {};
+  for (const [key, input] of mcpLimitInputs) {
+    if (!input.checkValidity() || !Number.isInteger(input.valueAsNumber)) return null;
+    limits[key] = input.valueAsNumber;
+  }
+  return limits;
+}
+
+function showMcpFeedback(message, isError = false) {
+  const feedback = byId('mcp-settings-result');
+  feedback.textContent = message;
+  feedback.classList.toggle('error', isError);
+  feedback.hidden = false;
+}
+
+// 限制项改完即生效。
+for (const [, input] of mcpLimitInputs) {
+  input.addEventListener('change', () => {
+    const limits = readMcpLimits();
+    if (!limits) {
+      if (mcp.limits) for (const [key, field] of mcpLimitInputs) field.value = mcp.limits[key];
+      showMcpFeedback('调用超时与上限需要是范围内的整数。', true);
+      return;
+    }
+    void applyMcpSettings({ limits });
+  });
+}
+onClick('mcp-reset-limits', () => applyMcpSettings({
+  limits: Object.fromEntries(Object.entries(mcpLimitSettings).map(([key, { default: value }]) => [key, value])),
+}));
+
+// 端口改完即生效（回车提交、失焦提交）。
+byId('mcp-port').addEventListener('change', () => {
+  const input = byId('mcp-port');
+  if (!input.checkValidity() || !Number.isInteger(input.valueAsNumber)) {
+    input.value = mcp.port ?? '';
+    showMcpFeedback('本机端口需要是 1 到 65535 之间的整数。', true);
+    return;
+  }
+  void applyMcpSettings({ port: input.valueAsNumber });
+});
+byId('mcp-port').addEventListener('keydown', event => {
+  if (event.key !== 'Enter') return;
   event.preventDefault();
-  if (event.isTrusted) void applyMcpSettings({ port: byId('mcp-port').valueAsNumber });
+  byId('mcp-port').blur();
 });
 byId('mcp-access').addEventListener('change', event => {
   if (event.isTrusted) void applyMcpSettings({ access: event.target.value });
@@ -2333,9 +2407,9 @@ if (desktop) {
         if (!viewport) throw new Error('The viewport is unavailable.');
         frame(preset, projection);
       },
-      capture: (width, options) => {
+      capture: (width, options, maxEdge) => {
         if (!viewport) throw new Error('The viewport is unavailable.');
-        return viewport.capture(width, options);
+        return viewport.capture(width, options, maxEdge);
       },
       renderBlockStates: (states, followCamera) => {
         if (!viewport) throw new Error('The viewport is unavailable.');

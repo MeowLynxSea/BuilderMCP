@@ -53,7 +53,7 @@
       "annotations": { "destructiveHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "oneOf": [{ "required": ["path"] }, { "required": ["paths"] }], "additionalProperties": false, "properties": {
         "path": { "type": "string", "minLength": 1, "description": "Absolute file path on the machine running Builder MCP." },
-        "paths": { "type": "array", "minItems": 1, "maxItems": 32, "items": { "type": "string", "minLength": 1 }, "description": "Absolute structure paths to open in tabs. The first successful file becomes active." },
+        "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "Absolute structure paths to open in tabs. The first successful file becomes active." },
         "discard_unsaved": { "$ref": "#/$defs/discard", "description": "Applies when replacing the active project in single-path mode. Set true to reload its file from disk if the path is already active." }
       } }
     },
@@ -71,17 +71,17 @@
       "annotations": { "readOnlyHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "from": { "$ref": "#/$defs/cell" }, "to": { "$ref": "#/$defs/cell" },
-        "offset": { "type": "integer", "minimum": 0 }, "limit": { "type": "integer", "minimum": 1, "maximum": 1000 }
+        "offset": { "type": "integer", "minimum": 0 }, "limit": { "type": "integer", "minimum": 1, "default": 50 }
       }, "dependentRequired": { "from": ["to"], "to": ["from"] } }
     },
     {
       "name": "search_palette", "description": "Search the loaded block catalog by display name or resource ID, optionally limited to one mod ID. Returns default states and allowed property values.",
       "annotations": { "readOnlyHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
-        "query": { "type": "string", "maxLength": 256 },
+        "query": { "type": "string" },
         "mod_id": { "type": "string", "pattern": "^[a-z0-9_.-]+$", "description": "Exact block namespace, such as minecraft or create." },
         "offset": { "type": "integer", "minimum": 0 },
-        "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+        "limit": { "type": "integer", "minimum": 1, "default": 50 }
       } }
     },
     {
@@ -95,7 +95,7 @@
       "name": "set_blocks", "description": "Set individual cells in one undoable operation. Optionally set blockEntity for a banner, jigsaw, or an ordinary, trapped, or copper chest. Omit it to preserve existing data for the same block ID, or use null to clear it. Use a null state or minecraft:air to remove a cell.",
       "annotations": { "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["blocks"], "additionalProperties": false, "properties": {
-        "blocks": { "type": "array", "maxItems": 20000, "items": { "type": "object", "required": ["pos", "state"], "additionalProperties": false,
+        "blocks": { "type": "array", "items": { "type": "object", "required": ["pos", "state"], "additionalProperties": false,
           "properties": { "pos": { "$ref": "#/$defs/cell" }, "state": { "anyOf": [{ "$ref": "#/$defs/state" }, { "type": "null" }] },
             "blockEntity": { "anyOf": [{ "$ref": "#/$defs/blockEntity" }, { "type": "null" }] } } } }
       } }
@@ -163,7 +163,7 @@
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "path": { "type": "string", "minLength": 1, "description": "Absolute destination .webm path on the machine running Builder MCP. Omit to generate a path in the app's exports directory." },
         "overwrite": { "type": "boolean", "default": false, "description": "Replace an existing destination file." },
-        "max_edge": { "type": "integer", "minimum": 256, "maximum": 1920, "default": 1280, "description": "Longest video edge in pixels, rounded down to an even size if needed. The viewport aspect ratio is preserved within pixel rounding." }
+        "max_edge": { "type": "integer", "minimum": 256, "default": 1280, "description": "Longest video edge in pixels, rounded down to an even size if needed. The viewport aspect ratio is preserved within pixel rounding." }
       } }
     },
     {
@@ -190,7 +190,7 @@
       "name": "capture_screenshot", "description": "Return a PNG using the current camera and viewport aspect ratio. Set transparent to render the building alone on a transparent background.",
       "annotations": { "readOnlyHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
-        "width": { "type": "integer", "minimum": 256, "maximum": 1920, "description": "Maximum screenshot width or transparent render longest edge. Defaults to 1440." },
+        "width": { "type": "integer", "minimum": 256, "default": 1440, "description": "Maximum screenshot width or transparent render longest edge." },
         "transparent": { "type": "boolean", "default": false }
       } }
     },
@@ -198,7 +198,7 @@
       "name": "render_block_states", "description": "Preview placed block models using the active resource packs. Wrap a state with blockEntity to show banner patterns. Returns one 256×256 transparent PNG per state in input order. Missing models or textures use a purple and black checkerboard. Air returns an empty image. Each image frames its block independently.",
       "annotations": { "readOnlyHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["states"], "additionalProperties": false, "properties": {
-        "states": { "type": "array", "minItems": 1, "maxItems": 32, "items": { "anyOf": [
+        "states": { "type": "array", "minItems": 1, "items": { "anyOf": [
           { "$ref": "#/$defs/state" },
           { "type": "object", "required": ["state", "blockEntity"], "additionalProperties": false,
             "properties": { "state": { "$ref": "#/$defs/state" }, "blockEntity": { "$ref": "#/$defs/blockEntity" } } }

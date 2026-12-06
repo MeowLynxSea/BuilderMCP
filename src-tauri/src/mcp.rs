@@ -12,13 +12,13 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     net::{Ipv4Addr, TcpListener},
     num::NonZeroU16,
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -29,6 +29,42 @@ use uuid::Uuid;
 
 const DEFAULT_PORT: u16 = 38741;
 type Reply = Result<Value, String>;
+type Limits = BTreeMap<String, u32>;
+
+#[derive(Deserialize)]
+struct LimitSetting {
+    default: u32,
+    min: u32,
+    max: u32,
+    schema: Option<[String; 3]>,
+}
+
+static LIMIT_SETTINGS: LazyLock<BTreeMap<String, LimitSetting>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../src/mcp-limits.json")).expect("MCP limit settings")
+});
+
+fn default_limits() -> Limits {
+    LIMIT_SETTINGS
+        .iter()
+        .map(|(key, setting)| (key.clone(), setting.default))
+        .collect()
+}
+
+fn update_limits(limits: &mut Limits, update: Limits) -> Result<(), String> {
+    for (key, value) in &update {
+        let setting = LIMIT_SETTINGS
+            .get(key)
+            .ok_or_else(|| format!("未知的 MCP 限制项：{key}"))?;
+        if !(setting.min..=setting.max).contains(value) {
+            return Err(format!(
+                "{key} 必须在 {} 至 {} 之间。",
+                setting.min, setting.max
+            ));
+        }
+    }
+    limits.extend(update);
+    Ok(())
+}
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -53,10 +89,12 @@ impl Access {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Preferences {
     port: NonZeroU16,
     access: Access,
+    #[serde(default)]
+    limits: Limits,
 }
 
 impl Default for Preferences {
@@ -68,6 +106,7 @@ impl Default for Preferences {
         Self {
             port,
             access: Access::ReadWrite,
+            limits: default_limits(),
         }
     }
 }
@@ -78,6 +117,7 @@ pub struct SettingsUpdate {
     port: Option<NonZeroU16>,
     access: Option<Access>,
     allow_pack_import: Option<bool>,
+    limits: Option<Limits>,
 }
 
 #[derive(Serialize)]
@@ -88,6 +128,7 @@ pub struct McpStatus {
     port: NonZeroU16,
     access: Access,
     allow_pack_import: bool,
+    limits: Limits,
 }
 
 struct ListenerState {
@@ -100,13 +141,18 @@ struct ListenerState {
 
 impl ListenerState {
     fn status(&self) -> McpStatus {
-        let Preferences { port, access } = self.preferences;
+        let Preferences {
+            port,
+            access,
+            limits,
+        } = &self.preferences;
         McpStatus {
             url: format!("http://127.0.0.1:{port}/mcp"),
             error: self.error.clone(),
-            port,
-            access,
+            port: *port,
+            access: *access,
             allow_pack_import: self.allow_pack_import,
+            limits: limits.clone(),
         }
     }
 
@@ -154,11 +200,17 @@ impl Bridge {
                 "The editor is still starting. Try again once the viewport is ready.".into(),
             );
         }
+        let limits = self.listener.lock().unwrap().preferences.limits.clone();
+        let timeout = limits[if name == "import_resource_pack" {
+            "packTimeoutSeconds"
+        } else {
+            "timeoutSeconds"
+        }];
         let id = Uuid::new_v4();
         let (send, recv) = oneshot::channel();
         {
             let mut pending = self.pending.lock().unwrap();
-            if pending.len() >= 32 {
+            if pending.len() >= limits["pendingRequests"] as usize {
                 return Err("Too many requests are waiting for the editor.".into());
             }
             pending.insert(id, send);
@@ -168,15 +220,10 @@ impl Bridge {
             .emit_to(
                 "main",
                 "builder-mcp-request",
-                json!({ "id": id.to_string(), "name": name, "arguments": arguments }),
+                json!({ "id": id.to_string(), "name": name, "arguments": arguments, "limits": limits }),
             )
             .map_err(|error| error.to_string())?;
-        let timeout = if name == "import_resource_pack" {
-            120
-        } else {
-            30
-        };
-        tokio::time::timeout(Duration::from_secs(timeout), recv)
+        tokio::time::timeout(Duration::from_secs(timeout.into()), recv)
             .await
             .map_err(|_| format!("The editor did not respond within {timeout} seconds."))?
             .map_err(|_| "The editor closed before responding.")?
@@ -207,13 +254,14 @@ impl ServerHandler for McpServer {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let access = self.bridge.listener.lock().unwrap().preferences.access;
+        let state = self.bridge.listener.lock().unwrap();
+        let Preferences { access, limits, .. } = &state.preferences;
         Ok(ListToolsResult::with_all_items(
             self.bridge
                 .tools
                 .iter()
                 .filter(|tool| access.permits(tool))
-                .cloned()
+                .map(|tool| tool_with_limits(tool.clone(), limits))
                 .collect(),
         ))
     }
@@ -269,6 +317,24 @@ impl ServerHandler for McpServer {
     }
 }
 
+fn tool_with_limits(mut tool: Tool, limits: &Limits) -> Tool {
+    for (key, setting) in LIMIT_SETTINGS.iter() {
+        if let Some([name, field, keyword]) = &setting.schema
+            && name == tool.name.as_ref()
+        {
+            let schema = Arc::make_mut(&mut tool.input_schema);
+            let property = &mut schema.get_mut("properties").expect("MCP tool properties")[field];
+            property[keyword] = json!(limits[key]);
+            if keyword == "maximum"
+                && let Some(default) = property["default"].as_u64()
+            {
+                property["default"] = json!(default.min(limits[key].into()));
+            }
+        }
+    }
+    tool
+}
+
 fn load_tools() -> Vec<Tool> {
     let specification: Value =
         serde_json::from_str(include_str!("../../src/mcp-tools.json")).expect("MCP tool JSON");
@@ -309,11 +375,18 @@ fn serve(bridge: &Arc<Bridge>, state: &mut ListenerState, listener: tokio::net::
         };
         let config = StreamableHttpServerConfig::default()
             .enforce_origin_validation()
-            .with_json_response(true)
-            .with_max_request_body_bytes(8 * 1024 * 1024);
+            .with_json_response(true);
         let service =
             StreamableHttpService::new(move || Ok(server.clone()), bridge.sessions.clone(), config);
-        let result = axum::serve(listener, axum::Router::new().route_service("/mcp", service))
+        let request_bridge = bridge.clone();
+        let route = axum::routing::any(move |request: axum::extract::Request| {
+            let request_mib =
+                request_bridge.listener.lock().unwrap().preferences.limits["requestMiB"];
+            let mut service = service.clone();
+            service.config.max_request_body_bytes = request_mib as usize * 1024 * 1024;
+            async move { service.handle(request).await }
+        });
+        let result = axum::serve(listener, axum::Router::new().route("/mcp", route))
             .with_graceful_shutdown(async {
                 let _ = stopped.await;
             })
@@ -327,10 +400,12 @@ fn serve(bridge: &Arc<Bridge>, state: &mut ListenerState, listener: tokio::net::
 }
 
 pub fn start(app: AppHandle, config: PathBuf) -> Arc<Bridge> {
-    let preferences: Preferences = fs::File::open(&config)
+    let mut preferences: Preferences = fs::File::open(&config)
         .ok()
         .and_then(|file| serde_json::from_reader(file).ok())
         .unwrap_or_default();
+    let saved_limits = std::mem::replace(&mut preferences.limits, default_limits());
+    let _ = update_limits(&mut preferences.limits, saved_limits);
     let mut sessions = LocalSessionManager::default();
     sessions.session_config.keep_alive = None;
     let bridge = Arc::new(Bridge {
@@ -350,7 +425,7 @@ pub fn start(app: AppHandle, config: PathBuf) -> Arc<Bridge> {
     });
     {
         let mut state = bridge.listener.lock().unwrap();
-        match bind(preferences.port) {
+        match bind(state.preferences.port) {
             Ok(listener) => serve(&bridge, &mut state, listener),
             Err(error) => state.error = Some(error),
         }
@@ -380,8 +455,16 @@ pub async fn configure_mcp(
             } else {
                 None
             };
-        if update.port.is_some() || update.access.is_some() {
-            let preferences = Preferences { port, access };
+        if update.port.is_some() || update.access.is_some() || update.limits.is_some() {
+            let mut limits = state.preferences.limits.clone();
+            if let Some(update) = update.limits {
+                update_limits(&mut limits, update)?;
+            }
+            let preferences = Preferences {
+                port,
+                access,
+                limits,
+            };
             let bytes = serde_json::to_vec(&preferences).map_err(|error| error.to_string())?;
             let parent = bridge.config.parent().ok_or("无效的 MCP 配置路径。")?;
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -418,6 +501,32 @@ pub fn mcp_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limit_preferences_accept_legacy_settings_and_publish_custom_schema() {
+        let mut legacy: Preferences =
+            serde_json::from_value(json!({"port": 38742, "access": "read_only"})).unwrap();
+        let mut limits = default_limits();
+        update_limits(&mut limits, std::mem::take(&mut legacy.limits)).unwrap();
+        assert_eq!(limits["timeoutSeconds"], 120);
+        assert_eq!(limits["packTimeoutSeconds"], 300);
+        update_limits(&mut limits, Limits::from([("listBlocks".into(), 2)])).unwrap();
+        assert!(update_limits(&mut limits, Limits::from([("listBlocks".into(), 0)])).is_err());
+        let preferences = Preferences { limits, ..legacy };
+        let saved = serde_json::to_vec(&preferences).unwrap();
+        let restored: Preferences = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(restored.port.get(), 38742);
+        assert_eq!(restored.limits["listBlocks"], 2);
+
+        let tool = load_tools()
+            .into_iter()
+            .find(|tool| tool.name == "list_blocks")
+            .unwrap();
+        let tool = tool_with_limits(tool, &restored.limits);
+        let limit = &tool.input_schema["properties"]["limit"];
+        assert_eq!(limit["maximum"], 2);
+        assert_eq!(limit["default"], 2);
+    }
 
     #[test]
     fn access_modes_follow_read_only_annotations_and_pack_import_requires_consent() {

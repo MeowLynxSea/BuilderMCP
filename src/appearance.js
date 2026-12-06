@@ -96,13 +96,6 @@ export function setAppearance(patch) {
   apply();
 }
 
-export function resetAppearance() {
-  setAppearance({
-    theme: DEFAULT_APPEARANCE.theme, accent: DEFAULT_APPEARANCE.accent, fontSize: DEFAULT_APPEARANCE.fontSize,
-    backgroundMode: DEFAULT_APPEARANCE.backgroundMode, liveIntensity: DEFAULT_APPEARANCE.liveIntensity, material: DEFAULT_APPEARANCE.material,
-  });
-}
-
 export function apply() {
   root.dataset.theme = appearance.theme;
   root.style.setProperty('--font-size', `${appearance.fontSize}px`);

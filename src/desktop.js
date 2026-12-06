@@ -133,10 +133,10 @@ export const minecraftTranslations = (version, locale) => invoke('minecraft_tran
 export async function connectMcp(dispatch) {
   let queue = Promise.resolve();
   await listen('builder-mcp-request', event => {
-    const { id, name, arguments: args } = event.payload;
+    const { id, name, arguments: args, limits } = event.payload;
     queue = queue.then(async () => {
       let reply;
-      try { reply = { value: await dispatch(name, args) }; }
+      try { reply = { value: await dispatch(name, args, limits) }; }
       catch (error) { reply = { error: error instanceof Error ? error.message : String(error) }; }
       await invoke('mcp_reply', { id, ...reply });
     }).catch(error => console.error('MCP reply failed', error));

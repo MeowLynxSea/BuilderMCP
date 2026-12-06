@@ -344,7 +344,7 @@
               <label for="settings-block-limit">每个场景的方块上限</label>
               <div class="slider-row">
                 <input class="input mono" id="settings-block-limit" type="number" min="0" step="1" required aria-describedby="settings-limit-note" />
-                <button class="btn btn-ghost" id="reset-block-limit" type="button">恢复默认</button>
+                <button class="btn" id="reset-block-limit" type="button"><i data-icon="refresh-cw"></i>恢复默认</button>
               </div>
               <span class="hint" id="settings-limit-note">应用于所有标签页的手动编辑和 MCP 操作。</span>
               <span class="hint limit-warning" id="settings-limit-warning" role="status" hidden>超过 100 万方块时，编辑和渲染可能卡顿。</span>
@@ -364,8 +364,8 @@
               <label for="mcp-port">本机端口</label>
               <div class="slider-row">
                 <input class="input mono" id="mcp-port" type="number" min="1" max="65535" step="1" required />
-                <button id="mcp-apply-port" class="btn" type="submit">应用端口</button>
               </div>
+              <span class="hint">修改后立即重启本机服务，并用新地址重新连接 MCP 客户端。</span>
             </form>
             <div class="field">
               <label for="mcp-access">访问权限</label>
@@ -383,8 +383,14 @@
                 </label>
               </div>
               <span class="hint" id="mcp-pack-import-note">读写模式下可临时授权添加全局资源包。重新打开编辑器后恢复关闭。</span>
-              <span class="hint" id="mcp-settings-result" role="status" hidden></span>
             </div>
+            <form id="mcp-limits-form" hidden>
+              <div class="st-group-title">调用超时与上限</div>
+              <div id="mcp-limit-fields"></div>
+              <button class="btn" id="mcp-reset-limits" type="button" style="margin: 4px 0 10px;"><i data-icon="refresh-cw"></i>恢复默认值</button>
+              <p class="hint">修改后立即生效，新请求直接使用新的限制。若客户端缓存了工具参数，请重新连接。</p>
+            </form>
+            <p class="hint" id="mcp-settings-result" role="status" hidden></p>
           </div>
 
           <div class="st-inner" id="settings-shortcuts" role="tabpanel" data-panel="shortcuts" hidden>
@@ -416,7 +422,6 @@
         </div>
       </div>
       <div class="dlg-footer">
-        <button class="btn btn-ghost" type="button" id="appearance-reset"><i data-icon="refresh-cw"></i>恢复外观默认</button>
         <button class="btn btn-primary" type="button" data-close>完成</button>
       </div>
     </dialog>

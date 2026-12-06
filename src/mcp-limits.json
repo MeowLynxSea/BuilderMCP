@@ -1,0 +1,15 @@
+{
+  "timeoutSeconds": { "label": "普通调用超时（秒）", "default": 120, "min": 1, "max": 3600 },
+  "packTimeoutSeconds": { "label": "导入资源包超时（秒）", "default": 300, "min": 1, "max": 3600 },
+  "requestMiB": { "label": "HTTP 请求体上限（MiB）", "default": 32, "min": 1, "max": 128 },
+  "pendingRequests": { "label": "同时等待的请求上限", "default": 64, "min": 1, "max": 256 },
+  "setBlocks": { "label": "单批写入的条目上限", "default": 100000, "min": 1, "max": 1000000, "schema": ["set_blocks", "blocks", "maxItems"] },
+  "fillVolume": { "label": "单次填充的体积上限（格）", "default": 4000000, "min": 1, "max": 16000000 },
+  "openPaths": { "label": "单批打开的文件上限", "default": 64, "min": 1, "max": 256, "schema": ["open_project", "paths", "maxItems"] },
+  "renderStates": { "label": "单次预览的方块状态上限", "default": 64, "min": 1, "max": 256, "schema": ["render_block_states", "states", "maxItems"] },
+  "listBlocks": { "label": "方块列表每页上限", "default": 5000, "min": 1, "max": 20000, "schema": ["list_blocks", "limit", "maximum"] },
+  "searchPalette": { "label": "方块库搜索每页上限", "default": 500, "min": 1, "max": 2000, "schema": ["search_palette", "limit", "maximum"] },
+  "searchQueryLength": { "label": "方块库搜索词长度上限", "default": 512, "min": 1, "max": 4096, "schema": ["search_palette", "query", "maxLength"] },
+  "screenshotEdge": { "label": "截图尺寸上限（像素）", "default": 3840, "min": 256, "max": 4096, "schema": ["capture_screenshot", "width", "maximum"] },
+  "replayEdge": { "label": "回放视频最长边上限（像素）", "default": 3840, "min": 256, "max": 4096, "schema": ["export_replay", "max_edge", "maximum"] }
+}

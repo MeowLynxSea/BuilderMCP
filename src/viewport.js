@@ -908,8 +908,8 @@ export class Viewport {
     return camera;
   }
 
-  async capture(maxWidth = 1440, { transparent = false } = {}) {
-    if (!Number.isInteger(maxWidth) || maxWidth < 256 || maxWidth > 1920) throw new Error('截图宽度需要是 256 至 1920 的整数。');
+  async capture(maxWidth = 1440, { transparent = false } = {}, maxEdge = 1920) {
+    if (!Number.isInteger(maxWidth) || maxWidth < 256 || maxWidth > maxEdge) throw new Error(`截图宽度需要是 256 至 ${maxEdge} 的整数。`);
     await this.finishChunkUpdates();
     this.advanceTextures();
     if (transparent) return this.captureBuilding(maxWidth);

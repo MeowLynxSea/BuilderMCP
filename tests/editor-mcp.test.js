@@ -53,3 +53,35 @@ test('bulk MCP edits yield without exposing partial results and undo as one chan
   assert.equal(scene.revision, revision);
   assert.equal(scene.blocks.get('0,0,0').state.name, 'minecraft:stone');
 });
+
+test('MCP applies custom limits to each request and uses larger limits by default', async () => {
+  const scene = new BuildScene(emptyProject());
+  const call = editorMcp(() => scene, {
+    access: () => 'read_write',
+    catalog: () => ({ state: stateOf }),
+    openProject: ({ paths }) => paths.length,
+    renderBlockStates: states => states.length,
+    capture: width => width,
+    exportReplay: ({ max_edge }) => max_edge,
+    status() {},
+  });
+  const limits = { setBlocks: 1, fillVolume: 3, listBlocks: 1, openPaths: 2, renderStates: 2, screenshotEdge: 512, replayEdge: 512 };
+  const blocks = [0, 1].map(x => ({ pos: [x, 0, 0], state: 'stone' }));
+  await assert.rejects(call('set_blocks', { blocks }, limits), /up to 1 entries/);
+  assert.equal((await call('set_blocks', { blocks })).changes, 2);
+  await assert.rejects(call('fill_box', { from: [0, 0, 0], to: [3, 0, 0], state: 'stone' }, limits), /超过 3 格/);
+  const listed = await call('list_blocks', {}, limits);
+  assert.equal(listed.items.length, 1);
+  assert.equal(listed.nextOffset, 1);
+  await assert.rejects(call('list_blocks', { limit: 2 }, limits), /limit must be 1–1/);
+  const paths = Array.from({ length: 33 }, (_, i) => `/structure-${i}.nbt`);
+  await assert.rejects(call('open_project', { paths }, limits), /1–2 file paths/);
+  assert.equal(await call('open_project', { paths }), 33);
+  const states = Array(33).fill('stone');
+  await assert.rejects(call('render_block_states', { states }, limits), /1–2 entries/);
+  assert.equal(await call('render_block_states', { states }), 33);
+  assert.equal(await call('capture_screenshot', {}, limits), 512);
+  assert.equal(await call('capture_screenshot', { width: 3840 }), 3840);
+  assert.equal(await call('export_replay', {}, limits), 512);
+  assert.equal(await call('export_replay', { max_edge: 3840 }), 3840);
+});

@@ -1,4 +1,4 @@
-import { accentHex, appearance, resetAppearance, setAppearance, subscribe } from './appearance.js';
+import { accentHex, appearance, setAppearance, subscribe } from './appearance.js';
 import { desktop } from './desktop.js';
 import { bindSegmented, bindSliderRows, notify, openDialog, paintSlider } from './ui.js';
 
@@ -129,15 +129,6 @@ export function initPreferences() {
     paintSlider(slider);
   });
   byId('settings-material').addEventListener('change', event => change({ material: event.target.checked ? 'frosted' : 'none' }));
-  byId('appearance-reset').addEventListener('click', () => {
-    try {
-      resetAppearance();
-      notify({ title: '外观已恢复默认', kind: 'success' });
-    } catch (error) {
-      notify({ title: '无法保存外观设置。', kind: 'danger', message: error instanceof Error ? error.message : String(error) });
-      render();
-    }
-  });
 
   nav.addEventListener('click', event => {
     const item = event.target.closest('.st-nav-item');

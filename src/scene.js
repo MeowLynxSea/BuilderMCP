@@ -294,14 +294,14 @@ export class BuildScene {
 
   fillBox(...args) { return this.#edit(this.#fillBox(...args)); }
 
-  *#fillBox(a, b, input, hollow = false, entity) {
+  *#fillBox(a, b, input, hollow = false, entity, maxVolume = MAX_FILL_VOLUME) {
     const { min, max, size } = boxBetween(point(a), point(b));
     const state = stateOf(input);
     if (isAir(state.name)) return yield* this.#removeBox(min, max);
     const blockEntity = blockEntityOf(state, entity);
     const volume = size[0] * size[1] * size[2];
     const interior = size.reduce((n, edge) => n * Math.max(0, edge - 2), 1);
-    if (volume > MAX_FILL_VOLUME) throw new Error('填充区域超过 200 万格。');
+    if (volume > maxVolume) throw new Error(`填充区域超过 ${maxVolume.toLocaleString()} 格。`);
     this.#checkBlockCount(volume - (hollow ? interior : 0));
 
     const updates = new Map();
