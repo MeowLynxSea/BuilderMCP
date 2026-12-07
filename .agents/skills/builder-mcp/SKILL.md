@@ -19,6 +19,10 @@ description: 用方块工坊的 Builder MCP 搭建、编辑、检查或导出 Mi
 - 零散细节用 `set_blocks` 批量放置。默认每次最多 100,000 条，实际以客户端读取的工具参数上限为准，`state: null` 可删除对应格。楼梯等有朝向的方块可传 `{"blocks":[{"pos":[3,0,-1],"state":{"name":"minecraft:stone_brick_stairs","properties":{"facing":"south","half":"bottom"}}}]}`。
 - 重复构件用 `select_box`、`copy_selection {}`、`paste_selection`。`origin` 是副本包围盒的最小角。粘贴覆盖副本所占的格，副本的空格保留目标内容。用 `transform_selection` 移动、旋转或缩放选区，指定旋转和尺寸时先旋转。误操作可用 `undo_redo {"action":"undo"}` 撤销最近一次编辑。
 
+- 用 `mirror_selection {"axis":"x"}` 围绕选区中心翻转，或用 `{"plane":"yz","at":10.5,"copy":true}` 以指定平面保留原件并复制镜像。`at` 用方块坐标，可取半整数。
+- 用 `array_selection {"from":[0,0,0],"to":[12,0,0],"count":4}` 在两端之间放置四件。阵列点是构件包围盒最小角，与原件最小角重合时复用原件。也可用 `spacing` 代替 `count`，按指定间距走到终点前最后一步。镜像和阵列遇到方块重叠会整批拒绝。
+- 用 `scatter_on_surface {"from":[0,10,0],"to":[30,20,30],"density":0.15,"seed":42}` 将选区作为构件散布到范围内各 X/Z 列的最高方块上方。密度是每列的采样概率，源选区不参与地表计算，整件碰撞时跳过。可用 `random_rotation: true` 随机做 Y 轴直角旋转。三种操作产生的块编辑均可一次撤销。
+
 ## 程序化搭建
 
 - 整座建筑用 `build` 一次提交多步，不要逐块摆放。`list_build_steps {}` 只返回目录，按目录里的 id 逐节读取，如 `{"section":"procedure"}` 读程序语法、`{"section":"steps.walls"}` 读墙的步骤；也可传 `{"op":"walls"}` 查单个步骤的参数。程序是 `{"procedure":{"steps":[…]}}`，每步形如 `{"op":"walls","id":"shell",…}`；`repeat` 循环、`templates` 模板和 `@part.anchor` 引用的写法见 `procedure` 节。先用 `{"procedure":…,"dry_run":true}` 看清将写入的内容。

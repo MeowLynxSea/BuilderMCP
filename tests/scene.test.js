@@ -105,6 +105,39 @@ test('the clipboard is reusable across projects and rejects out-of-bounds pastes
   assert.deepEqual(scene.selected.map(({ pos }) => pos), [[0, 0, 0], [1, 0, 0]]);
 });
 
+test('mirror, array and surface scatter operate as one undoable selection edit', async () => {
+  const scene = new BuildScene({ ...emptyProject(), blocks: [
+    { pos: [0, 1, 0], state: { name: 'example:lamp', properties: { facing: 'east' } } },
+    { pos: [0, 0, 0], state: 'example:base' },
+    { pos: [2, 0, 0], state: 'example:base' },
+  ] });
+  scene.selectBox([0, 0, 0], [0, 1, 0]);
+  assert.equal(await scene.mirrorSelection({ axis: 'x', at: 2, copy: true }, 100), 2);
+  assert.deepEqual(scene.selected.map(block => block.pos), [[4, 1, 0], [4, 0, 0]]);
+  assert.equal(scene.blocks.get('4,1,0').state.properties.facing, 'west');
+  assert.equal(await scene.undo(), true);
+  assert.equal(scene.blocks.has('4,1,0'), false);
+
+  scene.selectBox([0, 0, 0], [0, 1, 0]);
+  const revision = scene.revision;
+  await assert.rejects(scene.arraySelection({ from: [0, 0, 0], to: [4, 0, 0], count: 3 }, 100), /重叠/);
+  assert.equal(scene.revision, revision);
+  const array = await scene.arraySelection({ from: [0, 0, 0], to: [6, 0, 0], count: 3 }, 100);
+  assert.deepEqual(array, { changes: 4, instances: 3 });
+  assert.equal(scene.blocks.has('3,1,0'), true);
+  assert.equal(scene.blocks.has('6,0,0'), true);
+  assert.equal(await scene.undo(), true);
+  assert.equal(scene.blocks.has('3,1,0'), false);
+
+  await scene.fillBox([0, 0, 2], [4, 0, 2], 'example:roof');
+  scene.selectBox([0, 1, 0], [0, 1, 0]);
+  const scattered = await scene.scatterOnSurface({ from: [0, 0, 2], to: [4, 1, 2], density: 1, sample: () => 0 }, 100, 1000);
+  assert.equal(scattered.instances, 5);
+  assert.equal(scene.blocks.has('2,1,2'), true);
+  assert.equal(await scene.undo(), true);
+  assert.equal(scene.blocks.has('2,1,2'), false);
+});
+
 test('scene changes report the block data applied by edits, undo, and redo', async () => {
   const pos = [0, 0, 0];
   const key = cellKey(pos);

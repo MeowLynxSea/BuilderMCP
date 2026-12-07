@@ -112,3 +112,36 @@ test('MCP applies custom limits to each request and uses larger limits by defaul
   assert.equal(await call('export_replay', {}, limits), 512);
   assert.equal(await call('export_replay', { max_edge: 3840 }), 3840);
 });
+
+test('MCP mirrors a prop, spaces copies and scatters them on a stepped roof', async () => {
+  const scene = new BuildScene(emptyProject());
+  const call = editorMcp(() => scene, {
+    access: () => 'read_write', catalog: () => ({ state: stateOf }),
+    editScene: run => run(scene), applyHistory: action => scene[action](), status() {},
+  });
+  const prop = { pos: [-5, 0, 0], state: 'red_banner[rotation=4]', blockEntity: { patterns: [{ pattern: 'minecraft:rhombus', color: 'blue' }] } };
+  await call('set_blocks', { blocks: [prop,
+    { pos: [0, 2, 0], state: 'stone' }, { pos: [0, 3, 0], state: 'stone' },
+    { pos: [1, 2, 0], state: 'stone' }, { pos: [3, 2, 0], state: 'stone' },
+    { pos: [3, 3, 0], state: 'glass' },
+  ] });
+  await call('select_box', { from: prop.pos, to: prop.pos });
+  const mirrored = await call('mirror_selection', { plane: 'yz', at: -4.5 });
+  assert.equal(mirrored.changes, 2);
+  assert.equal(scene.blocks.has('-5,0,0'), false);
+  assert.equal(scene.blocks.get('-4,0,0').state.properties.rotation, '12');
+  assert.deepEqual(scene.blocks.get('-4,0,0').blockEntity, prop.blockEntity);
+  const array = await call('array_selection', { from: [-4, 0, 0], to: [3, 0, 0], spacing: 2 });
+  assert.equal(array.instances, 4);
+  assert.deepEqual(scene.selected.map(block => block.pos[0]), [-4, -2, 0, 2]);
+  await call('select_box', { from: [-4, 0, 0], to: [-4, 0, 0] });
+  const args = { from: [0, 2, 0], to: [3, 3, 0], density: 1, seed: 42, random_rotation: true };
+  const scatter = await call('scatter_on_surface', args);
+  assert.equal(scatter.instances, 3);
+  assert.deepEqual(scene.selected.map(block => block.pos), [[0, 4, 0], [1, 3, 0], [3, 4, 0]]);
+  const placed = scene.selected;
+  assert.deepEqual(placed[0].blockEntity, prop.blockEntity);
+  assert.equal((await call('undo_redo', { action: 'undo' })).applied, true);
+  assert.deepEqual(await call('scatter_on_surface', args), scatter);
+  assert.deepEqual(scene.selected, placed);
+});

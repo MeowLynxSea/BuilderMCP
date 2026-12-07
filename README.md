@@ -89,7 +89,7 @@ npm run tauri dev
 | 导入全局资源包 | `import_resource_pack` |
 | 放置、替换、填充、删除 | `set_blocks`、`fill_box`、`remove_box` |
 | 选区、移动、旋转、缩放和撤销 | `select_box`、`transform_selection`、`undo_redo` |
-| 复制和粘贴选区 | `copy_selection`、`paste_selection` |
+| 复制、粘贴、镜像、阵列和曲面撒件 | `copy_selection`、`paste_selection`、`mirror_selection`、`array_selection`、`scatter_on_surface` |
 | 相机和截图 | `set_camera`、`capture_screenshot` |
 | 录制操作和导出回放 | `start_recording`、`stop_recording`、`export_replay`、`get_replay_export` |
 | 预览方块状态 | `render_block_states` |

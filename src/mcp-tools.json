@@ -141,6 +141,33 @@
       } }
     },
     {
+      "name": "mirror_selection", "description": "Mirror the selected blocks across a coordinate axis plane or an explicit plane. By default replaces the selection; set copy to keep the original and create a mirrored copy. Block-facing properties are mirrored when supported.",
+      "annotations": { "openWorldHint": false },
+      "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
+        "axis": { "enum": ["x", "y", "z"], "description": "Mirror across the plane perpendicular to this axis, through the selected bounds center unless at is supplied." },
+        "plane": { "enum": ["xy", "xz", "yz"], "description": "Mirror across this coordinate plane, through the selected bounds center unless at is supplied." },
+        "at": { "type": "number", "description": "Coordinate of the mirror plane along its normal; may be an integer or half-integer." },
+        "copy": { "type": "boolean", "default": false }
+      }, "oneOf": [{ "required": ["axis"], "not": { "required": ["plane"] } }, { "required": ["plane"], "not": { "required": ["axis"] } }] }
+    },
+    {
+      "name": "array_selection", "description": "Repeat the selection from the start point toward the end point, using each point as the copy's minimum corner. Count includes both endpoints; spacing steps along the segment without forcing an end copy. Positions are rounded to block cells. The source is preserved and counts as an instance if its minimum corner matches an array point. Overlaps abort the whole edit.",
+      "annotations": { "openWorldHint": false },
+      "inputSchema": { "type": "object", "required": ["from", "to"], "additionalProperties": false, "properties": {
+        "from": { "$ref": "#/$defs/cell" }, "to": { "$ref": "#/$defs/cell" },
+        "count": { "type": "integer", "minimum": 2 }, "spacing": { "type": "number", "minimum": 1 }
+      }, "oneOf": [{ "required": ["count"], "not": { "required": ["spacing"] } }, { "required": ["spacing"], "not": { "required": ["count"] } }] }
+    },
+    {
+      "name": "scatter_on_surface", "description": "Scatter the selected blocks as a rigid object on the highest occupied cell in each X/Z column inside a surface region. density is the probability per occupied column; seed makes the result reproducible. Conflicting placements are skipped as whole instances.",
+      "annotations": { "openWorldHint": false },
+      "inputSchema": { "type": "object", "required": ["from", "to", "density"], "additionalProperties": false, "properties": {
+        "from": { "$ref": "#/$defs/cell" }, "to": { "$ref": "#/$defs/cell" },
+        "density": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "seed": { "type": "integer", "default": 0 }, "random_rotation": { "type": "boolean", "default": false }
+      } }
+    },
+    {
       "name": "undo_redo", "description": "Undo or redo the last project edit, including edits made in the editor.",
       "annotations": { "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["action"], "additionalProperties": false, "properties": {

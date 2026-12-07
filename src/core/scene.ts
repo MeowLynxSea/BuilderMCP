@@ -18,6 +18,9 @@ interface BlockInput<T = unknown> { pos: unknown; state: T; blockEntity?: unknow
 export interface Clipboard { selection: { blocks: Block[]; size: Position } | null }
 export interface Box { min: Position; max: Position; size: Position }
 interface Transform { origin?: unknown; size?: unknown; rotation?: number }
+interface Mirror { axis?: unknown; plane?: unknown; at?: number; copy?: boolean }
+interface ArraySelection { from: unknown; to: unknown; count?: number; spacing?: number }
+interface ScatterSurface { from: unknown; to: unknown; density: number; sample: () => number; randomRotation?: boolean }
 export type BlockChanges = Map<string, { before: Block | null; after: Block | null }>;
 export interface SceneChange { reset?: boolean; selection?: boolean; changes?: BlockChanges; sections?: SectionChanges; side?: 'before' | 'after' }
 type Updates = Map<string, Block | null>;
@@ -169,6 +172,40 @@ function rotateState(state: BlockState, turns: number) {
       }
     }
     properties[rotate(key)] = next;
+  }
+  return stateOf({ name: state.name, properties });
+}
+
+function rotatedOffset([x, y, z]: Position, [width, , depth]: Position, turns: number) {
+  if (turns === 1) return [depth - 1 - z, y, x];
+  if (turns === 2) return [width - 1 - x, y, depth - 1 - z];
+  if (turns === 3) return [z, y, width - 1 - x];
+  return [x, y, z];
+}
+
+function mirrorState(state: BlockState, axis: number) {
+  if (!state.properties) return state;
+  const directions = [['east', 'west'], ['up', 'down'], ['north', 'south']][axis];
+  const swap = (value: string, a: string, b: string) => value === a ? b : value === b ? a : value;
+  const reflect = (value: string) => swap(value, directions[0], directions[1]);
+  const properties: Record<string, string> = {};
+  for (const [key, value] of Object.entries(state.properties)) {
+    let next = value;
+    if (key === 'facing' || key === 'vertical_direction') next = reflect(value);
+    if (key === 'orientation' && axis !== 1) next = value.split('_').map(reflect).join('_');
+    if (key === 'rotation' && axis !== 1 && /^(?:[0-9]|1[0-5])$/.test(value)) {
+      next = String(((axis === 0 ? 16 : 24) - Number(value)) % 16);
+    }
+    if (key === 'shape' && axis !== 1) {
+      next = value.split('_').map(part => swap(reflect(part), 'left', 'right')).join('_');
+    }
+    if (axis !== 1 && (key === 'hinge' || key === 'type')) next = swap(value, 'left', 'right');
+    if (axis === 1 && (key === 'half' || key === 'type')) {
+      next = swap(swap(value, 'top', 'bottom'), 'upper', 'lower');
+    }
+    if (axis === 1 && key === 'face') next = swap(value, 'floor', 'ceiling');
+    if (axis === 1 && key === 'attachment') next = swap(value, 'floor', 'ceiling');
+    properties[reflect(key)] = next;
   }
   return stateOf({ name: state.name, properties });
 }
@@ -464,6 +501,148 @@ export class BuildScene {
 
   transform(args?: Transform) { return this.#edit(this.#transform(args)); }
 
+  mirrorSelection(args: Mirror, limit: number) { return this.#edit(this.#mirrorSelection(args, Math.min(limit, MAX_HISTORY_CHANGES))); }
+
+  *#mirrorSelection({ axis, plane, at, copy = false }: Mirror, limit: number) {
+    if ((axis === undefined) === (plane === undefined)) throw new Error('镜像需要 axis 或 plane，且只能指定一个。');
+    const normal = axis === undefined ? ['yz', 'xz', 'xy'].indexOf(plane as string) : ['x', 'y', 'z'].indexOf(axis as string);
+    if (normal === -1) throw new Error('axis 必须是 x、y 或 z；plane 必须是 yz、xz 或 xy。');
+    if (at !== undefined && (!Number.isInteger(2 * at) || typeof at !== 'number' || Math.abs(at) > MAX_COORDINATE)) {
+      throw new Error('at 必须是坐标范围内的整数或半整数。');
+    }
+    if (typeof copy !== 'boolean') throw new Error('copy 必须是布尔值。');
+    const { blocks, bounds } = this.#placementSource(limit);
+    const pivot = at ?? (bounds.min[normal] + bounds.max[normal]) / 2;
+    const updates: Updates = new Map();
+    const keys = new Set<string>();
+    if (!copy) for (const { pos } of blocks) {
+      updates.set(cellKey(pos), null);
+      yield;
+    }
+    for (const { pos, state, blockEntity } of blocks) {
+      yield;
+      if (copy && pos[normal] === pivot) continue;
+      const target = pos.slice();
+      target[normal] = 2 * pivot - pos[normal];
+      point(target, '镜像位置');
+      const key = cellKey(target);
+      if (this.blocks.has(key) && (copy || !this.selection.has(key))) throw new Error(`镜像与 (${key}) 处的方块重叠。`);
+      updates.set(key, placedBlock(target, mirrorState(state, normal), blockEntity));
+      this.#checkPlacementBudget(updates.size, limit);
+      keys.add(key);
+    }
+    return yield* this.#applyPlacement(updates, keys);
+  }
+
+  arraySelection(args: ArraySelection, limit: number) { return this.#edit(this.#arraySelection(args, Math.min(limit, MAX_HISTORY_CHANGES))); }
+
+  *#arraySelection({ from, to, count, spacing }: ArraySelection, limit: number) {
+    if ((count === undefined) === (spacing === undefined)) throw new Error('阵列需要 count 或 spacing，且只能指定一个。');
+    if (count !== undefined && (!Number.isSafeInteger(count) || count < 2)) throw new Error('count 必须是至少为 2 的整数。');
+    if (spacing !== undefined && (!Number.isFinite(spacing) || spacing < 1)) throw new Error('spacing 必须是至少为 1 的数。');
+    const start = point(from, '阵列起点');
+    const end = point(to, '阵列终点');
+    if (samePoint(start, end)) throw new Error('阵列起点和终点不能相同。');
+    const delta = end.map((n, i) => n - start[i]);
+    const distance = Math.hypot(...delta);
+    const total = count ?? Math.floor(distance / spacing! + 1e-10) + 1;
+    const { blocks, bounds } = this.#placementSource(limit);
+    this.#checkPlacementBudget(total * blocks.length, limit);
+    const updates: Updates = new Map();
+    const keys = new Set<string>();
+    for (let index = 0; index < total; index++) {
+      const t = count === undefined ? Math.min(1, index * spacing! / distance) : index / (total - 1);
+      const origin = start.map((n, i) => Math.round(n + delta[i] * t));
+      const original = samePoint(origin, bounds.min);
+      const offset = origin.map((n, i) => n - bounds.min[i]);
+      for (const { pos, state, blockEntity } of blocks) {
+        yield;
+        const target = point(pos.map((n, i) => n + offset[i]), '阵列位置');
+        const key = cellKey(target);
+        if (keys.has(key) || (!original && this.blocks.has(key))) throw new Error(`阵列与 (${key}) 处的方块重叠。`);
+        if (!original) updates.set(key, placedBlock(target, state, blockEntity));
+        keys.add(key);
+      }
+    }
+    return { changes: yield* this.#applyPlacement(updates, keys), instances: total };
+  }
+
+  scatterOnSurface(args: ScatterSurface, limit: number, scanLimit: number) {
+    return this.#edit(this.#scatterOnSurface(args, Math.min(limit, MAX_HISTORY_CHANGES), scanLimit));
+  }
+
+  *#scatterOnSurface({ from, to, density, sample, randomRotation = false }: ScatterSurface, limit: number, scanLimit: number) {
+    if (!Number.isFinite(density) || density <= 0 || density > 1) throw new Error('density 必须大于 0 且不超过 1。');
+    if (typeof randomRotation !== 'boolean') throw new Error('random_rotation 必须是布尔值。');
+    const surface = boxBetween(point(from, '曲面起点'), point(to, '曲面终点'));
+    if (surface.size.reduce((a, b) => a * b, 1) > scanLimit) throw new Error(`曲面搜索区域超过 ${scanLimit} 格。`);
+    const { blocks, bounds } = this.#placementSource(limit);
+    const { min, max, size } = surface;
+    const column = (x: number, z: number) => (z - min[2]) * size[0] + x - min[0];
+    const tops = new Map<number, number>();
+    for (const section of this.blocks.keysInBox(surface)) {
+      yield;
+      for (const { pos } of this.blocks.sectionValues(section)) {
+        yield;
+        if (!inBox(pos, surface) || this.selection.has(cellKey(pos))) continue;
+        const [x, y, z] = pos;
+        const key = column(x, z);
+        if (y > (tops.get(key) ?? -Infinity)) tops.set(key, y);
+      }
+    }
+    const updates: Updates = new Map();
+    let instances = 0;
+    let skipped = 0;
+    let writes = 0;
+    for (let z = min[2]; z <= max[2]; z++) for (let x = min[0]; x <= max[0]; x++) {
+      yield;
+      const top = tops.get(column(x, z));
+      if (top === undefined || sample() >= density) continue;
+      this.#checkPlacementBudget(writes += blocks.length, limit);
+      const origin = [x, top + 1, z];
+      const turns = randomRotation ? Math.floor(sample() * 4) : 0;
+      const instance = new Map<string, Block>();
+      for (const { pos, state, blockEntity } of blocks) {
+        yield;
+        const offset = rotatedOffset(pos.map((n, i) => n - bounds.min[i]), bounds.size, turns);
+        const target = origin.map((n, i) => n + offset[i]);
+        const key = cellKey(target);
+        if (target.some(n => Math.abs(n) > MAX_COORDINATE) || updates.has(key) || this.blocks.has(key)) break;
+        instance.set(key, placedBlock(target, rotateState(state, turns), blockEntity));
+      }
+      if (instance.size !== blocks.length) {
+        skipped++;
+        continue;
+      }
+      for (const [key, block] of instance) {
+        updates.set(key, block);
+        yield;
+      }
+      instances++;
+    }
+    return { changes: yield* this.#applyPlacement(updates, updates.keys()), instances, skipped };
+  }
+
+  #checkPlacementBudget(count: number, limit: number) {
+    if (count > limit) throw new Error(`选区操作超过 ${limit} 格的单次上限。`);
+  }
+
+  #placementSource(limit: number) {
+    this.#checkPlacementBudget(this.selection.size, limit);
+    const blocks = this.selected;
+    const bounds = boundsOf(blocks);
+    if (!bounds) throw new Error('请先选择方块。');
+    return { blocks, bounds };
+  }
+
+  *#applyPlacement(updates: Updates, keys: Iterable<string>): Generator<void, number, unknown> {
+    const selection = new Set(keys);
+    if (!selection.size) return 0;
+    const changes = yield* this.#apply(updates, selection);
+    if (!changes) this.#select(selection);
+    return changes;
+  }
+
   *#transform({ origin, rotation = 0, size }: Transform = {}): Generator<void, number, unknown> {
     const selected = this.selected;
     const bounds = boundsOf(selected);
@@ -486,8 +665,7 @@ export class BuildScene {
     const keys = new Set<string>();
     for (const { pos, state, blockEntity } of selected) {
       yield;
-      const [x, y, z] = pos.map((n, i) => n - bounds.min[i]);
-      const rotated = [[x, y, z], [depth - 1 - z, y, x], [width - 1 - x, y, depth - 1 - z], [z, y, width - 1 - x]][turns];
+      const rotated = rotatedOffset(pos.map((n, i) => n - bounds.min[i]), bounds.size, turns);
       const min = rotated.map(scaleBoundary);
       const max = rotated.map((n, i) => scaleBoundary(n + 1, i));
       const count = max.reduce((n, end, i) => n * (end - min[i]), 1);

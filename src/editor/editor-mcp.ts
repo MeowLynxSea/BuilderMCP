@@ -5,6 +5,7 @@ import { analyze } from '../bim/analyze.ts';
 import { modelOf, restoreModel, serializeModel } from '../bim/model.ts';
 import type { Model } from '../bim/types.ts';
 import { planProcedure } from '../bim/procedure.ts';
+import { random } from '../bim/math.ts';
 import { OPS, catalog as stepCatalog, section as buildSection, sections as buildSections } from '../bim/ops/index.ts';
 import type { BlockCatalog } from '../packs/resource-pack.ts';
 import specification from '../mcp-tools.json' with { type: 'json' };
@@ -152,6 +153,13 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
     copy_selection: () => editor.copySelection(),
     paste_selection: async ({ origin }, scene) => ({ changes: await scene.pasteSelection(origin), count: scene.selection.size, bounds: boundsOf(scene.selected) }),
     transform_selection: async (args, scene) => ({ changes: await scene.transform(args), count: scene.selection.size, bounds: boundsOf(scene.selected) }),
+    mirror_selection: async (args, scene, { setBlocks }) => ({ changes: await scene.mirrorSelection(args, setBlocks), count: scene.selection.size, bounds: boundsOf(scene.selected) }),
+    array_selection: async (args, scene, { setBlocks }) => ({ ...await scene.arraySelection(args, setBlocks), count: scene.selection.size, bounds: boundsOf(scene.selected) }),
+    scatter_on_surface: async ({ from, to, density, seed = 0, random_rotation }, scene, { setBlocks, analyzeCells }) => {
+      if (!Number.isSafeInteger(seed)) throw new Error('seed must be a safe integer.');
+      const result = await scene.scatterOnSurface({ from, to, density, sample: random(seed), randomRotation: random_rotation }, setBlocks, analyzeCells);
+      return { ...result, count: scene.selection.size, bounds: boundsOf(scene.selected) };
+    },
     undo_redo: async ({ action }, scene) => {
       if (action !== 'undo' && action !== 'redo') throw new Error('action must be undo or redo.');
       return { applied: await editor.applyHistory(action), blockCount: scene.blocks.size };
@@ -280,7 +288,7 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
     if (!readOnlyTools.has(name)) scene.assertIdle();
     const bounds = limits as McpLimits;
     const run = () => handlers[name](args, scene, bounds);
-    if (['set_blocks', 'fill_box', 'remove_box', 'paste_selection', 'transform_selection', 'build', 'edit_model'].includes(name)) {
+    if (['set_blocks', 'fill_box', 'remove_box', 'paste_selection', 'transform_selection', 'mirror_selection', 'array_selection', 'scatter_on_surface', 'build', 'edit_model'].includes(name)) {
       const revision = scene.revision;
       const result = await (editor.editScene ? editor.editScene(run) : run());
       // A dry run, or an edit of the ledger alone, leaves the scene as it is and says nothing.
