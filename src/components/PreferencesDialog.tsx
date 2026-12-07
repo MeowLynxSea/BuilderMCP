@@ -71,6 +71,9 @@ export function PreferencesDialog() {
               <div className="row-item"><span className="row-label">选择 / 多选</span><span className="row-keys"><kbd className="key">V</kbd><kbd className="key">Shift</kbd> + 点击</span></div>
               <div className="row-item"><span className="row-label">放置 / 替换 / 擦除 / 吸取</span><span className="row-keys"><kbd className="key">P</kbd><kbd className="key">R</kbd><kbd className="key">E</kbd><kbd className="key">I</kbd></span></div>
               <div className="row-item"><span className="row-label">吸取 / 旋转视角</span><span className="row-keys">中键单击 / 拖动</span></div>
+              <div className="row-item"><span className="row-label">无中键时旋转</span><span className="row-keys">双指滑动 / Alt 或 Option + 主键拖动</span></div>
+              <div className="row-item"><span className="row-label">缩放视图</span><span className="row-keys">双指捏合 / 鼠标滚轮</span></div>
+              <div className="row-item"><span className="row-label">移动视图</span><span className="row-keys"><kbd className="key">W</kbd><kbd className="key">A</kbd><kbd className="key">S</kbd><kbd className="key">D</kbd> / <kbd className="key">↑</kbd><kbd className="key">←</kbd><kbd className="key">↓</kbd><kbd className="key">→</kbd></span></div>
               <div className="row-item"><span className="row-label">框选 / 批量放置</span><span className="row-keys"><kbd className="key">B</kbd><kbd className="key">G</kbd></span></div>
               <div className="row-item"><span className="row-label">复制 / 粘贴选区</span><span className="row-keys"><kbd className="key">Ctrl+C</kbd><kbd className="key">Ctrl+V</kbd></span></div>
               <div className="row-item"><span className="row-label">全选 / 删除选区</span><span className="row-keys"><kbd className="key">Ctrl+A</kbd><kbd className="key">Del</kbd></span></div>

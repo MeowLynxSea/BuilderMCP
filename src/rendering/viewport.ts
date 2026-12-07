@@ -26,6 +26,11 @@ const HALF_FOV_TANGENT = Math.tan(THREE.MathUtils.degToRad(FIELD_OF_VIEW / 2));
 const MIN_CAMERA_DISTANCE = 0.75;
 const MAX_CAMERA_DISTANCE = 4_000_000;
 const CLICK_TOLERANCE = 5;
+const KEY_PAN_STEP = 10;
+const PAN_KEYS: Record<string, [number, number]> = {
+  KeyW: [0, 1], ArrowUp: [0, 1], KeyA: [1, 0], ArrowLeft: [1, 0],
+  KeyS: [0, -1], ArrowDown: [0, -1], KeyD: [-1, 0], ArrowRight: [-1, 0],
+};
 const FPS_SAMPLE_MS = 500;
 const TILE_REGION_SIZE = CHUNK_SIZE * 8;
 const ALL_FACES = (1 << faceNeighbors.length) - 1;
@@ -247,10 +252,18 @@ export class Viewport {
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.canvas = this.renderer.domElement;
+    this.canvas.tabIndex = 0;
     this.canvas.setAttribute('aria-label', '3D 方块场景');
     host.prepend(this.canvas);
+    this.canvas.addEventListener('pointerdown', event => {
+      if (!this.controls.enabled) return;
+      this.canvas.focus({ preventScroll: true });
+      if (event.button === 0) {
+        this.controls.mouseButtons.LEFT = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey ? THREE.MOUSE.ROTATE : null;
+      }
+    });
     this.controls = new OrbitControls(this.camera, this.canvas);
-    this.controls.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.ROTATE, RIGHT: THREE.MOUSE.PAN } as unknown as OrbitControls['mouseButtons'];
+    this.controls.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.ROTATE, RIGHT: THREE.MOUSE.PAN };
     this.controls.enableDamping = false;
     this.controls.zoomToCursor = true;
     this.controls.minDistance = MIN_CAMERA_DISTANCE;
@@ -268,6 +281,38 @@ export class Viewport {
     this.world.add(this.grid, this.group, this.hoverOutline, this.selectionOutline);
     this.textureArrays = new BlockTextureArrays(this.renderer);
 
+    let pinchScale: number | null = null;
+    this.canvas.addEventListener('gesturestart', event => {
+      event.preventDefault();
+      pinchScale = (event as Event & { scale: number }).scale;
+    });
+    this.canvas.addEventListener('gesturechange', event => {
+      event.preventDefault();
+      const scale = (event as Event & { scale: number }).scale;
+      if (this.controls.enabled && pinchScale && scale > 0) this.controls.dollyIn(pinchScale / scale);
+      pinchScale = scale;
+    });
+    this.canvas.addEventListener('gestureend', () => { pinchScale = null; });
+    this.canvas.addEventListener('wheel', event => {
+      if (pinchScale !== null) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+      if (!this.controls.enabled || event.ctrlKey || event.metaKey || this.dragging) return;
+      if (event.deltaMode !== 0 || (event.deltaX === 0 && Math.abs(event.deltaY) >= 50)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.deltaX) this.controls.rotateLeft(-event.deltaX * 0.004);
+      if (event.deltaY) this.controls.rotateUp(-event.deltaY * 0.004);
+    }, { capture: true, passive: false });
+    this.canvas.addEventListener('keydown', event => {
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+      const movement = PAN_KEYS[event.code];
+      if (!movement || !this.controls.enabled || this.replaying) return;
+      event.preventDefault();
+      this.controls.pan(movement[0] * KEY_PAN_STEP, movement[1] * KEY_PAN_STEP);
+    });
     this.canvas.addEventListener('contextmenu', event => event.preventDefault());
     this.canvas.addEventListener('pointermove', event => {
       this.samplePointer = [event.clientX, event.clientY];
@@ -286,7 +331,12 @@ export class Viewport {
       this.invalidate();
     });
     this.canvas.addEventListener('pointerdown', event => {
-      if (event.button !== 0 && event.button !== 1) return;
+      if (!this.controls.enabled || (event.button !== 0 && event.button !== 1)) return;
+      if (event.button === 0 && this.controls.mouseButtons.LEFT === THREE.MOUSE.ROTATE) {
+        this.pointerStart = null;
+        event.preventDefault();
+        return;
+      }
       if (event.button === 1) event.preventDefault();
       this.pointerStart = { id: event.pointerId, button: event.button, x: event.clientX, y: event.clientY };
     });
@@ -298,7 +348,9 @@ export class Viewport {
         if (!this.pendingEdits.length && !this.chunkUpdates.size && !this.dirtyTileRegions.size) this.callbacks.click?.(this.pick(event.clientX, event.clientY), event);
       }
     });
-    this.canvas.addEventListener('pointercancel', () => { this.pointerStart = null; });
+    this.canvas.addEventListener('pointercancel', event => {
+      if (this.pointerStart?.id === event.pointerId) this.pointerStart = null;
+    });
 
     if (callbacks.fps) {
       host.ownerDocument.addEventListener('visibilitychange', () => { this.#fpsSampleStart = null; });
