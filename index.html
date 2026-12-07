@@ -3,13 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" href="/src-tauri/icons/32x32.png" />
+    <link rel="icon" type="image/svg+xml" href="/src/assets/builder-icon.svg?no-inline" />
     <title>方块工坊 · Builder MCP</title>
     <script type="module" src="/src/ui/main.tsx"></script>
     <style>
       /* 首屏加载层：样式不依赖应用样式表，HTML 解析完即可渲染，
        * 挡住“结构已就位、样式还没到位”这段窗口期的裸 UI。
-       * 视觉取黑白单色：项目 logo + 一行无限加载的进度条，最小而克制。 */
+       * 显示应用图标和一行无限加载的进度条。 */
       #boot-screen {
         position: fixed;
         inset: 0;
@@ -40,7 +40,6 @@
         width: 72px;
         height: 72px;
         object-fit: contain;
-        filter: grayscale(1) brightness(1.06) contrast(1.05);
         animation: bootPulse 2.6s ease-in-out infinite;
       }
       @keyframes bootPulse {
@@ -101,7 +100,7 @@
     <!-- 首屏加载层：等样式表与首帧渲染就位后再撤掉，避免看到裸 UI。 -->
     <div id="boot-screen" role="status" aria-live="polite" aria-label="正在启动方块工坊">
       <div class="boot-mark">
-        <img class="boot-logo" src="/src-tauri/icons/128x128.png" alt="" width="72" height="72" />
+        <img class="boot-logo" src="/src/assets/builder-icon.svg?no-inline" alt="" width="72" height="72" />
       </div>
       <div class="boot-title">方块工坊</div>
       <div class="boot-sub">BUILDER MCP</div>

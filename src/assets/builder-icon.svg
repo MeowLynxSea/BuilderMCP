@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="-48 -48 492 492" role="img" aria-labelledby="title">
+  <title id="title">Builder icon</title>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="0.55" y2="1" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#262833"/>
+      <stop offset="0.55" stop-color="#191b27"/>
+      <stop offset="1" stop-color="#11111d"/>
+    </linearGradient>
+    <linearGradient id="orange-top" x1="115" y1="190" x2="270" y2="42" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fa8528"/><stop offset="1" stop-color="#fc972c"/>
+    </linearGradient>
+    <linearGradient id="arch-side" x1="40" y1="148" x2="116" y2="351" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#e7e4e9"/><stop offset="1" stop-color="#d4d3da"/>
+    </linearGradient>
+    <linearGradient id="arch-front" x1="112" y1="190" x2="328" y2="240" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#f0eef1"/><stop offset="1" stop-color="#eae7e9"/>
+    </linearGradient>
+    <linearGradient id="arch-inner" x1="276" y1="171" x2="220" y2="301" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#95939d"/><stop offset="1" stop-color="#aaaab3"/>
+    </linearGradient>
+    <linearGradient id="cube-top" x1="240" y1="249" x2="368" y2="245" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffbe56"/><stop offset="1" stop-color="#f9c054"/>
+    </linearGradient>
+    <linearGradient id="cube-left" x1="240" y1="249" x2="299" y2="352" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fd982d"/><stop offset="1" stop-color="#fc8b27"/>
+    </linearGradient>
+    <linearGradient id="cube-right" x1="299" y1="284" x2="368" y2="312" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#e56a15"/><stop offset="1" stop-color="#e26616"/>
+    </linearGradient>
+    <clipPath id="icon-shape">
+      <path d="M112 0 H284 C364 0 396 32 396 112 V284 C396 364 364 396 284 396 H112 C32 396 0 364 0 284 V112 C0 32 32 0 112 0 Z"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#icon-shape)">
+    <rect width="396" height="396" fill="url(#background)"/>
+    <g transform="translate(20.45 28.65) scale(0.9)" stroke-linejoin="round">
+    <g id="arch">
+      <!-- Recessed face, behind the opening. -->
+      <path fill="url(#arch-inner)" d="M220 199 L276 170 L276 334 L220 301 Z"/>
+      <!-- Left side of the upright. -->
+      <path fill="url(#arch-side)" d="M41 148 L113 190 L116 351 L41 307 Z"/>
+      <!-- White front face with the doorway cut out. -->
+      <path fill="url(#arch-front)" d="M113 190 L328 83 L328 246 L276 273 L276 171 L166 227 L166 327 L116 351 Z"/>
+      <!-- Orange upper face. -->
+      <path fill="url(#orange-top)" d="M41 148 L255 41 L328 83 L113 190 Z"/>
+    </g>
+    <g id="cube">
+      <path fill="url(#cube-left)" d="M240 249 L299 284 L298 352 L240 315 Z"/>
+      <path fill="url(#cube-right)" d="M299 284 L368 245 L368 312 L298 352 Z"/>
+      <path fill="url(#cube-top)" d="M240 249 L309 210 L368 245 L299 284 Z"/>
+    </g>
+    </g>
+  </g>
+</svg>

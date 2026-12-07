@@ -6,7 +6,7 @@ import { AppearanceSettings } from './AppearanceSettings.tsx';
 import { EditorSettings } from './EditorSettings.tsx';
 import { LanguageSettings } from './LanguageSettings.tsx';
 import { McpSettings } from './McpSettings.tsx';
-import appIcon from '../../src-tauri/icons/128x128.png';
+import appIcon from '../assets/builder-icon.svg?no-inline';
 import { Icon } from './Icon.tsx';
 
 const categories = [
