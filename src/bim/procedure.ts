@@ -296,13 +296,14 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
     },
     /** Takes the plan into the ledger once the scene holds it. */
     commit() {
+      const rebuilt = parts.map(({ id, op, input, variables, box, refs, cells }) => partOf({
+        id, op, input, variables, box, refs,
+        entries: [...cells].filter(([, own]) => own !== null).map(([key, own]) => [...key.split(',').map(Number), last.get(key) === id ? overlay.get(key) : own]) as [number, number, number, BlockState][],
+      }));
       for (const [key, state] of fresh) if (!model.claims.has(key) && !model.baseline.has(key)) model.baseline.set(key, state);
       model.levels = working.levels;
       model.axes = working.axes;
-      for (const { id, op, input, variables, box, refs, cells } of parts) {
-        // A part keeps the state it wrote where a later step built over it, and the settled one where its block still stands.
-        model.rebuild(partOf({ id, op, input, variables, box, refs, entries: [...cells].map(([key, own]) => [...key.split(',').map(Number), last.get(key) === id ? overlay.get(key) : own]) as [number, number, number, BlockState][] }));
-      }
-    },
+      for (const part of rebuilt) model.rebuild(part);
+    }, 
   };
 }

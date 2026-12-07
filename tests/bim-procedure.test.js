@@ -95,6 +95,17 @@ test('a dry run reports a procedure without touching the scene or the ledger, an
   assert.equal(modelOf(scene).restoresFor(['pad']).get('0,0,0').name, 'minecraft:gold_block');
 });
 
+test('a named clear followed by a build into the cleared cells commits without null states in the part ledger', async () => {
+  const scene = sceneOf(Array.from({ length: 216 }, (_, index) => [index % 6, Math.floor(index / 36), Math.floor(index / 6) % 6, 'stone']));
+  await build(scene, { steps: [
+    { op: 'clear', id: 'hall', from: [0, 0, 0], to: [5, 5, 5] },
+    fill('waterfall', [2, 0, 2], [2, 3, 2], 'water'),
+  ] });
+  assert.equal(blockAt(scene, 2, 0, 2), 'water');
+  assert.equal(modelOf(scene).parts.get('hall').at.size, 0);
+  assert.equal(modelOf(scene).parts.get('waterfall').at.size, 4);
+});
+
 test('a fault in any step leaves the scene and the ledger as they were, and says which step, template and round went wrong', async () => {
   const scene = sceneOf();
   await assert.rejects(

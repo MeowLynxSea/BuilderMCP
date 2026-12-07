@@ -75,8 +75,8 @@ export function plan(scene, procedure, options = {}) {
 export async function build(scene, procedure, { only, dryRun, limits } = {}) {
   const result = plan(scene, procedure, { only, dryRun, limits });
   if (!dryRun) {
-    await scene.setBlocks(result.entries.map(([x, y, z, state]) => ({ pos: [x, y, z], state })), state => catalog.state(state));
     result.commit();
+    await scene.setBlocks(result.entries.map(([x, y, z, state]) => ({ pos: [x, y, z], state })), state => catalog.state(state));
   }
   return result.summary();
 }

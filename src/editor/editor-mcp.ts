@@ -214,8 +214,8 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
       const plan = planProcedure(procedure, { model, scene, catalog: editor.catalog(), limits: { steps: buildSteps, blocks: buildBlocks }, only, dryRun: dry_run } as Parameters<typeof planProcedure>[1]);
       if (dry_run) return { ...plan.summary(), blockCount: scene.blocks.size };
       const catalog = editor.catalog();
-      const changes = await scene.setBlocks(plan.entries.map(([x, y, z, state]) => ({ pos: [x, y, z] as Position, state })), state => catalog.state(state));
       plan.commit();
+      const changes = await scene.setBlocks(plan.entries.map(([x, y, z, state]) => ({ pos: [x, y, z] as Position, state })), state => catalog.state(state));
       return { ...plan.summary(), changes, blockCount: scene.blocks.size };
     },
     analyze: (query, scene, { analyzeCells, analyzeView }) => ({
