@@ -2,23 +2,12 @@ export function bindHeaderMenus(bar) {
   const document = bar.ownerDocument;
   const triggers = [...bar.querySelectorAll('button[aria-haspopup="menu"]')];
   const menus = new Map(triggers.map(trigger => [trigger, document.getElementById(trigger.getAttribute('aria-controls'))]));
-  const commandFor = button => document.getElementById(button.dataset.command);
   let active;
 
   for (const menu of menus.values()) {
     for (const button of menu.querySelectorAll('button')) {
       button.tabIndex = -1;
       if (!button.hasAttribute('role')) button.setAttribute('role', 'menuitem');
-    }
-  }
-
-  function refresh() {
-    if (!active) return;
-    for (const button of active.menu.querySelectorAll('[data-command]')) {
-      const command = commandFor(button);
-      button.disabled = command.disabled || Boolean(command.closest('[inert]'));
-      if (button.hasAttribute('aria-checked')) button.setAttribute('aria-checked', command.getAttribute('aria-pressed'));
-      if (button.hasAttribute('data-command-label')) button.querySelector('.ctx-label').textContent = command.getAttribute('aria-label');
     }
   }
 
@@ -67,7 +56,6 @@ export function bindHeaderMenus(bar) {
     menu.closing = null;
     delete menu.dataset.state;
     active = { trigger, menu };
-    refresh();
     menu.hidden = false;
     trigger.setAttribute('aria-expanded', 'true');
     position();
@@ -81,8 +69,6 @@ export function bindHeaderMenus(bar) {
       else open(button);
     } else if (active && button?.closest('[role="menu"]') === active.menu) {
       close(true);
-      const command = commandFor(button);
-      if (command && !command.disabled && !command.closest('[inert]')) command.click();
     }
   }, true);
 
@@ -124,5 +110,5 @@ export function bindHeaderMenus(bar) {
     });
   }
   document.defaultView.addEventListener('resize', position);
-  return { open, close, refresh };
+  return { open, close };
 }

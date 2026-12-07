@@ -78,6 +78,8 @@
 
 /* ============ 窗口框与画布卡片 ============ */
 
+#root { height: 100%; }
+
 .app-shell {
   position: relative;
   z-index: 1;

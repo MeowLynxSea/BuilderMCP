@@ -71,15 +71,12 @@ export function isDark(theme = appearance.theme) {
   return THEMES.find(item => item.id === theme)?.dark ?? true;
 }
 
-export const appearance = read();
+export let appearance = read();
+export const getAppearance = () => appearance;
 
 export function subscribe(listener) {
   listeners.add(listener);
   return () => listeners.delete(listener);
-}
-
-function write() {
-  localStorage.setItem(STORE_KEY, JSON.stringify({ ...appearance }));
 }
 
 /** 合并并应用外观设置；存储失败时抛出，调用方负责提示。 */
@@ -91,8 +88,8 @@ export function setAppearance(patch) {
   if (patch.backgroundMode !== undefined && BACKGROUND_MODES.includes(patch.backgroundMode)) next.backgroundMode = patch.backgroundMode;
   if (patch.liveIntensity !== undefined) next.liveIntensity = Math.round(clamp(patch.liveIntensity, 30, 100, appearance.liveIntensity));
   if (patch.material !== undefined) next.material = patch.material === 'frosted' ? 'frosted' : 'none';
-  write();
-  Object.assign(appearance, next);
+  localStorage.setItem(STORE_KEY, JSON.stringify(next));
+  appearance = next;
   apply();
 }
 
