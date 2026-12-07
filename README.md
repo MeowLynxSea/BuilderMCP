@@ -167,6 +167,12 @@ MCP 写入或预览旗帜时可传入 `blockEntity` 和旗帜状态。拼图方�
 
 屋顶、穹顶、拱、楼梯和 `surface` 等曲面由编译器按每个半块的体积拟合为楼梯、半砖和整块。45° 屋面是连续的楼梯，较缓的坡由半砖和楼梯交替。墙、栅栏、玻璃板和楼梯拐角按原版方块更新的规则自动连接。
 
-`analyze` 以文本报告整个场景、某个部件或一个范围。`stats` 统计材料，`find` 定位方块，`plan`、`section`、`elevation` 画出字符视图，`enclosure` 检查房间是否围合，`connected` 检查结构是否连成一体，`clearance` 检查通行净空。
+`analyze` 以文本报告整个场景、某个部件或一个范围。`stats` 统计材料，`find` 定位方块，`plan`、`section`、带 `view` 的 `elevation` 画出字符视图，`enclosure` 检查房间是否围合，`connected` 检查结构是否连成一体，`clearance` 检查通行净空。
+
+场地准备步骤可在 `list_build_steps` 的 `steps.terrain` 中查询：
+
+- `grade_site`：例如 `{"op":"grade_site","from":[0,0],"to":[8,6],"y":63}`。角点也可传建筑包围盒的 `[x,y,z]` 坐标，角点的 Y 不参与计算。占地内挖掉目标 Y 以上的方块，在低处填到目标 Y；不填地表以下的既有空洞。空柱默认只填最上面一格，可用 `base` 指定填筑底标高。先用 `dry_run: true` 查看各步的 `metrics.cut`、`metrics.fill`，确认后再写入。
+- `import_heightmap`：例如 `{"op":"import_heightmap","from":[0,0],"heights":[[62,63],[63,64]],"thickness":3}`。也可用 `dem` 传 ESRI ASCII 栅格文本，或用 `contours` 传局部 `[x,z]` 等高线及 `width`、`depth`。每个栅格样本对应一列方块，行内向东、行间向南；缺失值不写入。可用 `offset` 和 `scale` 转换标高，不支持直接读取 GeoTIFF、Minecraft 存档或图片。
+- `analyze` 用 `{"check":"slope"}` 查看坡角与下坡坡向（北为 0°，顺时针），用 `{"check":"elevation"}` 查看最低、最高、平均高程及分布。两者取范围内每列最高的非通行方块；建议在搭建筑前分析，或用 `from` / `to` 限定场地。
 
 `build` 默认每次最多展开 400 步、写入 30 万个方块，`analyze` 默认每次检查 50 万格、视图输出 12,000 格，均可在「偏好设置 → MCP → 调用超时与上限」调整。

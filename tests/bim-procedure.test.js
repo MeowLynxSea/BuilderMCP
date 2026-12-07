@@ -403,6 +403,8 @@ test('every build step runs', async () => {
     levels: [{ op: 'levels', levels: { a: 1, b: '= @level:a + 3' }, replace: true }],
     grid: [{ op: 'grid', x: [0, 4], z: [{ label: 'C', at: 4 }], replace: true }],
     terrain: [{ op: 'terrain', from: [0, 0], to: [12, 12], y: 64, noise: true, water: 63, cliff: 'cobblestone', clear: true }],
+    grade_site: [{ op: 'grade_site', from: [0, 0], to: [3, 3], y: 61 }],
+    import_heightmap: [{ op: 'import_heightmap', from: [0, 0], heights: [[61, 62]], thickness: 1 }],
     fill: [fill(null, [0, 61, 0], [3, 63, 3], 'stone', { mode: 'frame' })],
     clear: [{ op: 'clear', from: [0, 58, 0], to: [3, 60, 3], only: 'stone' }],
     replace: [{ op: 'replace', from: [0, 58, 0], to: [3, 60, 3], find: 'stone', with: 'granite', amount: 0.5, bias: 'low' }],

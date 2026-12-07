@@ -232,13 +232,13 @@
       "name": "analyze", "description": "Reports on the build as text: bounds, counts and materials, where given blocks are, and plans, sections and elevations drawn in ASCII, with the checks a builder would make by eye: which rooms are closed, which pieces stand apart from the rest, and where there is headroom to walk. ASCII views default to a budget of 100,000 cells (columns × rows), adjustable by the user in the editor's MCP settings. Supply from and to to inspect a smaller box.",
       "annotations": { "readOnlyHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["check"], "additionalProperties": false, "properties": {
-        "check": { "enum": ["stats", "find", "plan", "section", "elevation", "enclosure", "connected", "clearance"], "description": "stats: bounds, counts and materials. find: where blocks are. plan: one Y row seen from above. section: a vertical cut. elevation: a facade seen from one side. enclosure: air the outside cannot reach, listed as rooms. connected: pieces that share no face with the rest. clearance: cells with room to stand in." },
+        "check": { "enum": ["stats", "find", "plan", "section", "elevation", "slope", "enclosure", "connected", "clearance"], "description": "stats: bounds, counts and materials. find: where blocks are. plan: one Y row seen from above. section: a vertical cut. elevation: surface height distribution, or an ASCII facade with view. slope: surface slopes and downhill aspects. enclosure: enclosed rooms. connected: separate pieces. clearance: room to stand." },
         "from": { "$ref": "#/$defs/cell" },
         "to": { "$ref": "#/$defs/cell" },
         "part": { "type": "string", "description": "Audit only the box of this model part." },
         "at": { "anyOf": [{ "$ref": "#/$defs/cell" }, { "type": "integer" }], "description": "plan and clearance: the Y of the row. section: the coordinate cut, with axis. enclosure: one air cell [x, y, z], to report only the space it is in." },
         "axis": { "enum": ["x", "z"], "description": "section: the coordinate that at holds." },
-        "view": { "enum": ["south", "north", "east", "west"], "description": "elevation: the side looked at." },
+        "view": { "enum": ["south", "north", "east", "west"], "description": "elevation: optional facade side. Omit for terrain elevation statistics." },
         "height": { "type": "integer", "minimum": 1, "maximum": 8, "default": 2, "description": "clearance: rows of headroom needed." },
         "blocks": { "anyOf": [{ "type": "string" }, { "type": "array", "minItems": 1, "items": { "type": "string" } }], "description": "find: a block ID or a list of them." },
         "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 12, "description": "Most rows, block positions or pieces to list." }

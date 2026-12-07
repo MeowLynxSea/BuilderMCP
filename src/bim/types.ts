@@ -47,7 +47,7 @@ export interface Part {
   op: string;
   input: unknown;
   variables: Record<string, number>;
-  palette: BlockState[];
+  palette: (BlockState | null)[];
   cells: Int32Array;
   indices: Uint32Array;
   at: Map<string, number>;
@@ -145,6 +145,7 @@ export interface Scope {
 export interface Ctx {
   materials: Materials;
   seed: number;
+  blockLimit?: number;
   view: View;
   evaluate(text: string, variables?: Variables): number | number[];
 }
@@ -186,6 +187,7 @@ export interface Emit {
 export interface Plan {
   box?: Box | null;
   refs?: Refs;
+  metrics?: Record<string, number>;
   guards?: [number, number, number, BlockState][];
   emit(emit: Emit): void;
 }

@@ -7,10 +7,10 @@ import limitSettings from '../mcp-limits.json' with { type: 'json' };
 import type { BuildScene } from '../core/scene.ts';
 import type { BlockState, Box, Model } from './types.ts';
 
-const CHECKS = ['stats', 'find', 'plan', 'section', 'elevation', 'enclosure', 'connected', 'clearance'];
+const CHECKS = ['stats', 'find', 'plan', 'section', 'elevation', 'slope', 'enclosure', 'connected', 'clearance'];
 const SHARED = ['check', 'from', 'to', 'part', 'limit'];
 const FIELDS: Record<string, string[]> = {
-  stats: [], find: ['blocks'], plan: ['at'], section: ['axis', 'at'], elevation: ['view'],
+  stats: [], find: ['blocks'], plan: ['at'], section: ['axis', 'at'], elevation: ['view'], slope: [],
   enclosure: ['at'], connected: [], clearance: ['at', 'height'],
 };
 // What a player, light or weather passes through: air, fluids, plants, rails and the other thin or loose blocks.
@@ -82,7 +82,8 @@ export function analyze(scene: BuildScene, query: unknown, { limits = {}, model 
   const unknown = Object.keys(q).filter(field => !SHARED.includes(field) && !FIELDS[check].includes(field));
   if (unknown.length) fail(`analyze: unknown option ${unknown.map(field => `"${field}"`).join(', ')} for ${check}. Accepted: ${[...SHARED, ...FIELDS[check]].join(', ')}.`);
   if (!scene.blocks.size) fail('The scene has no blocks to analyze.');
-  const limit = Math.max(1, Math.floor((q.limit ?? 12) as number));
+  const limit = Number(q.limit ?? 12);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) fail('analyze: limit must be an integer from 1 to 100.');
   const at = (...pos: number[]): BlockState | null => scene.blocks.get(`${pos[0]},${pos[1]},${pos[2]}`)?.state ?? null;
   const name = (state: BlockState): string => state.name.replace(/^minecraft:/, '');
   const lines: string[] = [];
@@ -165,6 +166,57 @@ export function analyze(scene: BuildScene, query: unknown, { limits = {}, model 
     return lines.join('\n');
   }
 
+  if (check === 'slope' || (check === 'elevation' && q.view === undefined)) {
+    const area = size[0] * size[2];
+    const cap = limits.view ?? limitSettings.analyzeView.default;
+    if (area > cap) fail(`analyze: the terrain covers ${number(area)} columns, over the limit of ${number(cap)}. Give from and to for a smaller box.`);
+    const tops = new Map<string, number>();
+    for (const section of scene.blocks.keysInBox(box)) for (const { pos, state } of scene.blocks.sectionValues(section)) {
+      if (!within(pos) || isPassable(state)) continue;
+      const [x, y, z] = pos;
+      const key = `${x},${z}`;
+      if (y > (tops.get(key) ?? -Infinity)) tops.set(key, y);
+    }
+    lines.push(`${check === 'slope' ? 'Terrain slope' : 'Terrain elevation'}: ${cellText(box.min, box.max)}.`, `${many(tops.size, 'sampled column')}; ${many(area - tops.size, 'column')} without surface data.`);
+    if (!tops.size) return lines.join('\n');
+    if (check === 'elevation') {
+      const histogram = new Map<number, number>();
+      let sum = 0;
+      for (const y of tops.values()) { histogram.set(y, (histogram.get(y) ?? 0) + 1); sum += y; }
+      const rows = [...histogram].sort(([a], [b]) => a - b);
+      lines.push(`Surface Y: min ${rows[0][0]}, max ${rows.at(-1)![0]}, mean ${(sum / tops.size).toFixed(2)}.`, 'Elevation distribution:');
+      const bins = Math.min(limit, rows.length);
+      for (let i = 0; i < bins; i++) {
+        const group = rows.slice(Math.floor(i * rows.length / bins), Math.floor((i + 1) * rows.length / bins));
+        lines.push(`  Y ${span(group[0][0], group.at(-1)![0])}: ${many(group.reduce((total, [, n]) => total + n, 0), 'column')}`);
+      }
+      return lines.join('\n');
+    }
+    const directions = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+    const aspects = Array<number>(8).fill(0);
+    const slopes: { x: number; z: number; angle: number; aspect: number | null }[] = [];
+    const delta = (before: number | undefined, y: number, after: number | undefined) => before === undefined ? (after === undefined ? undefined : after - y) : (after === undefined ? y - before : (after - before) / 2);
+    let flat = 0, sum = 0;
+    for (const [key, y] of tops) {
+      const [x, z] = key.split(',').map(Number);
+      const dx = delta(tops.get(`${x - 1},${z}`), y, tops.get(`${x + 1},${z}`));
+      const dz = delta(tops.get(`${x},${z - 1}`), y, tops.get(`${x},${z + 1}`));
+      if (dx === undefined && dz === undefined) continue;
+      const angle = Math.atan(Math.hypot(dx ?? 0, dz ?? 0)) * 180 / Math.PI;
+      const aspect = angle ? (Math.atan2(-(dx ?? 0), dz ?? 0) * 180 / Math.PI + 360) % 360 : null;
+      if (aspect === null) flat++;
+      else aspects[Math.round(aspect / 45) % 8]++;
+      sum += angle;
+      slopes.push({ x, z, angle, aspect });
+    }
+    lines.push(`${many(slopes.length, 'slope sample')}; ${many(tops.size - slopes.length, 'isolated column')}.`);
+    if (!slopes.length) return lines.join('\n');
+    slopes.sort((a, b) => b.angle - a.angle || a.z - b.z || a.x - b.x);
+    lines.push(`Slope: min ${slopes.at(-1)!.angle.toFixed(2)}°, max ${slopes[0].angle.toFixed(2)}°, mean ${(sum / slopes.length).toFixed(2)}°.`, `Downhill aspect (0° north, clockwise): ${directions.map((dir, i) => `${dir} ${aspects[i]}`).join(', ')}, flat ${flat}.`, 'Steepest samples:');
+    for (const { x, z, angle, aspect } of slopes.slice(0, limit)) lines.push(`  [${x}, ${z}]: ${angle.toFixed(2)}°, ${aspect === null ? 'flat' : `${(Math.round(aspect * 100) / 100 % 360).toFixed(2)}° ${directions[Math.round(aspect / 45) % 8]}`}`);
+    return lines.join('\n');
+  }
+
   const mark = marks();
   // What each mark stood for, to list under a view: a mark may serve two blocks, as doors of different woods.
   const seen = new Map<string, Map<string, number>>();
@@ -240,7 +292,7 @@ export function analyze(scene: BuildScene, query: unknown, { limits = {}, model 
     // Seen from the named side: which axis the sight lines run along, where they start, which axis the columns follow and which way.
     const views: Record<string, [number, 'min' | 'max', number, number]> = { south: [2, 'max', 0, 1], north: [2, 'min', 0, -1], east: [0, 'max', 2, 1], west: [0, 'min', 2, -1] };
     const side = q.view as string;
-    if (!views[side]) fail('analyze: elevation needs view, the side you look at: south, north, east or west.');
+    if (!Object.hasOwn(views, side)) fail('analyze: elevation needs view, the side you look at: south, north, east or west.');
     const [along, near, across, step] = views[side];
     frame(`Elevation from the ${side}: the nearest block along each line of sight. Rows are y from the top, columns are ${'xyz'[across]}; air is ".".`, size[across], size[1], { from: step > 0 ? box.min[across] : box.max[across], step, name: 'xyz'[across] });
     for (let y = box.max[1]; y >= box.min[1]; y--) {

@@ -16,7 +16,7 @@ export interface PartInput {
   input: unknown;
   variables: Record<string, number>;
   box: Box | null;
-  entries: [number, number, number, BlockState][];
+  entries: [number, number, number, BlockState | null][];
   refs?: Refs;
 }
 
@@ -50,13 +50,13 @@ export function anchorValue(anchors: Anchors | undefined, name: string): AnchorV
  * cell it wrote; `refs` are further anchors the step has for later steps.
  */
 export function partOf({ id, op, input, variables, box, entries, refs = {} }: PartInput): Part {
-  const palette: BlockState[] = [];
+  const palette: (BlockState | null)[] = [];
   const codes = new Map<string, number>();
   const cells = new Int32Array(entries.length * 3);
   const indices = new Uint32Array(entries.length);
   const at = new Map<string, number>();
   entries.forEach(([x, y, z, state], index) => {
-    const key = stateKey(state);
+    const key = state ? stateKey(state) : '__air__';
     if (!codes.has(key)) codes.set(key, palette.push(state) - 1);
     cells.set([x, y, z], index * 3);
     indices[index] = codes.get(key)!;
@@ -179,7 +179,8 @@ export class BimModel implements Model {
     let covered = 0;
     for (const [key, index] of part.at) {
       const block = scene.blocks.get(key);
-      if (block && stateKey(block.state) === stateKey(part.palette[part.indices[index]])) { intact++; continue; }
+      const expected = part.palette[part.indices[index]];
+      if (expected ? block && stateKey(block.state) === stateKey(expected) : !block) { intact++; continue; }
       const stack = this.claims.get(key);
       if (stack && stack.at(-1) !== part.id && this.parts.has(stack.at(-1)!)) covered++;
     }
@@ -231,15 +232,17 @@ export function restoreModel(model: Model, data: unknown) {
   model.claims = new Map();
   for (const saved of list(document.parts)) {
     if (typeof saved?.id !== 'string' || !Array.isArray(saved.palette) || !Array.isArray(saved.cells) || !Array.isArray(saved.indices) || saved.cells.length % 3 || saved.indices.length * 3 !== saved.cells.length) fail();
-    const palette: BlockState[] = [];
+    const palette: (BlockState | null)[] = [];
     const codes = new Map<string, number>();
     const cells = Int32Array.from(saved.cells);
     const indices = Uint32Array.from(saved.indices);
     const at = new Map<string, number>();
     for (let index = 0; index * 3 < cells.length; index++) at.set(`${cells[index * 3]},${cells[index * 3 + 1]},${cells[index * 3 + 2]}`, index);
     indices.forEach((code, index) => {
-      const key = stateKey(saved.palette[code]);
-      if (!codes.has(key)) codes.set(key, palette.push(saved.palette[code]) - 1);
+      const state = saved.palette[code];
+      if (state !== null && typeof state?.name !== 'string') fail();
+      const key = state ? stateKey(state) : '__air__';
+      if (!codes.has(key)) codes.set(key, palette.push(state) - 1);
       indices[index] = codes.get(key)!;
     });
     const refs: Refs = saved.refs ?? {};

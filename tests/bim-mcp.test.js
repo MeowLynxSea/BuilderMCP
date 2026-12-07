@@ -74,7 +74,7 @@ test('the BIM tools publish the step library, build a procedure as one change, a
   assert.match(stats.report, /oak_planks\s+25\s+43\.9%/);
   assert.match((await call('analyze', { check: 'enclosure' })).report, /No enclosed air in x 0\.\.4, y 64\.\.66, z 0\.\.4: every air cell connects to the outside\./);
   assert.match((await call('analyze', { check: 'find', blocks: 'oak_door' })).report, /oak_door: 2 blocks, x 2, y 65\.\.66, z 0/);
-  await assert.rejects(call('analyze', { check: 'doors' }), /analyze: check must be one of stats, find, plan, section, elevation, enclosure, connected, clearance\./);
+  await assert.rejects(call('analyze', { check: 'doors' }), /analyze: check must be one of stats, find, plan, section, elevation, slope, enclosure, connected, clearance\./);
   await assert.rejects(call('analyze', { check: 'stats', colour: 'red' }), /analyze: unknown option "colour" for stats/);
 
   // Rebuilding one part changes nothing when nothing differs; a part that changed since is reported as such.
@@ -109,4 +109,58 @@ test('the BIM tools publish the step library, build a procedure as one change, a
   access = 'disabled';
   await assert.rejects(call('analyze', { check: 'stats' }), /disabled/);
   await assert.rejects(call('no_such_tool', {}), /Unknown tool no_such_tool/);
+});
+
+test('MCP imports and analyzes a slope, previews grading, and restores the original terrain', async () => {
+  const scene = sceneOf();
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {}, applyHistory: action => scene[action]() });
+  const terrain = await call('list_build_steps', { section: 'steps.terrain' });
+  assert.ok(terrain.steps.some(step => step.op === 'grade_site'));
+  assert.ok(terrain.steps.some(step => step.op === 'import_heightmap'));
+  const source = { op: 'import_heightmap', from: [0, 0], heights: [[0, 1, 2, 3], [0, 1, 2, 3]], base: 0 };
+  assert.deepEqual((await call('build', { procedure: [source] })).steps[0].metrics, { samples: 8, no_data: 0 });
+  assert.match((await call('analyze', { check: 'slope' })).report, /max 45\.00°.*\n.*W 8/);
+  assert.match((await call('analyze', { check: 'elevation', limit: 2 })).report, /min 0, max 3, mean 1\.50.*\n.*\n.*Y 0\.\.1: 4 columns/);
+  assert.match((await call('analyze', { check: 'elevation', view: 'north' })).report, /Elevation from the north/);
+  await assert.rejects(call('analyze', { check: 'slope' }, { analyzeView: 4 }), /8 columns, over the limit of 4/);
+  const grade = { op: 'grade_site', id: 'pad', from: [2, 30, 1], to: [0, -5, 0], y: 1 };
+  const before = scene.blocks.size;
+  const preview = await call('build', { procedure: [grade], dry_run: true });
+  assert.deepEqual(preview.steps[0].metrics, { cut: 2, fill: 2 });
+  assert.equal(scene.blocks.size, before);
+  assert.deepEqual((await call('get_model', {})).parts, []);
+  assert.equal((await call('build', { procedure: [grade] })).changes, 4);
+  assert.deepEqual([blockAt(scene, 0, 1, 0), blockAt(scene, 2, 2, 0), blockAt(scene, 3, 3, 0)], ['dirt', 'air', 'grass_block']);
+  const rebuild = await call('build', { procedure: [grade], only: ['pad'] });
+  assert.equal(rebuild.changes, 0);
+  assert.deepEqual(rebuild.steps[0].metrics, preview.steps[0].metrics);
+  assert.match((await call('analyze', { check: 'slope', part: 'pad' })).report, /max 0\.00°.*\n.*flat 6/);
+  const { model } = await call('get_model', { export: true });
+  await call('edit_model', { action: 'import', model: JSON.parse(JSON.stringify(model)) });
+  assert.equal((await call('get_model', { part: 'pad' })).intact, 4);
+  assert.equal((await call('edit_model', { action: 'remove', parts: ['pad'] })).changes, 4);
+  assert.deepEqual([blockAt(scene, 0, 1, 0), blockAt(scene, 2, 2, 0), blockAt(scene, 3, 3, 0)], ['air', 'grass_block', 'grass_block']);
+  const unnamed = { ...grade, id: undefined };
+  await call('build', { procedure: [unnamed] });
+  await call('undo_redo', { action: 'undo' });
+  assert.equal(blockAt(scene, 2, 2, 0), 'grass_block');
+});
+
+test('MCP imports ASCII DEM and interpolates contour lines, preserving no-data columns and rejecting invalid sites', async () => {
+  const scene = sceneOf();
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  const dem = { op: 'import_heightmap', from: [-2, 0], thickness: 1, offset: -10, scale: 2,
+    dem: 'NCOLS 2\nNROWS 2\nXLLCORNER 45\nYLLCORNER 50\nCELLSIZE 25\nNODATA_value -9999\n5 -9999\n6 7' };
+  const contours = { op: 'import_heightmap', from: [1, 0], width: 3, depth: 3, thickness: 1,
+    contours: [{ y: 2, points: [[0, 0], [0, 2]] }, { y: 6, points: [[2, 0], [2, 2]] }] };
+  const grade = { op: 'grade_site', from: [1, 1], to: [2, 1], y: 3 };
+  const result = await call('build', { procedure: [dem, contours, grade] });
+  assert.deepEqual(result.steps.map(step => step.metrics), [{ samples: 3, no_data: 1 }, { samples: 9, no_data: 0 }, { cut: 1, fill: 2 }]);
+  assert.deepEqual([[-2, 0, 0], [-1, 4, 0], [-2, 2, 1], [-1, 4, 1], [1, 2, 0], [2, 4, 0], [3, 6, 0], [2, 4, 1]].map(pos => blockAt(scene, ...pos)), ['grass_block', 'air', 'grass_block', 'grass_block', 'grass_block', 'grass_block', 'grass_block', 'air']);
+  const before = scene.blocks.size;
+  await assert.rejects(call('build', { procedure: [grade, { op: 'import_heightmap', from: [0, 0], heights: [[1], [2, 3]] }] }), /same width/);
+  await assert.rejects(call('build', { procedure: [{ ...dem, dem: dem.dem.replace('6 7', '6') }] }), /need 2 samples/);
+  await assert.rejects(call('build', { procedure: [{ ...grade, to: [1_000_000, 1_000_000] }] }), /columns exceed the limit/);
+  await assert.rejects(call('build', { procedure: [{ ...grade, from: [99, 99], to: [99, 99], base: -5 }] }, { buildBlocks: 5 }), /more than 5 blocks/);
+  assert.equal(scene.blocks.size, before);
 });

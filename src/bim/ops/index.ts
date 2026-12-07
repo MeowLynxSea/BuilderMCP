@@ -4,10 +4,11 @@
 import basic from './basic.ts';
 import building from './building.ts';
 import form from './form.ts';
+import site from './site.ts';
 import { cell, expand, plan, planOnly, shown } from './common.ts';
 import type { ArgSpec, Ctx, DatumModel, Plan, Step, StepArgs, Variables } from '../types.ts';
 
-const modules = [basic, building, form] as Step[][];
+const modules = [basic, building, form, site] as Step[][];
 
 /** Every step by name. */
 export const OPS = new Map<string, Step>(modules.flat().map((step): [string, Step] => [step.op, step]));
@@ -150,7 +151,7 @@ const SYNTAX_SECTIONS = [
 
 const STEP_SECTIONS = [
   { section: 'steps.datums', title: 'Datums: levels and axes', ops: ['levels', 'grid'] },
-  { section: 'steps.terrain', title: 'Terrain and bulk filling', ops: ['terrain', 'fill', 'clear'] },
+  { section: 'steps.terrain', title: 'Terrain and bulk filling', ops: ['terrain', 'grade_site', 'import_heightmap', 'fill', 'clear'] },
   { section: 'steps.editing', title: 'Editing and placing blocks', ops: ['replace', 'set', 'scatter', 'tree', 'resolve'] },
   { section: 'steps.walls', title: 'Walls', ops: ['wall', 'walls'] },
   { section: 'steps.openings', title: 'Openings, railings and bands', ops: ['opening', 'railing', 'band'] },

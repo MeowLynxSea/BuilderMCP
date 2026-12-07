@@ -25,7 +25,8 @@ description: 用方块工坊的 Builder MCP 搭建、编辑、检查或导出 Mi
 - 用 `levels` 和 `grid` 命名标高与轴线，后续步骤从它们起算，如 `"y": "@level:ground + 1"`、`"@grid:B"`。楼板铺在标高处，墙从楼板的上一行砌起，门窗才会落在正确的行上。后面的步骤若把门覆盖，`build` 会报错并提示调整。
 - 给之后要重建或引用的步骤加 `id`。`get_model {}` 列出部件、完好程度和包围盒，`{"part":"shell"}` 读取它的锚点，如 `min`、`center`、`top_y` 和门所在的 `door`。改动方案后，用相同的步骤加 `{"only":["shell"]}` 只重建该部件；`edit_model {"action":"remove","parts":["shell"]}` 拆除部件并还原它占据之前的方块。
 - 屋顶、穹顶、拱、楼梯、`solid` 和 `surface` 由编译器转成楼梯、半砖和整块，不要把曲面体素化。墙、栅栏、玻璃板和楼梯拐角会按原版规则自动连接。
-- 搭建后用 `analyze` 自检：`{"check":"enclosure"}` 看房间是否围合，`{"check":"connected"}` 看结构是否连成一体，`{"check":"clearance","at":65}` 看能否通行，`plan`、`section`、`elevation` 以字符视图核对位置，再用 `capture_screenshot` 看效果。
+- 地基先用 `steps.terrain` 中的 `grade_site` 试算（`build` 的 `dry_run: true` 返回 `metrics.cut` / `metrics.fill`）。可用 `import_heightmap` 从高度矩阵、ESRI ASCII DEM 或局部等高线创建场地；用 `analyze` 的 `slope` 看坡度和下坡坡向，不带 `view` 的 `elevation` 看高程分布。
+- 搭建后用 `analyze` 自检：`{"check":"enclosure"}` 看房间是否围合，`{"check":"connected"}` 看结构是否连成一体，`{"check":"clearance","at":65}` 看能否通行，`plan`、`section`、带 `view` 的 `elevation` 以字符视图核对位置，再用 `capture_screenshot` 看效果。
 
 ## 检查和交付
 
