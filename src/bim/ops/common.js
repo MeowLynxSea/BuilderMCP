@@ -1,10 +1,12 @@
 // Shared argument handling and plan geometry for build steps.
 
 import { line2D } from '../math.js';
-import { FULL } from '../shapes.js';
+import { isFullCube } from '../materials.js';
+import { FULL, SHAPES, SLAB_BOTTOM, SLAB_TOP } from '../shapes.js';
 import { compileField, emitShapes } from '../surface.js';
 
 const LIMIT = 1_000_000;
+const EMPTY = [];
 const HORIZONTAL = { north: [0, -1], east: [1, 0], south: [0, 1], west: [-1, 0] };
 const NAME_OF = { '0,-1': 'north', '1,0': 'east', '0,1': 'south', '-1,0': 'west' };
 const ALIASES = { n: 'north', e: 'east', s: 'south', w: 'west' };
@@ -319,14 +321,118 @@ export function railMaterial(ctx, material, label = 'railing material') {
   if (!name) throw new Error(`${label}: give a fence, wall or pane block, or a family that has one.`);
   return name;
 }
+/** Two readings of a column, each a flat sorted list of intervals, as one reading: what either of them fills. */
+function united(first, second) {
+  const out = [];
+  let i = 0;
+  let j = 0;
+  while (i + 1 < first.length || j + 1 < second.length) {
+    const ofFirst = j + 1 >= second.length || (i + 1 < first.length && first[i] <= second[j]);
+    const runs = ofFirst ? first : second;
+    let top = runs[ofFirst ? i + 1 : j + 1];
+    out.push(runs[ofFirst ? i : j], top);
+    if (ofFirst) i += 2;
+    else j += 2;
+    // What follows in either reading and comes to lie over this interval is part of it.
+    for (;;) {
+      if (i + 1 < first.length && first[i] <= top) { top = Math.max(top, first[i + 1]); i += 2; }
+      else if (j + 1 < second.length && second[j] <= top) { top = Math.max(top, second[j + 1]); j += 2; }
+      else break;
+    }
+    out[out.length - 1] = top;
+  }
+  return out;
+}
+
+/**
+ * What stands of a shell's material where the shell is laid, as part of the shell's field.
+ *
+ * A shell laid over a shell of its material standing there, a transept roof over a nave roof, would
+ * write its own shapes over the standing blocks where the two cross, each fitted to its shell alone,
+ * and open both. The compiler fits them as one surface, using standing blocks of the same material
+ * family inside the bounds and partial blocks one column beyond them. Including that ring lets the
+ * compiler account for stairs that turn beside the new blocks.
+ *
+ * Returns null when nothing of the material stands there, and otherwise the field, which reads the
+ * standing blocks over the given one, and the standing blocks by cell.
+ */
+function standingOf(ctx, shapes, field) {
+  const { min, max } = field.bounds;
+  const names = new Map([[shapes.states[FULL].name, FULL], [shapes.family.stairs, 'stairs'], [shapes.family.slab, 'slab']]);
+  const shapeOf = state => {
+    const kind = names.get(state.name);
+    if (kind === FULL) return isFullCube(state) ? FULL : null;
+    const { half, facing, shape, type } = state.properties ?? {};
+    if (kind === 'stairs') return SHAPES.find(entry => entry.kind === 'stairs' && entry.half === half && entry.facing === facing && entry.shape === shape)?.id ?? null;
+    if (kind === 'slab') return type === 'bottom' ? SLAB_BOTTOM : type === 'top' ? SLAB_TOP : type === 'double' ? FULL : null;
+    return null;
+  };
+  const kept = new Map();
+  for (const [x, y, z, state] of ctx.view.inBox([min[0] - 1, min[1], min[2] - 1], [max[0] + 1, max[1], max[2] + 1])) {
+    const shape = state ? shapeOf(state) : null;
+    const inside = x >= min[0] && x <= max[0] && z >= min[2] && z <= max[2];
+    if (shape !== null && (inside || shape !== FULL)) kept.set(`${x},${y},${z}`, { pos: [x, y, z], state, shape });
+  }
+  if (!kept.size) return null;
+  const low = [...min];
+  const high = [...max];
+  for (const { pos: [x, y, z] } of kept.values()) {
+    low[0] = Math.min(low[0], x);
+    low[1] = Math.min(low[1], y);
+    low[2] = Math.min(low[2], z);
+    high[0] = Math.max(high[0], x);
+    high[1] = Math.max(high[1], y + 1);
+    high[2] = Math.max(high[2], z);
+  }
+  // What each block taken in fills, by cell and by the quarter-column of the cell, as flat sorted intervals.
+  const depth = high[2] - low[2] + 1;
+  const columns = new Array((high[0] - low[0] + 1) * depth);
+  for (const { pos: [x, y, z], shape } of kept.values()) {
+    const index = (x - low[0]) * depth + (z - low[2]);
+    const quarters = columns[index] ?? (columns[index] = [[], [], [], []]);
+    for (let sub = 0; sub < 8; sub++) {
+      if ((SHAPES[shape].mask >> sub) & 1) quarters[sub & 3].push([y + (sub >> 2) / 2, y + (sub >> 2) / 2 + 0.5]);
+    }
+  }
+  for (const quarters of columns) {
+    if (quarters) for (const [index, spans] of quarters.entries()) quarters[index] = spans.sort((left, right) => left[0] - right[0]).flat();
+  }
+  // A reading of the shell's, with what stands there laid over it.
+  const lay = (reading, px, pz) => {
+    const x = Math.floor(px);
+    const z = Math.floor(pz);
+    // The shell's own reading holds within its bounds; round them the field is what stands there, for a field
+    // runs on past its footprint along a ridge, and is cut to its bounds alone.
+    const base = x >= min[0] && x <= max[0] && z >= min[2] && z <= max[2] ? reading(px, pz) : EMPTY;
+    if (x < low[0] || x > high[0] || z < low[2] || z > high[2]) return base;
+    const quarters = columns[(x - low[0]) * depth + (z - low[2])];
+    if (!quarters) return base;
+    const spans = quarters[(px - x >= 0.5 ? 1 : 0) | (pz - z >= 0.5 ? 2 : 0)];
+    return spans.length ? united(base, spans) : base;
+  };
+  return {
+    kept,
+    field: {
+      bounds: { min: low, max: high },
+      room: field.room,
+      column: (px, pz) => lay(field.column, px, pz),
+      own: field.own ? (px, pz) => field.own(px, pz) === null ? null : lay(field.own, px, pz) : undefined,
+    },
+  };
+}
 
 /**
  * Compiles a continuous field for one material family. The result's emit
  * writes the fitted vanilla shapes: full blocks, slabs, stairs or walls.
+ *
+ * A shell joins what stands of its material where it is laid, as standingOf
+ * reads it; a solid body has no seams, and writes over what stands as before.
+ * join in the options turns that off or on.
  */
 export function compiled(ctx, input, field, options = {}) {
   const shapes = ctx.materials.shapeStates(input);
-  const result = compileField(field, { slab: shapes.slab, stairs: shapes.stairs, ...options });
+  const standing = (options.join ?? options.shell ?? true) && field.column ? standingOf(ctx, shapes, field) : null;
+  const result = compileField(standing ? standing.field : field, { slab: shapes.slab, stairs: shapes.stairs, ...options });
   const soffit = options.soffit ? ctx.materials.shapeStates(options.soffit) : shapes;
   const state = ({ shape, soffit: under }) => {
     const family = under ? soffit : shapes;
@@ -339,7 +445,8 @@ export function compiled(ctx, input, field, options = {}) {
     emit({ put }) {
       for (const entry of emitShapes(result)) {
         const [x, y, z] = entry.pos;
-        put(x, y, z, state(entry));
+        const block = standing?.kept.get(`${x},${y},${z}`);
+        put(x, y, z, block?.shape === entry.shape ? block.state : state(entry));
       }
     },
   };

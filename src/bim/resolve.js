@@ -3,10 +3,10 @@
 // connection booleans of WallBlock, FenceBlock and IronBarsBlock. The view is
 // whatever the caller is about to write, so relations are correct at commit time.
 
-import { COUNTER_CLOCKWISE, OPPOSITE } from './math.js';
+import { OPPOSITE } from './math.js';
+import { stairCorner, STEP } from './shapes.js';
 import { classify, isExceptionForConnection, isFullCube, isWooden } from './materials.js';
 
-const STEP = { north: [0, -1], east: [1, 0], south: [0, 1], west: [-1, 0] };
 const CLOCKWISE = { north: 'east', east: 'south', south: 'west', west: 'north' };
 const SIDES = ['north', 'east', 'south', 'west'];
 const POST_OVERRIDE = /sign|banner/;
@@ -18,20 +18,14 @@ export function createResolver(view) {
   const at = (x, y, z) => view.get(x, y, z);
 
   function stair(state, x, y, z) {
-    const properties = state.properties;
-    const [fx, fz] = STEP[properties.facing];
-    const take = (other, outer) => {
-      if (!kindOf(other, 'stairs') || other.properties.half !== properties.half) return false;
-      const facing = other.properties.facing;
-      if (facing === properties.facing || OPPOSITE[facing] === properties.facing) return false;
-      const [cx, cz] = STEP[outer ? OPPOSITE[facing] : facing];
-      const blocker = at(x + cx, y, z + cz);
-      if (kindOf(blocker, 'stairs') && blocker.properties.facing === properties.facing && blocker.properties.half === properties.half) return false;
-      state = { name: state.name, properties: { ...properties, shape: `${outer ? 'outer' : 'inner'}_${COUNTER_CLOCKWISE[properties.facing] === facing ? 'left' : 'right'}` } };
-      return true;
-    };
-    if (!take(at(x + fx, y, z + fz), true)) take(at(x - fx, y, z - fz), false);
-    return state;
+    const { facing, half } = state.properties;
+    const [fx, fz] = STEP[facing];
+    const reads = (dx, dz) => { const other = at(x + dx, y, z + dz); return kindOf(other, 'stairs') && other.properties.half === half ? other.properties.facing : null; };
+    const own = name => { const [dx, dz] = STEP[name]; const other = at(x + dx, y, z + dz); return kindOf(other, 'stairs') && other.properties.facing === facing && other.properties.half === half; };
+    // The corner a stair was given stands while no stair beside it turns it another way.
+    const corner = stairCorner(facing, reads(fx, fz), reads(-fx, -fz), own);
+    const shape = corner === 'straight' ? state.properties.shape : corner;
+    return shape === state.properties.shape ? state : { name: state.name, properties: { ...state.properties, shape } };
   }
 
   // Whether the lowest layer of the block above covers a wall's side or its post, as WallBlock reads its downward face.

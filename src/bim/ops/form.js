@@ -19,7 +19,9 @@ const detailOf = args => Number(args.detail ?? 4);
  * Vertical sections through a shell that follows a profile in the (across,
  * height) plane. `profile` is a polyline of [across, y]; the line at `across`
  * gets every stretch within half the thickness of the profile, as a flat
- * sorted list [lo, hi, …].
+ * sorted list [lo, hi, …]. The shell is the profile thickened by a disc, so
+ * at `across` its edges are the two sides of each segment, for as far as
+ * those run, and the rounds on the profile's points.
  */
 function shellSection(profile, thickness) {
   const half = thickness / 2;
@@ -28,26 +30,29 @@ function shellSection(profile, thickness) {
     const [ra, ya] = profile[index];
     const [rb, yb] = profile[index + 1];
     const length = Math.hypot(rb - ra, yb - ya) || 1;
-    segments.push({ ra, ya, rb, yb, ur: (rb - ra) / length, uy: (yb - ya) / length, low: Math.min(ya, yb), high: Math.max(ya, yb) });
+    segments.push({ ra, ya, rb, yb, ur: (rb - ra) / length, uy: (yb - ya) / length, low: Math.min(ra, rb), high: Math.max(ra, rb) });
   }
   return across => {
     const spans = [];
     for (const { ra, ya, rb, yb, ur, uy, low, high } of segments) {
       let lo = null;
       let hi = null;
+      const take = (from, to) => { lo = lo === null ? from : Math.min(lo, from); hi = hi === null ? to : Math.max(hi, to); };
       if (Math.abs(ur) > 1e-6) {
+        // A side of the segment runs level with the segment's own ends, shifted along `across` by the
+        // thickness; past those only the rounds on the points reach the line.
         const centre = ya + ((across - ra) * uy) / ur;
         const reach = half / Math.abs(ur);
-        const from = Math.max(centre - reach, low);
-        const to = Math.min(centre + reach, high);
-        if (from <= to) { lo = from; hi = to; }
+        const shift = -Math.sign(ur) * uy * half;
+        for (const [offset, level] of [[shift, centre + reach], [-shift, centre - reach]]) {
+          if (across >= low + offset && across <= high + offset) take(level, level);
+        }
       }
       for (const [r, y] of [[ra, ya], [rb, yb]]) {
         const gap = Math.abs(across - r);
         if (gap > half) continue;
         const reach = Math.sqrt(half * half - gap * gap);
-        lo = lo === null ? y - reach : Math.min(lo, y - reach);
-        hi = hi === null ? y + reach : Math.max(hi, y + reach);
+        take(y - reach, y + reach);
       }
       if (lo !== null) spans.push([lo, hi]);
     }
@@ -120,19 +125,26 @@ function domeField({ centre, y, radius, height, kind, sides, thickness, solid })
     }
     return spans;
   };
+  // How far a plan point is from the centre, in the way the polygon measures it.
+  const scaled = (px, pz) => {
+    const dx = px - centre[0];
+    const dz = pz - centre[1];
+    let dist = Math.hypot(dx, dz);
+    if (sides) {
+      const angle = Math.atan2(dz, dx);
+      dist *= Math.cos(angle - sector * Math.round(angle / sector)) / inset;
+    }
+    return dist;
+  };
   return {
     bounds: {
       min: [Math.floor(centre[0] - reach - thickness), y, Math.floor(centre[1] - reach - thickness)],
       max: [Math.ceil(centre[0] + reach + thickness), Math.ceil(y + height + thickness + 1), Math.ceil(centre[1] + reach + thickness)],
     },
+    // The room is what a wall on the springing line leaves.
+    room: solid ? null : (px, pz) => scaled(px, pz) <= radius,
     column(px, pz) {
-      const dx = px - centre[0];
-      const dz = pz - centre[1];
-      let dist = Math.hypot(dx, dz);
-      if (sides) {
-        const angle = Math.atan2(dz, dx);
-        dist *= Math.cos(angle - sector * Math.round(angle / sector)) / inset;
-      }
+      const dist = scaled(px, pz);
       return dist > reach + thickness / 2 ? [] : columnAt(dist);
     },
   };
@@ -268,41 +280,81 @@ const roof = {
     // The surface rises from the eave row itself, which puts the first stair exactly in it.
     const top = at => Math.min(y + rise(at), cap === null ? Infinity : y + cap);
     const cells = [];
-    let highest = y;
     for (let z = north - overhang; z < south + overhang; z++) {
       for (let x = west - overhang; x < east + overhang; x++) {
         const at = distance(x + 0.5, z + 0.5);
         if (at <= -overhang) continue;
         cells.push({ x, z, at });
-        highest = Math.max(highest, top(at));
       }
     }
     if (!cells.length) throw new Error('roof: the footprint covers no cells.');
-    const lowest = Math.min(y, ...cells.map(({ at }) => top(at) - thickness));
-    const field = {
-      bounds: {
-        min: [west - overhang, Math.floor(lowest) - 1, north - overhang],
-        max: [east + overhang - 1, Math.ceil(highest), south + overhang - 1],
-      },
-      // A shell takes `thickness` rows counted down from the row the surface passes through, so one row
-      // gives the classic stair or slab roof; a slope steeper than 45° spans proportionally more rows.
-      // Over the footprint nothing is placed below the eave row, so the roof rests on the wall.
-      column(px, pz) {
-        const at = distance(px, pz);
-        if (at <= -overhang) return [];
-        const upper = top(at);
-        const row = Math.floor(top(distance(Math.floor(px) + 0.5, Math.floor(pz) + 0.5)) - 0.25);
-        const depth = thickness * Math.max(1, slope(Math.max(0, at)));
-        const lower = at < 0 ? Math.max(upper - depth, row - depth + 1) : solid ? y : Math.max(upper - depth, row - depth + 1, y);
-        return upper > lower ? [lower, upper] : [];
-      },
+    // A shell takes `thickness` rows counted down from the row the surface passes through, so one row
+    // gives the classic stair or slab roof; a slope steeper than 45° spans proportionally more rows.
+    // The count is whole rows, and the same for every point of a cell: a fractional row would let the
+    // underside jump where the surface's row does, and tear the shell along the cell's edge.
+    // Over the footprint nothing is placed below the eave row, so the roof rests on the wall.
+    // The roof reaches from the footprint out by its overhang, and no further: along a ridge or a shed's length
+    // the surface would run on, and is cut to this.
+    const [x0, x1, z0, z1] = [west - overhang, east + overhang - 1, north - overhang, south + overhang - 1];
+    const band = (px, pz) => {
+      if (px < x0 || px > x1 + 1 || pz < z0 || pz > z1 + 1) return [];
+      const at = distance(px, pz);
+      if (at <= -overhang) return [];
+      const pitch = slope(Math.max(0, at));
+      const depth = thickness * Math.max(1, pitch);
+      // A flat roof has no rows under its surface that the wall does not take, so it takes the eave row itself.
+      if (!pitch) return [y, y + depth];
+      const upper = top(at);
+      const row = Math.floor(top(distance(Math.floor(px) + 0.5, Math.floor(pz) + 0.5)) - 0.25);
+      const rows = Math.max(1, Math.ceil(depth - 1e-9));
+      // Where the surface is lower at this point than at the cell's centre, on a steep slope or toward a
+      // hip, the count stops under it: one counted from the centre alone would rise past the surface
+      // here and leave this stretch of the cell nothing.
+      const count = Math.min(row - rows + 1, Math.ceil(upper - 1e-9) - 1);
+      const lower = at < 0 ? Math.max(upper - depth, count) : solid ? y : Math.max(upper - depth, count, y);
+      return upper > lower ? [lower, upper] : [];
     };
-    const surface = compiled(ctx, args.material, field, { detail: detailOf(args), soffit: args.soffit });
-    // Gable ends are the two edges of the footprint that run along the slope.
+    // A ridge or a hip that runs along the edge of a cell stands higher at the cell's corner than at its centre,
+    // and an eave that overhangs a steep slope hangs lower: the bounds are read at the corners too.
+    let lowest = y;
+    let highest = y;
+    for (const { x, z } of cells) {
+      for (const [ax, az] of [[0.5, 0.5], [0, 0], [1, 0], [0, 1], [1, 1]]) {
+        const part = band(x + ax, z + az);
+        if (part.length) { lowest = Math.min(lowest, part[0]); highest = Math.max(highest, part[1]); }
+      }
+    }
+    // The ends of a gable, a gambrel and a shed roof are the two edges of the roof that run along the slope, and
+    // look out on the sky over the wall under them, flush with the roof or behind its overhang. The steps of that
+    // face leave ways into the room under the roof. So the compiler reads one column of sky past each end, and
+    // reads the roof's last column there as solid from the ground up to its surface: that is the wall, or the
+    // air under the overhang, which the sky is not to reach by. The roof is placed by its own reading there.
     const slopesAlongZ = kind === 'shed' ? args.facing === 'north' || args.facing === 'south' : ridge === 'x';
     const onEnd = slopesAlongZ ? ({ x }) => x === bounds.minX || x === bounds.maxX : ({ z }) => z === bounds.minZ || z === bounds.maxZ;
+    const ends = !solid && kind !== 'hip';
+    const past = along => (ends && slopesAlongZ === along ? 1 : 0);
+    const onEdge = (x, z) => (slopesAlongZ ? x === x0 || x === x1 : z === z0 || z === z1);
+    const bottom = Math.floor(lowest) - 1;
+    const column = ends
+      ? (px, pz) => {
+        const part = band(px, pz);
+        return part.length && onEdge(Math.floor(px), Math.floor(pz)) ? [bottom - 1, part[1]] : part;
+      }
+      : band;
+    const field = {
+      bounds: {
+        min: [x0 - past(true), bottom, z0 - past(false)],
+        max: [x1 + past(true), Math.ceil(highest), z1 + past(false)],
+      },
+      // The roof is laid over the whole of its bounds: what its shell leaves empty under it is the sky or the
+      // room, and the compiler's flood must tell the two apart.
+      room: () => true,
+      column,
+      own: ends ? (px, pz) => (onEdge(Math.floor(px), Math.floor(pz)) ? band(px, pz) : null) : undefined,
+    };
+    const surface = compiled(ctx, args.material, field, { detail: detailOf(args), soffit: args.soffit, shell: !solid });
     const gableCells = [];
-    if (args.gables && !solid && kind !== 'hip') {
+    if (args.gables && ends) {
       for (const { x, z, at } of cells) {
         if (at > 0 && onEnd({ x, z })) for (let row = y; row < top(at) - thickness; row++) gableCells.push([x, row, z]);
       }
@@ -347,7 +399,7 @@ const dome = {
       centre: [at[0] + 0.5, at[1] + 0.5], y, radius, height, kind, sides: args.sides ?? 0,
       thickness: positive(args.thickness ?? 1, 'thickness'), solid: Boolean(args.solid),
     });
-    const surface = compiled(ctx, args.material, field, { detail: detailOf(args), soffit: args.soffit });
+    const surface = compiled(ctx, args.material, field, { detail: detailOf(args), soffit: args.soffit, shell: !args.solid });
     return { box: surface.box, emit: context => surface.emit(context) };
   },
 };
@@ -405,6 +457,8 @@ const vault = {
     const highest = y + Math.max(args.rise ?? 0, spanX * defaultRise, spanZ * defaultRise, profile === 'flat' ? 1 : 0) + thickness + 1;
     const field = {
       bounds: { min: [minX - pad, y, minZ - pad], max: [maxX + pad, top ?? Math.ceil(highest), maxZ + pad] },
+      // The arch runs on past the bay into the masonry; the room is the bay alone.
+      room: (px, pz) => px >= minX && px <= maxX + 1 && pz >= minZ && pz <= maxZ + 1,
       column(px, pz) {
         const span = section(px, pz);
         return span ? [span[0] + y, top ?? span[1] + y] : [];
@@ -586,7 +640,7 @@ const stairs = {
         return upper > lower ? [Math.max(from[1], lower), upper] : [];
       },
     };
-    const surface = compiled(ctx, args.material, field, { detail: detailOf(args) });
+    const surface = compiled(ctx, args.material, field, { detail: detailOf(args), shell: support !== 'solid' });
     let entries = emitShapes(surface.result);
     let box = surface.box;
     if (support === 'floating') {
@@ -782,7 +836,7 @@ const solid = {
     };
     const field = { bounds, column };
     if (args.surface) {
-      const body = compiled(ctx, args.material, field, { detail: detailOf(args), soffit: args.soffit });
+      const body = compiled(ctx, args.material, field, { detail: detailOf(args), soffit: args.soffit, shell: false });
       return { box: body.box, emit: context => body.emit(context) };
     }
     // Whole blocks: a cell is part of the body when its centre is inside it.
@@ -1046,7 +1100,7 @@ const surface = {
         },
       };
     }
-    const body = compiled(ctx, args.material, field, { detail: detailOf(args), soffit: args.soffit });
+    const body = compiled(ctx, args.material, field, { detail: detailOf(args), soffit: args.soffit, shell: !solid });
     return { box: body.box, emit: context => body.emit(context) };
   },
 };

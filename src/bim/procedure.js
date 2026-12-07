@@ -122,6 +122,19 @@ export function planProcedure(procedure, { model, scene, catalog, limits = {}, o
       for (let y = high; y >= low; y--) if (this.get(x, y, z)) return y;
       return null;
     },
+    // The blocks standing in a box, corners included, as [x, y, z, state] rows, the overlay over the scene.
+    inBox(low, high) {
+      const rows = [];
+      const inside = (x, y, z) => x >= low[0] && x <= high[0] && y >= low[1] && y <= high[1] && z >= low[2] && z <= high[2];
+      if (sceneBounds && sceneBounds.min.every((value, axis) => value <= high[axis]) && sceneBounds.max.every((value, axis) => value >= low[axis])) {
+        for (const [key, { pos: [x, y, z], state }] of scene.blocks) if (!overlay.has(key) && inside(x, y, z)) rows.push([x, y, z, state]);
+      }
+      for (const [key, state] of overlay) {
+        const [x, y, z] = key.split(',').map(Number);
+        if (inside(x, y, z)) rows.push([x, y, z, state]);
+      }
+      return rows;
+    },
   };
   const anchorsOfPart = id => {
     const part = planned.get(id) ?? model.parts.get(id);
