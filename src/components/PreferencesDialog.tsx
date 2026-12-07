@@ -4,12 +4,13 @@ import { subscribe } from '../editor/appearance.ts';
 import { preferencesView } from '../editor/editor-view.ts';
 import { AppearanceSettings } from './AppearanceSettings.tsx';
 import { EditorSettings } from './EditorSettings.tsx';
+import { LanguageSettings } from './LanguageSettings.tsx';
 import { McpSettings } from './McpSettings.tsx';
 import appIcon from '../../src-tauri/icons/128x128.png';
 import { Icon } from './Icon.tsx';
 
 const categories = [
-  ['appearance', 'palette', '外观'], ['editor', 'boxes', '编辑器'], ['mcp', 'plug', 'MCP'],
+  ['appearance', 'palette', '外观'], ['language', 'languages', '语言'], ['editor', 'boxes', '编辑器'], ['mcp', 'plug', 'MCP'],
   ['shortcuts', 'keyboard', '快捷键'], ['about', 'info', '关于'],
 ];
 
@@ -59,6 +60,7 @@ export function PreferencesDialog() {
         </nav>
         <div className="st-body">
           <AppearanceSettings hidden={category !== 'appearance'} />
+          <LanguageSettings hidden={category !== 'language'} />
 
           <EditorSettings hidden={category !== 'editor'} />
           <McpSettings hidden={category !== 'mcp'} />

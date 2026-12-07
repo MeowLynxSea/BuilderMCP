@@ -26,6 +26,7 @@ export function BlockThumbnail({ preview, catalog, state, inventory, entity }: B
 
 interface PaletteTileProps {
   block: BlockEntry;
+  label: string;
   catalog: BlockCatalog;
   preview: ModelPreview;
   brush: BlockState | null;
@@ -36,18 +37,20 @@ interface PaletteTileProps {
   onFavorite: (block: BlockEntry, button: HTMLElement) => void;
 }
 
-const PaletteTile = memo(function PaletteTile({ block, catalog, preview, brush, entity, expanded, favorite, onChoose, onFavorite }: PaletteTileProps) {
+// The label comes in as its own prop: the catalog rewrites labels in place when the
+// language changes, so a tile that only read `block.label` would keep the old name.
+const PaletteTile = memo(function PaletteTile({ block, label, catalog, preview, brush, entity, expanded, favorite, onChoose, onFavorite }: PaletteTileProps) {
   const canEdit = Object.entries(block.properties).some(([key, options]) => options.some(value => value !== ((brush ?? block.state).properties?.[key] ?? options[0])));
   return <div className="palette-card">
     <button type="button" className="tile" data-block={block.name} aria-pressed={Boolean(brush)}
       aria-haspopup={canEdit ? 'dialog' : undefined} aria-controls={canEdit ? 'brush-popover' : undefined}
       aria-expanded={canEdit ? expanded : undefined}
-      title={`${block.label}\n${block.name}${canEdit ? '\n点击设置画笔属性' : ''}`}
+      title={`${label}\n${block.name}${canEdit ? '\n点击设置画笔属性' : ''}`}
       onClick={event => onChoose(block, event.currentTarget, event.detail === 0)}>
       <BlockThumbnail preview={preview} catalog={catalog} state={brush ?? block.state} inventory={!brush} entity={entity} />
-      <span>{block.label}</span>
+      <span>{label}</span>
     </button>
-    <button type="button" className="tile-favorite" aria-label={`收藏 ${block.label}`} aria-pressed={favorite}
+    <button type="button" className="tile-favorite" aria-label={`收藏 ${label}`} aria-pressed={favorite}
       title={favorite ? '取消收藏' : '收藏方块'} onClick={event => onFavorite(block, event.currentTarget)}><Icon name="star" /></button>
   </div>;
 });
@@ -63,7 +66,7 @@ export function BlockPalette() {
   return <div className="palette-scroll" id="palette-scroll" ref={scrolling}>
     <div id="palette" className="palette">
       {empty && <p className="palette-message">{empty}</p>}
-      {blocks.map(block => <PaletteTile key={block.name} block={block} catalog={catalog} preview={preview}
+      {blocks.map(block => <PaletteTile key={block.name} block={block} label={catalog.label(block.name)} catalog={catalog} preview={preview}
         brush={brush?.name === block.name ? brush : null} entity={brush?.name === block.name ? entity : undefined}
         expanded={expanded === block.name} favorite={favorites.has(block.name)} onChoose={onChoose} onFavorite={onFavorite} />)}
       {blocks.length < count && <button className="btn palette-more" onClick={onMore}>显示更多</button>}

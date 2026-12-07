@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { ChangeEvent } from 'react';
-import { actionsView, BLOCK_COUNT_WARNING, editorSettingsView, languageView } from '../editor/editor-view.ts';
+import { actionsView, BLOCK_COUNT_WARNING, editorSettingsView } from '../editor/editor-view.ts';
 import { DEFAULT_BLOCK_LIMIT } from '../core/scene.ts';
 import { MINECRAFT_RELEASES } from '../core/minecraft-versions.ts';
 import { toast } from '../ui/ui.ts';
@@ -9,7 +9,6 @@ import { Icon } from './Icon.tsx';
 export function EditorSettings({ hidden }: { hidden: boolean }) {
   const actions = actionsView.useValue();
   const settings = editorSettingsView.useValue();
-  const language = languageView.useValue();
   const [draft, setLimit] = useState<string | number | null>(null);
   const limit = draft ?? settings.blockLimit;
   const over = Number(limit) > BLOCK_COUNT_WARNING;
@@ -30,11 +29,6 @@ export function EditorSettings({ hidden }: { hidden: boolean }) {
 
   return <div className="st-inner" id="settings-editor" role="tabpanel" data-panel="editor" hidden={hidden}>
             <div className="st-group-title">常规</div>
-            <div className="field">
-              <label htmlFor="settings-language">方块语言</label>
-              <select className="select" id="settings-language" value={language.locale} onChange={event => actions['block-language']?.(event.currentTarget.value)}>{language.options.map(({ value, text }) => <option key={value} value={value}>{text}</option>)}</select>
-              <span className="hint">优先显示所选语言，缺失的译名使用英文。</span>
-            </div>
             <div className="field">
               <label htmlFor="settings-minecraft-version">新建项目的 Java 版版本</label>
               <select className="select" id="settings-minecraft-version" value={settings.minecraftVersion} onChange={event => actions['editor-settings']?.({ minecraftVersion: event.currentTarget.value })}>
