@@ -52,7 +52,6 @@ export function EditorViewport() {
               <button id="projection-orthographic" className="t-seg-item" data-projection="orthographic" disabled={!view.ready} onClick={() => actions['projection']?.('orthographic')} aria-pressed={view.projection === 'orthographic'} title="正交投影">正交</button>
             </div>
           </div>
-          <div className="canvas-hints" id="canvas-hints"><span><Icon name="mouse" />双指滑动旋转</span><span>捏合 / 滚轮缩放</span><span>WASD / 方向键移动</span></div>
           <button className="icon-btn help-button" id="help" onClick={() => actions['help']?.()} aria-label="操作快捷键" title="操作快捷键 (F1)"><Icon name="circle-help" /></button>
         </div>
       </section>

@@ -3,7 +3,7 @@ import {
   brushView, paletteView, tabsView, packsView, packProgressView, selectionView,
   entityView, entityOptionsView, statusView, cursorView, fpsView, replayProgressView,
   paletteFiltersView, sceneView, viewportView, replayView, languageView, actionsView, preferencesView, editorSettingsView, mcpView,
-  projectDialogView, unsavedView, fileProgressView, windowView,
+  projectDialogView, unsavedView, fileProgressView, windowView, onboardingView,
 } from './editor-view.ts';
 import type { McpAccess, PackInfo, PackProgressView, ToolId } from './editor-view.ts';
 import { isAbsolute } from '@tauri-apps/api/path';
@@ -121,10 +121,13 @@ const PALETTE_PAGE_SIZE = 120;
 const APP_SETTINGS_KEY = 'buildermcp.appSettings';
 const FAVORITES_KEY = 'buildermcp.blockFavorites';
 const MCP_ACCESS_KEY = 'buildermcp.mcpAccess';
+const ONBOARDING_KEY = 'buildermcp.onboarding';
 const REPLAY_STEP_MS = 200;
 const modelPreview = new ModelPreview();
 const projectClipboard: Clipboard = { selection: null };
 let appSettings = readAppSettings();
+let onboarding = readOnboarding();
+onboardingView.set({ open: false, step: 0, auto: onboarding.auto });
 let activeProject = createProjectTab(emptyProject(dataVersionFor(appSettings.minecraftVersion)!), null, true);
 const projectTabs: ProjectTab[] = [activeProject];
 let build = activeProject.scene;
@@ -1449,6 +1452,32 @@ function saveAppSettings(next: AppSettings) {
   }
 }
 
+/** 引导的本地状态：看过没有、要不要每次启动都自动弹。 */
+function readOnboarding(): { seen: boolean; auto: boolean } {
+  try {
+    const saved = JSON.parse(localStorage.getItem(ONBOARDING_KEY)!) as { seen?: unknown; auto?: unknown } | null;
+    return { seen: saved?.seen === true, auto: saved?.auto === true };
+  } catch {
+    return { seen: false, auto: false };
+  }
+}
+
+function saveOnboarding(next: { seen: boolean; auto: boolean }) {
+  onboarding = next;
+  try { localStorage.setItem(ONBOARDING_KEY, JSON.stringify(next)); }
+  catch (error) { handleError(error); }
+}
+
+/** 开始引导；从偏好设置进来时先把设置对话框让开。 */
+function startOnboarding() {
+  const open = () => onboardingView.set({ ...onboardingView.get(), open: true, step: 0 });
+  const dialog = byId<HTMLDialogElement>('app-settings-dialog');
+  if (!dialog.open) { open(); return; }
+  // 原生对话框在顶层，退出动画没播完之前引导会被压住，等它真正关掉再开始。
+  closeDialog(dialog);
+  dialog.addEventListener('close', open, { once: true });
+}
+
 /** 编辑器设置改动即时生效；保存失败时提示并把面板刷新回真实值。 */
 function commitAppSettings(patch: Partial<AppSettings>) {
   try {
@@ -1579,6 +1608,16 @@ setAction('pack-import', type => packAction(async () => {
   await importPacks(await packsOnDisk.choose(type));
 }));
 setAction('help', () => showPreferences('shortcuts'));
+setAction('onboarding-start', startOnboarding);
+setAction('onboarding-finish', () => {
+  saveOnboarding({ ...onboarding, seen: true });
+  onboardingView.set({ ...onboardingView.get(), open: false, step: 0 });
+});
+setAction('onboarding-auto', (auto: boolean) => {
+  saveOnboarding({ ...onboarding, auto });
+  onboardingView.set({ ...onboardingView.get(), auto });
+  status(auto ? '下次启动时会显示引导。' : '下次启动时不再显示引导。');
+});
 setAction('block-language', locale => commitAppSettings({ locale }));
 setAction('transform', transform => editScene(scene => scene.transform(transform)));
 setAction('tool', toggleTool);
@@ -1643,6 +1682,8 @@ const clipboardShortcuts: Record<string, string> = { c: 'copy-selection', v: 'pa
 
 document.addEventListener('keydown', event => {
   if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]')) return;
+  // 引导期间按键归引导自己管，别顺手切工具或撤销。
+  if (onboardingView.get().open) return;
   const target = event.target as HTMLElement | null;
   const editing = target!.isContentEditable || target!.matches?.('input, select, textarea');
   const key = event.key.toLowerCase();
@@ -1741,7 +1782,12 @@ renderPacks();
 renderMcp();
 
 // 首帧界面已排版完成，撤掉加载层（字体就位后再揭幕，避免字重跳动）。
-revealWhenReady();
+void revealWhenReady().then(() => {
+  // 首次启动：走一遍界面引导，把编辑器与 MCP 的用法讲清楚。
+  if (!onboarding.seen || onboarding.auto) {
+    setTimeout(startOnboarding, 420);
+  }
+});
 
 await guardWindowClose().catch(handleError);
 const restoringPacks = loadPacks();

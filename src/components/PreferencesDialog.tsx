@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import type { KeyboardEvent } from 'react';
 import { subscribe } from '../editor/appearance.ts';
-import { preferencesView } from '../editor/editor-view.ts';
+import { onboardingView, preferencesView, actionsView } from '../editor/editor-view.ts';
 import { AppearanceSettings } from './AppearanceSettings.tsx';
 import { EditorSettings } from './EditorSettings.tsx';
 import { LanguageSettings } from './LanguageSettings.tsx';
@@ -11,11 +11,13 @@ import { Icon } from './Icon.tsx';
 
 const categories = [
   ['appearance', 'palette', '外观'], ['language', 'languages', '语言'], ['editor', 'boxes', '编辑器'], ['mcp', 'plug', 'MCP'],
-  ['shortcuts', 'keyboard', '快捷键'], ['about', 'info', '关于'],
+  ['shortcuts', 'keyboard', '快捷键'], ['guide', 'circle-help', '引导'], ['about', 'info', '关于'],
 ];
 
 export function PreferencesDialog() {
   const { category, open, revision } = preferencesView.useValue();
+  const onboarding = onboardingView.useValue();
+  const actions = actionsView.useValue();
   const nav = useRef<HTMLDivElement | null>(null);
   const indicator = useRef<HTMLSpanElement | null>(null);
   function selectCategory(id: string) {
@@ -84,6 +86,25 @@ export function PreferencesDialog() {
               <div className="row-item"><span className="row-label">保存 / 导出</span><span className="row-keys"><kbd className="key">Ctrl+S</kbd><kbd className="key">Ctrl+Shift+E</kbd></span></div>
               <div className="row-item"><span className="row-label">偏好设置</span><span className="row-keys"><kbd className="key">Ctrl+,</kbd></span></div>
               <div className="row-item"><span className="row-label">资源包管理 / MCP 设置</span><span className="row-keys"><kbd className="key">Ctrl+Shift+P</kbd><kbd className="key">Ctrl+Shift+M</kbd></span></div>
+            </div>
+          </div>
+
+          <div className="st-inner" id="settings-guide" role="tabpanel" data-panel="guide" hidden={category !== 'guide'}>
+            <div className="st-group-title">界面引导</div>
+            <p className="notice">引导会依次讲一遍标题栏、方块库、工具栏、三维视图、检查器、状态栏和 MCP 协作，看完就能直接上手。</p>
+            <div className="field">
+              <button className="btn" id="restart-onboarding" type="button" onClick={() => actions['onboarding-start']?.()}><Icon name="circle-help" />重新查看引导</button>
+              <span className="hint">随时重看一遍界面导览，看完自动关闭。</span>
+            </div>
+            <div className="field">
+              <div className="toggle-row">
+                <label className="t-switch">
+                  <input type="checkbox" id="settings-onboarding-auto" checked={onboarding.auto} onChange={event => actions['onboarding-auto']?.(event.currentTarget.checked)} />
+                  <span className="t-switch-track"><span className="t-switch-thumb"></span></span>
+                  <span className="t-switch-label">启动时自动显示引导</span>
+                </label>
+              </div>
+              <span className="hint">打开后每次启动都会走一遍；关着就只在第一次启动时显示。</span>
             </div>
           </div>
 

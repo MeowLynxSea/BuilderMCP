@@ -259,6 +259,13 @@ export interface PreferencesView {
   revision: number;
 }
 
+/** The onboarding tour. */
+export interface OnboardingView {
+  open: boolean;
+  step: number;
+  auto: boolean;
+}
+
 /** The editor settings. */
 export interface EditorSettingsView {
   blockLimit: number;
@@ -315,6 +322,7 @@ export const unsavedView = viewState<UnsavedView | null>(null);
 export const fileProgressView = viewState<FileProgressView | null>(null);
 export const fileDropView = viewState<boolean>(false);
 export const preferencesView = viewState<PreferencesView>({ open: false, category: 'appearance', revision: 0 });
+export const onboardingView = viewState<OnboardingView>({ open: false, step: 0, auto: true });
 export const editorSettingsView = viewState<EditorSettingsView>({ blockLimit: DEFAULT_BLOCK_LIMIT, minecraftVersion: '' });
 export const mcpView = viewState<McpView>({
   access: 'read_write', accessNote: '', allowPackImport: false, busy: false, description: '',
