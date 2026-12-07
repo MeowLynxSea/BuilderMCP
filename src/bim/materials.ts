@@ -5,6 +5,7 @@
 
 import { FULL, SHAPES, SLAB_BOTTOM, SLAB_TOP } from './shapes.ts';
 import { stateKey } from '../core/scene.ts';
+import type { BlockState, Catalog, Family, Materials, MixEntry, ShapeStates, StateSpec } from './types.ts';
 
 const WOODS = 'oak|spruce|birch|jungle|acacia|dark_oak|mangrove|cherry|pale_oak|bamboo|crimson|warped';
 const NOT_FULL_CUBE = new RegExp([
@@ -22,7 +23,7 @@ const NOT_FULL_CUBE = new RegExp([
 ].join('|'));
 const RELATIONAL = /_stairs$|_slab$|_wall$|_fence$|_pane$|_bars$/;
 const EXCEPTION_FOR_CONNECTION = /_leaves$|:barrier$|carved_pumpkin|jack_o_lantern|:melon$|:pumpkin$|:mud$/;
-const PROPERTY_SIGNATURE = {
+const PROPERTY_SIGNATURE: Record<string, string[]> = {
   stairs: ['facing', 'half'],
   slab: ['type'],
   wall: ['north', 'east', 'south', 'west'],
@@ -31,18 +32,22 @@ const PROPERTY_SIGNATURE = {
   gate: ['facing', 'open'],
 };
 
-const withNamespace = name => (name.includes(':') ? name : `minecraft:${name}`);
+/** The vanilla block family a state belongs to, or null for plain blocks. */
+export type BlockFamily = 'stairs' | 'slab' | 'wall' | 'gate' | 'fence' | 'pane';
 
-export function isFullCube(state) {
-  return Boolean(state) && !NOT_FULL_CUBE.test(state.name) && !classify(state);
+const withNamespace = (name: string) => (name.includes(':') ? name : `minecraft:${name}`);
+
+export function isFullCube(state: BlockState | null | undefined): boolean {
+  if (!state) return false;
+  return !NOT_FULL_CUBE.test(state.name) && !classify(state);
 }
 
-export function isWooden(state) {
+export function isWooden(state: BlockState): boolean {
   return new RegExp(`:(?:${WOODS})_`).test(state.name);
 }
 
 /** Names the vanilla block family a state belongs to, or null for plain blocks. */
-export function classify(state) {
+export function classify(state: BlockState | null | undefined): BlockFamily | null {
   if (!state) return null;
   const { name, properties = {} } = state;
   if (properties.facing && properties.half && properties.shape !== undefined) return 'stairs';
@@ -54,61 +59,67 @@ export function classify(state) {
   return null;
 }
 
-export function isExceptionForConnection(state) {
+export function isExceptionForConnection(state: BlockState): boolean {
   return EXCEPTION_FOR_CONNECTION.test(state.name);
 }
 
-export function createMaterials(catalog) {
-  const families = new Map();
-  const relationalNames = new Map();
-  const optionsOf = name => catalog.stateProperties?.(name) ?? null;
-  const known = name => !catalog.blocks || catalog.blocks.has(name);
-  const signature = (name, kind) => {
+export function createMaterials(catalog: Catalog): Materials {
+  const families = new Map<string, Family>();
+  const relationalNames = new Map<string, boolean>();
+  const optionsOf = (name: string) => catalog.stateProperties?.(name) ?? null;
+  const known = (name: string) => !catalog.blocks || catalog.blocks.has(name);
+  const signature = (name: string, kind: string) => {
     const options = optionsOf(name);
     return !options || PROPERTY_SIGNATURE[kind].every(key => options[key]);
   };
-  const base = (input, label) => {
+  const base = (input: string, label: string) => {
     const name = withNamespace(input);
     if (!known(name)) throw new Error(`Unknown block "${name}" for ${label}. Search for it with search_palette.`);
     return catalog.state(name);
   };
-  const exact = (input, label) => {
+  const exact = (input: StateSpec, label: string) => {
     const name = withNamespace(input.name);
     if (!known(name)) throw new Error(`Unknown block "${name}" for ${label}. Search for it with search_palette.`);
     const options = optionsOf(name);
     for (const [key, value] of Object.entries(input.properties ?? {})) {
-      if (options && (!options[key] || !options[key].includes(value))) {
-        throw new Error(`Block ${name} has no state ${key}=${value} for ${label}. Allowed: ${Object.keys(options).map(property => `${property}=${options[property].join('/')}`).join(', ')}.`);
+      const allowed = options?.[key];
+      if (options && (!allowed || !allowed.includes(value))) {
+        throw new Error(`Block ${name} has no state ${key}=${value} for ${label}. Allowed: ${Object.keys(options).map(property => `${property}=${(options[property] ?? []).join('/')}`).join(', ')}.`);
       }
     }
     return catalog.state({ name, properties: input.properties });
   };
 
-  function resolve(spec, label = 'material') {
-    const single = input => (typeof input === 'string' ? base(input, label) : exact(input, label));
-    if (typeof spec === 'string' || (spec && typeof spec.name === 'string')) return [{ state: single(spec), weight: 1 }];
+  function resolve(spec: unknown, label = 'material'): MixEntry[] {
+    const single = (input: string | StateSpec) => (typeof input === 'string' ? base(input, label) : exact(input, label));
+    if (typeof spec === 'string') return [{ state: single(spec), weight: 1 }];
+    if (spec && typeof (spec as { name?: unknown }).name === 'string') {
+      return [{ state: single(spec as StateSpec), weight: 1 }];
+    }
     if (Array.isArray(spec) && spec.length) {
-      if (spec.every(entry => typeof entry === 'string' || entry?.name)) return spec.map(entry => ({ state: single(entry), weight: 1 }));
+      if (spec.every(entry => typeof entry === 'string' || Boolean((entry as { name?: unknown } | null | undefined)?.name))) {
+        return spec.map(entry => ({ state: single(entry as string | StateSpec), weight: 1 }));
+      }
     } else if (spec && typeof spec === 'object') {
       const entries = Object.entries(spec);
       if (entries.length && entries.every(([, weight]) => typeof weight === 'number' && weight > 0)) {
-        return entries.map(([name, weight]) => ({ state: base(name, label), weight }));
+        return entries.map(([name, weight]) => ({ state: base(name, label), weight: weight as number }));
       }
     }
     throw new Error(`${label} must be a block ID, a state object, a list of them, or a { block: weight } map.`);
   }
 
-  function family(input) {
-    if (typeof input !== 'string') input = input.name;
-    let result = families.get(input);
+  function family(input: string | StateSpec): Family {
+    const name = typeof input === 'string' ? input : input.name;
+    let result = families.get(name);
     if (result) return result;
-    const id = withNamespace(input);
+    const id = withNamespace(name);
     const split = id.indexOf(':') + 1;
     const namespace = id.slice(0, split);
     const stem = id.slice(split).replace(/_(fence_gate|stairs|slab|wall|fence|pane|bars)$/, '');
     const bare = stem.replace(/_planks$/, '').replace(/_block$/, '');
     const forms = [...new Set([stem, bare, stem.replace(/s$/, ''), `${stem}_planks`, `${stem}_block`])];
-    const member = (suffix, kind) => {
+    const member = (suffix: string, kind: string) => {
       for (const form of forms) {
         const name = `${namespace}${form}_${suffix}`;
         if (known(name) && signature(name, kind)) return name;
@@ -117,18 +128,18 @@ export function createMaterials(catalog) {
     };
     // The plain block of the family when there is one, so oak_fence brings oak_planks as its full block.
     result = { base: forms.map(form => `${namespace}${form}`).find(known) ?? id, stairs: member('stairs', 'stairs'), slab: member('slab', 'slab'), wall: member('wall', 'wall'), fence: member('fence', 'fence') };
-    families.set(input, result);
+    families.set(name, result);
     return result;
   }
 
   /** One state per compiler shape for this family; unsupported kinds fall back to plainer shapes. */
-  function shapeStates(input) {
+  function shapeStates(input: string | StateSpec): ShapeStates {
     const fam = family(input);
-    const pick = (name, properties) => catalog.state({ name, properties: Object.fromEntries(Object.entries(properties).filter(([key, value]) => {
+    const pick = (name: string, properties: Record<string, string>) => catalog.state({ name, properties: Object.fromEntries(Object.entries(properties).filter(([key, value]) => {
       const allowed = optionsOf(name)?.[key];
       return allowed === undefined || allowed.includes(value);
     })) });
-    const states = [];
+    const states: (BlockState | null)[] = [];
     states[FULL] = base(fam.base, 'material');
     states[SLAB_BOTTOM] = fam.slab ? pick(fam.slab, { type: 'bottom' }) : states[FULL];
     states[SLAB_TOP] = fam.slab ? pick(fam.slab, { type: 'top' }) : states[FULL];
@@ -140,14 +151,15 @@ export function createMaterials(catalog) {
   }
 
   /** A state with whichever of the given properties the block has, for details such as persistent leaves or a log's axis. */
-  function detail(input, properties, label = 'material') {
+  function detail(input: string | StateSpec, properties?: Record<string, string>, label = 'material'): BlockState {
     const name = withNamespace(typeof input === 'string' ? input : input.name);
     if (!known(name)) throw new Error(`Unknown block "${name}" for ${label}. Search for it with search_palette.`);
     const options = optionsOf(name);
     return catalog.state({ name, properties: Object.fromEntries(Object.entries(properties ?? {}).filter(([key, value]) => !options || options[key]?.includes(value))) });
   }
 
-  function relational(state) {
+  function relational(state: BlockState | null): boolean {
+    if (!state) return false;
     let flag = relationalNames.get(state.name);
     if (flag === undefined) relationalNames.set(state.name, flag = RELATIONAL.test(state.name) && Boolean(classify(state)));
     return flag;
@@ -157,10 +169,10 @@ export function createMaterials(catalog) {
 }
 
 /** Deterministic weighted choice per cell, so a mix lays out the same way every run. */
-export function picker(mix, salt = 0) {
+export function picker(mix: MixEntry[], salt = 0) {
   if (mix.length === 1) return () => mix[0].state;
   const total = mix.reduce((sum, entry) => sum + entry.weight, 0);
-  return (x, y, z) => {
+  return (x: number, y: number, z: number) => {
     let seed = Math.imul(x, 73428767) ^ Math.imul(y, 912931) ^ Math.imul(z, 438289) ^ Math.imul(salt + 1, 2654435761);
     seed = Math.imul(seed ^ (seed >>> 16), 0x45d9f3b);
     let bucket = ((seed ^ (seed >>> 16)) >>> 0) % Math.round(total * 1000);
@@ -168,8 +180,9 @@ export function picker(mix, salt = 0) {
       bucket -= entry.weight * 1000;
       if (bucket < 0) return entry.state;
     }
-    return mix.at(-1).state;
+    return mix.at(-1)!.state;
   };
 }
 
 export { stateKey };
+export type { StateSpec };

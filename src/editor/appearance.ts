@@ -23,7 +23,18 @@ export const ACCENTS = [
 ];
 
 export const BACKGROUND_MODES = ['none', 'live'];
-export const DEFAULT_APPEARANCE = Object.freeze({
+
+/** The settings the editor keeps for its look. */
+export interface Appearance {
+  theme: string;
+  accent: string;
+  fontSize: number;
+  backgroundMode: string;
+  liveIntensity: number;
+  material: string;
+}
+
+export const DEFAULT_APPEARANCE: Readonly<Appearance> = Object.freeze({
   theme: 'dark',
   accent: 'theme',
   fontSize: 14,
@@ -37,53 +48,53 @@ const FONT_MAX = 20;
 const EVENT = 'builder-appearance-change';
 
 const root = document.documentElement;
-const listeners = new Set();
-const clamp = (value, min, max, fallback) => typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+const listeners = new Set<(value: Appearance) => void>();
+const clamp = (value: unknown, min: number, max: number, fallback: number) => typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
 
-function read() {
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(STORE_KEY)) ?? {}; }
+function read(): Appearance {
+  let saved: Record<string, unknown> = {};
+  try { saved = JSON.parse(localStorage.getItem(STORE_KEY) as string) ?? {}; }
   catch { /* 无法读取的设置回落到默认值。 */ }
-  const theme = THEMES.some(item => item.id === saved.theme) ? saved.theme : DEFAULT_APPEARANCE.theme;
+  const theme = THEMES.some(item => item.id === saved.theme) ? saved.theme as string : DEFAULT_APPEARANCE.theme;
   return {
     theme,
-    accent: accentHex(saved.accent) ? saved.accent : DEFAULT_APPEARANCE.accent,
+    accent: accentHex(saved.accent) ? saved.accent as string : DEFAULT_APPEARANCE.accent,
     fontSize: Math.round(clamp(saved.fontSize, FONT_MIN, FONT_MAX, DEFAULT_APPEARANCE.fontSize)),
-    backgroundMode: BACKGROUND_MODES.includes(saved.backgroundMode) ? saved.backgroundMode : DEFAULT_APPEARANCE.backgroundMode,
+    backgroundMode: BACKGROUND_MODES.includes(saved.backgroundMode as string) ? saved.backgroundMode as string : DEFAULT_APPEARANCE.backgroundMode,
     liveIntensity: Math.round(clamp(saved.liveIntensity, 30, 100, DEFAULT_APPEARANCE.liveIntensity)),
     material: saved.material === 'frosted' ? 'frosted' : 'none',
   };
 }
 
 /** 预设 id 或 #rgb / #rrggbb 自定义色；其余视为非法。 */
-export function accentHex(value) {
+export function accentHex(value: unknown): boolean {
   if (value === 'theme') return true;
   return typeof value === 'string' && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(value);
 }
 
-export function resolveAccent(accent) {
+export function resolveAccent(accent: string): string | null {
   const preset = ACCENTS.find(item => item.id === accent);
   if (preset) return preset.color; // 「跟随主题」为 null：清掉内联覆盖，用主题自己的 --accent
   return accentHex(accent) ? accent : null;
 }
 
-export function isDark(theme = appearance.theme) {
+export function isDark(theme = appearance.theme): boolean {
   return THEMES.find(item => item.id === theme)?.dark ?? true;
 }
 
 export let appearance = read();
 export const getAppearance = () => appearance;
 
-export function subscribe(listener) {
+export function subscribe(listener: (value: Appearance) => void) {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
 /** 合并并应用外观设置；存储失败时抛出，调用方负责提示。 */
-export function setAppearance(patch) {
+export function setAppearance(patch: Partial<Appearance>) {
   const next = { ...appearance };
   if (patch.theme !== undefined && THEMES.some(item => item.id === patch.theme)) next.theme = patch.theme;
-  if (patch.accent !== undefined && accentHex(patch.accent)) next.accent = patch.accent;
+  if (patch.accent !== undefined && accentHex(patch.accent)) next.accent = patch.accent as string;
   if (patch.fontSize !== undefined) next.fontSize = Math.round(clamp(patch.fontSize, FONT_MIN, FONT_MAX, appearance.fontSize));
   if (patch.backgroundMode !== undefined && BACKGROUND_MODES.includes(patch.backgroundMode)) next.backgroundMode = patch.backgroundMode;
   if (patch.liveIntensity !== undefined) next.liveIntensity = Math.round(clamp(patch.liveIntensity, 30, 100, appearance.liveIntensity));
@@ -113,8 +124,8 @@ export function apply() {
  * 磨砂与实时背景都要系统合成器来模糊窗口后面的内容（macOS
  * NSVisualEffectView / Windows Acrylic）。窗口必须以 transparent 创建。
  * 磨砂档：整窗一圈玻璃面；实时档：面层更透，桌面更明显。 */
-let detected;
-let pending = Promise.resolve();
+let detected: string | null | undefined;
+let pending: Promise<void> = Promise.resolve();
 let latest = 0;
 
 /** 需要系统材质吗：磨砂档或实时背景档，且必须是桌面端（托管模式没有窗口特效）。 */
@@ -124,7 +135,7 @@ function wantsSystemMaterial() {
 }
 
 /** 切换系统材质：成功后才挂 data-glass，不支持的平台保持纯色观感。 */
-function syncSystemMaterial(active) {
+function syncSystemMaterial(active: boolean): Promise<void> {
   const current = ++latest;
   pending = pending.then(async () => {
     if (current !== latest) return;
@@ -153,8 +164,8 @@ function syncSystemMaterial(active) {
 }
 
 /** 探测本机的实时模糊实现：macOS 用窗口后景材质，Windows 11 用 Acrylic，旧版回落到 DWM 模糊。 */
-async function detect() {
-  const platform = navigator.userAgentData?.platform ?? navigator.platform;
+async function detect(): Promise<string | null> {
+  const platform = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ?? navigator.platform;
   const candidates = platform.startsWith('Mac') ? ['vibrancy'] : platform.startsWith('Win') ? ['acrylic', 'blur'] : [];
   for (const kind of candidates) {
     try {
@@ -165,7 +176,7 @@ async function detect() {
   return null;
 }
 
-async function applyEffects(kind) {
+async function applyEffects(kind: string) {
   if (kind === 'vibrancy') {
     // 圆角对齐系统窗口，失焦时由系统自动变暗。
     await getCurrentWindow().setEffects({ effects: [Effect.UnderWindowBackground], radius: 10 });

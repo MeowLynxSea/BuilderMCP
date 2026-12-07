@@ -3,9 +3,11 @@
 // A reference may resolve to a point [x, y, z], which is only valid as the
 // whole result of a position argument.
 
-const cache = new Map();
+import type { AnchorValue, Scope } from './types.ts';
+
+const cache = new Map<string, Node>();
 const TOKEN = /\s*(?:(\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)|([A-Za-z_][A-Za-z0-9_]*)|(@[A-Za-z0-9_-]+)|([+\-*/%^(),.:]))/y;
-const FUNCTIONS = {
+const FUNCTIONS: Record<string, (args: number[]) => number> = {
   min: args => Math.min(...args),
   max: args => Math.max(...args),
   abs: args => Math.abs(args[0]),
@@ -22,10 +24,27 @@ const FUNCTIONS = {
   pi: () => Math.PI,
 };
 
-export function parse(text) {
+/** One token of an expression: a number, a name, a reference or an operator. */
+interface Token {
+  number?: number;
+  name?: string;
+  reference?: string;
+  symbol?: string;
+}
+
+/** The parsed shape of an expression. */
+type Node =
+  | { type: 'number'; value: number }
+  | { type: 'reference'; kind: 'part' | 'datum'; subject: string; name: string }
+  | { type: 'variable'; name: string }
+  | { type: 'call'; name: string; args: Node[] }
+  | { type: 'unary'; operator: string; argument: Node }
+  | { type: 'binary'; operator: string; left: Node; right: Node };
+
+export function parse(text: string): Node {
   let ast = cache.get(text);
   if (ast) return ast;
-  const tokens = [];
+  const tokens: Token[] = [];
   const pattern = new RegExp(TOKEN.source, 'y');
   let position = 0;
   while (position < text.length) {
@@ -43,7 +62,7 @@ export function parse(text) {
   const peek = () => tokens[index];
   const next = () => tokens[index++];
 
-  function atom() {
+  function atom(): Node {
     const token = next();
     if (!token) throw new Error(`Invalid expression "${text}": it ends unexpectedly.`);
     if (token.number !== undefined) return { type: 'number', value: token.number };
@@ -56,14 +75,14 @@ export function parse(text) {
       // A grid axis is numbered by default, so "@grid:1" names one as well as "@grid:B" does.
       const numbered = separator.symbol === ':' && member?.number !== undefined && Number.isInteger(member.number);
       if (!member?.name && !numbered) throw new Error(`Invalid expression "${text}": "@${token.reference}${separator.symbol}" needs a name after it.`);
-      return { type: 'reference', kind: separator.symbol === '.' ? 'part' : 'datum', subject: token.reference, name: numbered ? String(member.number) : member.name };
+      return { type: 'reference', kind: separator.symbol === '.' ? 'part' : 'datum', subject: token.reference, name: numbered ? String(member.number) : member.name! };
     }
     if (token.name) {
       if (token.name === 'pi' && peek()?.symbol !== '(') return { type: 'number', value: Math.PI };
       if (peek()?.symbol !== '(') return { type: 'variable', name: token.name };
       if (!Object.hasOwn(FUNCTIONS, token.name)) throw new Error(`Invalid expression "${text}": unknown function ${token.name}.`);
       next();
-      const args = [];
+      const args: Node[] = [];
       if (peek()?.symbol !== ')') {
         do {
           args.push(sum());
@@ -82,32 +101,32 @@ export function parse(text) {
     throw new Error(`Invalid expression "${text}": unexpected "${token.symbol}".`);
   }
 
-  function power() {
+  function power(): Node {
     const base = atom();
     if (peek()?.symbol !== '^') return base;
     next();
     return { type: 'binary', operator: '^', left: base, right: unary() };
   }
 
-  function unary() {
+  function unary(): Node {
     const token = peek();
     if (token?.symbol !== '-' && token?.symbol !== '+') return power();
     next();
-    return { type: 'unary', operator: token.symbol, argument: power() };
+    return { type: 'unary', operator: token.symbol!, argument: power() };
   }
 
-  function product() {
+  function product(): Node {
     let node = unary();
-    while (['*', '/', '%'].includes(peek()?.symbol)) {
-      node = { type: 'binary', operator: next().symbol, left: node, right: unary() };
+    while (['*', '/', '%'].includes(peek()?.symbol ?? '')) {
+      node = { type: 'binary', operator: next()!.symbol!, left: node, right: unary() };
     }
     return node;
   }
 
-  function sum() {
+  function sum(): Node {
     let node = product();
-    while (['+', '-'].includes(peek()?.symbol)) {
-      node = { type: 'binary', operator: next().symbol, left: node, right: product() };
+    while (['+', '-'].includes(peek()?.symbol ?? '')) {
+      node = { type: 'binary', operator: next()!.symbol!, left: node, right: product() };
     }
     return node;
   }
@@ -118,7 +137,7 @@ export function parse(text) {
   return ast;
 }
 
-const requireNumber = (value, text) => {
+const requireNumber = (value: number | number[], text: string): number => {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (Array.isArray(value)) {
     throw new Error(`Invalid expression "${text}": the reference is a point [${value.join(', ')}]. Use a component such as center_x, or pass the reference as a whole position.`);
@@ -126,12 +145,12 @@ const requireNumber = (value, text) => {
   return value;
 };
 
-function run(node, scope, text) {
+function run(node: Node, scope: Scope, text: string): number | number[] {
   switch (node.type) {
     case 'number': return node.value;
     case 'reference': {
       const name = `@${node.subject}${node.kind === 'part' ? '.' : ':'}${node.name}`;
-      const value = node.kind === 'part' ? scope.reference(node.subject, node.name) : scope.datum(node.subject, node.name);
+      const value: AnchorValue | undefined = node.kind === 'part' ? scope.reference(node.subject, node.name) : scope.datum(node.subject, node.name);
       if (value === undefined) throw new Error(`Unknown reference "${name}" in "${text}".`);
       return value;
     }
@@ -161,7 +180,7 @@ function run(node, scope, text) {
 }
 
 /** Evaluates a string expression to a number, or to a point for position arguments. */
-export function evaluate(text, scope) {
+export function evaluate(text: string, scope: Scope): number | number[] {
   if (typeof text !== 'string') return text;
   const value = run(parse(text), scope, text);
   if (typeof value === 'number' && !Number.isFinite(value)) throw new Error(`Invalid expression "${text}": the result is not a finite number.`);

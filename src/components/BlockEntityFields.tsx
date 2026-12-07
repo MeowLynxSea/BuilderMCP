@@ -2,14 +2,21 @@ import { useState } from 'react';
 import { DYE_COLORS, MAX_BANNER_LAYERS } from '../core/block-entities.ts';
 import { Icon } from './Icon.tsx';
 import { entityView, entityOptionsView } from '../editor/editor-view.ts';
-const titles = { banner: '旗帜图案', chest: '箱子战利品', jigsaw: '拼图方块参数' };
-const labels = {
+import type { BlockCatalog } from '../packs/resource-pack.ts';
+const titles: Record<string, string> = { banner: '旗帜图案', chest: '箱子战利品', jigsaw: '拼图方块参数' };
+const labels: Record<string, string> = {
   lootTable: '战利品表 ID', lootTableSeed: '战利品种子', name: '名称', target: '目标名称', pool: '目标池',
   final_state: '替换为', joint: '连接方式', selection_priority: '选择优先级', placement_priority: '放置优先级',
 };
 
-function EntityForm({ kind, fields, catalog }) {
-  const [layers, setLayers] = useState(() => (fields.patterns ?? []).map((layer, id) => ({ ...layer, id })));
+interface BannerLayer {
+  id: number;
+  pattern: string;
+  color: string;
+}
+
+function EntityForm({ kind, fields, catalog }: { kind: 'banner' | 'chest' | 'jigsaw' | null; fields: Record<string, unknown>; catalog: BlockCatalog }) {
+  const [layers, setLayers] = useState<BannerLayer[]>(() => ((fields.patterns ?? []) as { pattern: string; color: string }[]).map((layer, id) => ({ ...layer, id })));
   const [nextId, setNextId] = useState(layers.length);
   const chest = kind === 'chest';
   return <>
@@ -25,9 +32,9 @@ function EntityForm({ kind, fields, catalog }) {
         <button type="button" className="icon-btn icon-btn-sm danger" aria-label="移除图案" onClick={() => setLayers(rows => rows.filter(row => row.id !== id))}><Icon name="trash-2" /></button>
       </div>) : Object.entries(fields).map(([key, value]) => <label className="property" key={key}>
         <span title={labels[key]}>{labels[key]}</span>
-        {key === 'joint' ? <select className="select" name={key} defaultValue={value} required>
+        {key === 'joint' ? <select className="select" name={key} defaultValue={value as string | number} required>
           <option value="aligned">对齐</option><option value="rollable">可滚动</option>
-        </select> : <input name={key} defaultValue={value} type={typeof value === 'number' ? 'number' : 'text'}
+        </select> : <input name={key} defaultValue={value as string | number} type={typeof value === 'number' ? 'number' : 'text'}
           min={typeof value === 'number' ? -2147483648 : undefined} max={typeof value === 'number' ? 2147483647 : undefined}
           step={typeof value === 'number' ? 1 : undefined} maxLength={key === 'lootTableSeed' ? 20 : key === 'final_state' ? 2048 : 256}
           list={key === 'lootTable' ? 'chest-loot-table-ids' : undefined} required={!chest}
@@ -38,7 +45,7 @@ function EntityForm({ kind, fields, catalog }) {
       onClick={() => {
         setLayers(rows => [...rows, { id: nextId, pattern: 'minecraft:stripe_top', color: 'white' }]);
         setNextId(id => id + 1);
-        requestAnimationFrame(() => document.querySelector('.banner-layer:last-child input')?.focus());
+        requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.banner-layer:last-child input')?.focus());
       }}><Icon name="plus" />添加图案</button>
     <button type="submit" className="btn">应用到选中方块</button>
   </>;
@@ -48,7 +55,7 @@ export function BlockEntityFields() {
   const { kind, fields = {}, catalog, revision } = entityView.useValue();
   const { patterns, lootTables } = entityOptionsView.useValue();
   return <section className="inspector-section" id="block-entity-panel" hidden={!kind}>
-    <h3 className="st-group-title"><Icon name="settings-2" /><span id="block-entity-title">{titles[kind]}</span></h3>
+    <h3 className="st-group-title"><Icon name="settings-2" /><span id="block-entity-title">{titles[kind as string]}</span></h3>
     <form id="block-entity-form" className="transform">
       <EntityForm key={revision} kind={kind} fields={fields} catalog={catalog} />
     </form>

@@ -1,18 +1,42 @@
 import { memo, useEffect, useLayoutEffect, useRef } from 'react';
 import { actionsView, brushView, paletteView } from '../editor/editor-view.ts';
+import type { BlockEntry } from '../core/blocks.ts';
+import type { BlockEntity, BlockState } from '../core/scene.ts';
+import type { BlockCatalog } from '../packs/resource-pack.ts';
+import type { ModelPreview } from '../rendering/model-preview.ts';
 import { Icon } from './Icon.tsx';
 
-export function BlockThumbnail({ preview, catalog, state, inventory, entity }) {
-  const canvas = useRef(null);
+interface BlockThumbnailProps {
+  preview: ModelPreview;
+  catalog: BlockCatalog;
+  state: BlockState | null;
+  inventory: boolean;
+  entity: unknown;
+}
+
+export function BlockThumbnail({ preview, catalog, state, inventory, entity }: BlockThumbnailProps) {
+  const canvas = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
-    const target = canvas.current;
-    const timer = setTimeout(() => preview.draw(catalog, state, target, inventory, entity).catch(() => {}), 0);
+    const target = canvas.current!;
+    const timer = setTimeout(() => preview.draw(catalog, state!, target, inventory, entity as BlockEntity | undefined).catch(() => {}), 0);
     return () => clearTimeout(timer);
   }, [preview, catalog, state, inventory, entity]);
   return <canvas ref={canvas} width={64} height={64} aria-hidden="true" />;
 }
 
-const PaletteTile = memo(function PaletteTile({ block, catalog, preview, brush, entity, expanded, favorite, onChoose, onFavorite }) {
+interface PaletteTileProps {
+  block: BlockEntry;
+  catalog: BlockCatalog;
+  preview: ModelPreview;
+  brush: BlockState | null;
+  entity: unknown;
+  expanded: boolean;
+  favorite: boolean;
+  onChoose: (block: BlockEntry, tile: HTMLElement, focusField?: boolean) => void;
+  onFavorite: (block: BlockEntry, button: HTMLElement) => void;
+}
+
+const PaletteTile = memo(function PaletteTile({ block, catalog, preview, brush, entity, expanded, favorite, onChoose, onFavorite }: PaletteTileProps) {
   const canEdit = Object.entries(block.properties).some(([key, options]) => options.some(value => value !== ((brush ?? block.state).properties?.[key] ?? options[0])));
   return <div className="palette-card">
     <button type="button" className="tile" data-block={block.name} aria-pressed={Boolean(brush)}
@@ -34,7 +58,7 @@ export function PaletteCount() {
 
 export function BlockPalette() {
   const { blocks, catalog, preview, brush, entity, expanded, favorites, count, empty, scroll, onChoose, onFavorite, onMore } = paletteView.useValue();
-  const scrolling = useRef(null);
+  const scrolling = useRef<HTMLDivElement | null>(null);
   useEffect(() => { if (scrolling.current) scrolling.current.scrollTop = 0; }, [scroll]);
   return <div className="palette-scroll" id="palette-scroll" ref={scrolling}>
     <div id="palette" className="palette">

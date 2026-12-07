@@ -5,20 +5,21 @@ import basic from './basic.ts';
 import building from './building.ts';
 import form from './form.ts';
 import { cell, expand, plan, planOnly, shown } from './common.ts';
+import type { ArgSpec, Ctx, DatumModel, Plan, Step, StepArgs, Variables } from '../types.ts';
 
-const modules = [basic, building, form];
+const modules = [basic, building, form] as Step[][];
 
 /** Every step by name. */
-export const OPS = new Map(modules.flat().map(step => [step.op, step]));
+export const OPS = new Map<string, Step>(modules.flat().map((step): [string, Step] => [step.op, step]));
 
 const NUMERIC_CHOICE = /^(\d+\|)+\d+$/;
 
 export { expand };
 /** One argument with its expression worked out and checked against the declared type. */
-function typed(step, name, spec, input, ctx, variables) {
+function typed(step: Step, name: string, spec: ArgSpec, input: unknown, ctx: Ctx, variables: Variables): unknown {
   const label = `${step.op}.${name}`;
   const value = spec.raw || spec.type === 'material' ? input : expand(ctx, input, variables);
-  const fail = expected => {
+  const fail = (expected: string): never => {
     throw new Error(`${label} must be ${expected}, got ${shown(input)}.`);
   };
   const { type } = spec;
@@ -50,7 +51,7 @@ function typed(step, name, spec, input, ctx, variables) {
 }
 
 /** The step called `name`, or an error naming the ones that exist. */
-export function stepOf(name) {
+export function stepOf(name: string): Step {
   const step = OPS.get(name);
   if (!step) throw new Error(`Unknown build step ${shown(name)}. Available: ${[...OPS.keys()].join(', ')}.`);
   return step;
@@ -61,19 +62,20 @@ export function stepOf(name) {
  * declares. Missing arguments take their default, and strings are evaluated
  * in the references and variables of the call.
  */
-export function prepare(step, input, ctx, variables = {}) {
+export function prepare(step: Step | string, input: unknown, ctx: Ctx, variables: Variables = {}): StepArgs {
   const declared = typeof step === 'string' ? stepOf(step) : step;
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error(`${declared.op}: the step arguments must be an object.`);
-  const args = {};
+  const given = input as Record<string, unknown>;
+  const args: StepArgs = {};
   for (const [name, spec] of Object.entries(declared.args)) {
-    if (input[name] === undefined || input[name] === null) {
+    if (given[name] === undefined || given[name] === null) {
       if (spec.required) throw new Error(`${declared.op}: ${name} is required. ${spec.description ?? ''}`.trim());
       if (spec.default !== undefined) args[name] = typed(declared, name, spec, spec.default, ctx, variables);
       continue;
     }
-    args[name] = typed(declared, name, spec, input[name], ctx, variables);
+    args[name] = typed(declared, name, spec, given[name], ctx, variables);
   }
-  const unknown = Object.keys(input).filter(name => !Object.hasOwn(declared.args, name));
+  const unknown = Object.keys(given).filter(name => !Object.hasOwn(declared.args, name));
   if (unknown.length) {
     throw new Error(`${declared.op}: unknown argument ${unknown.map(shown).join(', ')}. Accepted: ${Object.keys(declared.args).join(', ')}.`);
   }
@@ -81,21 +83,21 @@ export function prepare(step, input, ctx, variables = {}) {
 }
 
 /** Plans one build step: the box it claims and an emit that writes its blocks. */
-export function planStep(name, input, ctx, variables) {
+export function planStep(name: string, input: unknown, ctx: Ctx, variables: Variables): Plan {
   const step = stepOf(name);
   if (typeof step.plan !== 'function') throw new Error(`${step.op} names datums; it places no blocks.`);
   return step.plan(prepare(step, input, ctx, variables), ctx);
 }
 
 /** Applies one datum step to the model: named levels and grid axes. */
-export function applyStep(name, input, model, ctx, variables) {
+export function applyStep(name: string, input: unknown, model: DatumModel, ctx: Ctx, variables: Variables): void {
   const step = stepOf(name);
   if (typeof step.apply !== 'function') throw new Error(`${step.op} is a build step; it names no datums.`);
   step.apply(prepare(step, input, ctx, variables), model, ctx, variables);
 }
 
 /** The procedure language as published to MCP clients: how a build procedure is written. */
-export function syntax() {
+export function syntax(): Record<string, string> {
   return {
     procedure: 'build(procedure) takes { seed?, templates?, steps }, or just the steps array. Steps run in order, and each counts from what the steps before it placed.',
     step: '{ op, …arguments, id?, repeat? } runs one step from steps; { use: NAME, args?: {…}, repeat? } runs a template.',
@@ -109,13 +111,21 @@ export function syntax() {
   };
 }
 
+/** One step as published to MCP clients. */
+export interface StepDescription {
+  op: string;
+  summary: string;
+  datum?: true;
+  args: Record<string, { type: ArgSpec['type']; required?: true; default?: unknown; description?: string }>;
+}
+
 /** The steps as published to MCP clients. */
-export function catalog() {
+export function catalog(): StepDescription[] {
   return [...OPS.values()].map(describe);
 }
 
 /** One step as published to MCP clients. */
-function describe(step) {
+function describe(step: Step): StepDescription {
   return {
     op: step.op,
     summary: step.summary,
@@ -125,7 +135,7 @@ function describe(step) {
       ...(spec.required ? { required: true } : {}),
       ...(spec.default !== undefined ? { default: spec.default } : {}),
       description: spec.description,
-    }])),
+    }])) as StepDescription['args'],
   };
 }
 
@@ -164,7 +174,7 @@ export function sectionNames() {
 }
 
 /** One section of the step library, as published to MCP clients. */
-export function section(name) {
+export function section(name: string) {
   const syntaxSection = SYNTAX_SECTIONS.find(entry => entry.section === name);
   if (syntaxSection) {
     const all = syntax();

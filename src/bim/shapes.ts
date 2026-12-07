@@ -7,6 +7,8 @@
 // facing is the direction of the full-height side, straight stairs keep one
 // half raised, inner corners raise three quadrants and outer corners one.
 
+import type { Facing, Shape, ShapeKind, StairHalf, StairShape } from './types.ts';
+
 export const AIR = 0;
 export const FULL = 1;
 export const SLAB_BOTTOM = 2;
@@ -15,13 +17,13 @@ export const WALL_X = 44;
 export const WALL_Z = 45;
 export const WALL_POST = 46;
 
-export const FACINGS = ['east', 'south', 'west', 'north'];
-export const STAIR_SHAPES = ['straight', 'inner_left', 'inner_right', 'outer_left', 'outer_right'];
+export const FACINGS: Facing[] = ['east', 'south', 'west', 'north'];
+export const STAIR_SHAPES: StairShape[] = ['straight', 'inner_left', 'inner_right', 'outer_left', 'outer_right'];
 const NEXT_QUADRANT = [1, 3, 0, 2];
-const RAISED = { straight: [1, 3], inner: [1, 3, 2], outer: [3] };
-const toBits = quadrants => quadrants.reduce((mask, quadrant) => mask | (1 << quadrant), 0);
+const RAISED: Record<'straight' | 'inner' | 'outer', number[]> = { straight: [1, 3], inner: [1, 3, 2], outer: [3] };
+const toBits = (quadrants: number[]) => quadrants.reduce((mask, quadrant) => mask | (1 << quadrant), 0);
 
-function raisedQuadrants(facingIndex, shape) {
+function raisedQuadrants(facingIndex: number, shape: StairShape) {
   const family = shape.startsWith('inner') ? 'inner' : shape.startsWith('outer') ? 'outer' : 'straight';
   const turns = (facingIndex + (shape.endsWith('_left') ? 3 : 0)) % 4;
   let quadrants = RAISED[family];
@@ -29,11 +31,14 @@ function raisedQuadrants(facingIndex, shape) {
   return quadrants;
 }
 
-export const stairId = (half, facing, shape) =>
+export const stairId = (half: StairHalf, facing: Facing, shape: StairShape) =>
   4 + Number(half === 'top') * 20 + FACINGS.indexOf(facing) * 5 + STAIR_SHAPES.indexOf(shape);
-export const STEP = { north: [0, -1], east: [1, 0], south: [0, 1], west: [-1, 0] };
-const across = facing => FACINGS[(FACINGS.indexOf(facing) + 2) % 4];
-const leftOf = facing => FACINGS[(FACINGS.indexOf(facing) + 3) % 4];
+export const STEP: Record<Facing, [number, number]> = { north: [0, -1], east: [1, 0], south: [0, 1], west: [-1, 0] };
+const across = (facing: Facing): Facing => FACINGS[(FACINGS.indexOf(facing) + 2) % 4];
+const leftOf = (facing: Facing): Facing => FACINGS[(FACINGS.indexOf(facing) + 3) % 4];
+
+/** The corner a stair takes once placed: straight, or an inner or outer one on a side. */
+export type StairCorner = 'straight' | 'inner_left' | 'inner_right' | 'outer_left' | 'outer_right';
 
 /**
  * The corner a stair takes once placed, as StairBlock reads its neighbours: a
@@ -44,8 +49,8 @@ const leftOf = facing => FACINGS[(FACINGS.indexOf(facing) + 3) % 4];
  * the stairs there, or null, and `beside` tells whether a stair of its own
  * facing and half stands in a direction.
  */
-export function stairCorner(facing, front, behind, beside) {
-  const turn = (other, outer) => {
+export function stairCorner(facing: Facing, front: Facing | null, behind: Facing | null, beside: (name: Facing) => boolean): StairCorner {
+  const turn = (other: Facing | null, outer: boolean): StairCorner | null => {
     if (!other || other === facing || across(other) === facing) return null;
     if (beside(outer ? across(other) : other)) return null;
     return `${outer ? 'outer' : 'inner'}_${leftOf(facing) === other ? 'left' : 'right'}`;
@@ -53,30 +58,34 @@ export function stairCorner(facing, front, behind, beside) {
   return turn(front, true) ?? turn(behind, false) ?? 'straight';
 }
 
-export const SHAPES = [
-  { id: AIR, kind: 'air', mask: 0 },
-  { id: FULL, kind: 'full', mask: 0xff },
-  { id: SLAB_BOTTOM, kind: 'slab', half: 'bottom', mask: 0x0f },
-  { id: SLAB_TOP, kind: 'slab', half: 'top', mask: 0xf0 },
+const empty8 = () => new Float64Array(8);
+const empty4 = () => new Float64Array(4);
+
+export const SHAPES: Shape[] = [
+  { id: AIR, kind: 'air', mask: 0, fill: empty8(), top: empty4(), bottom: empty4() },
+  { id: FULL, kind: 'full', mask: 0xff, fill: empty8(), top: empty4(), bottom: empty4() },
+  { id: SLAB_BOTTOM, kind: 'slab', half: 'bottom', mask: 0x0f, fill: empty8(), top: empty4(), bottom: empty4() },
+  { id: SLAB_TOP, kind: 'slab', half: 'top', mask: 0xf0, fill: empty8(), top: empty4(), bottom: empty4() },
 ];
-for (const half of ['bottom', 'top']) {
+for (const half of ['bottom', 'top'] as const) {
   for (const [facingIndex, facing] of FACINGS.entries()) {
     for (const shape of STAIR_SHAPES) {
       const raised = toBits(raisedQuadrants(facingIndex, shape));
       SHAPES[stairId(half, facing, shape)] = {
         id: stairId(half, facing, shape), kind: 'stairs', half, facing, shape, raised,
         mask: half === 'bottom' ? 0x0f | (raised << 4) : 0xf0 | raised,
+        fill: empty8(), top: empty4(), bottom: empty4(),
       };
     }
   }
 }
 // A wall post fills the central half of the plan across the full height.
-SHAPES[WALL_X] = { id: WALL_X, kind: 'wall', mask: 0 };
-SHAPES[WALL_Z] = { id: WALL_Z, kind: 'wall', mask: 0 };
-SHAPES[WALL_POST] = { id: WALL_POST, kind: 'wall', mask: 0 };
+SHAPES[WALL_X] = { id: WALL_X, kind: 'wall', mask: 0, fill: empty8(), top: empty4(), bottom: empty4() };
+SHAPES[WALL_Z] = { id: WALL_Z, kind: 'wall', mask: 0, fill: empty8(), top: empty4(), bottom: empty4() };
+SHAPES[WALL_POST] = { id: WALL_POST, kind: 'wall', mask: 0, fill: empty8(), top: empty4(), bottom: empty4() };
 // Every shape also gets the height of its top and bottom surface in each plan
 // quadrant, which is what a cell is fitted by once volume has had its say.
-const HEIGHTS = { air: [0, 1], full: [1, 0] };
+const HEIGHTS: Partial<Record<ShapeKind, number[]>> = { air: [0, 1], full: [1, 0] };
 for (const shape of SHAPES) {
   shape.fill = Float64Array.from({ length: 8 }, (_, index) => shape.kind === 'wall' ? 0.5 : (shape.mask >> index) & 1);
   const [top, bottom] = shape.kind === 'slab' ? (shape.half === 'bottom' ? [0.5, 0] : [1, 0.5]) : HEIGHTS[shape.kind] ?? [0, 0];
@@ -84,7 +93,7 @@ for (const shape of SHAPES) {
   shape.bottom = Float64Array.from({ length: 4 }, (_, quadrant) => (shape.kind === 'stairs' ? (shape.half === 'top' ? ((shape.raised >> quadrant) & 1 ? 0 : 0.5) : 0) : bottom));
 }
 
-export function popcount(value) {
+export function popcount(value: number) {
   let count = 0;
   for (; value; value &= value - 1) count++;
   return count;
@@ -95,7 +104,7 @@ const LEVEL_TOLERANCE = 0.25;
 const SLOPE_TOLERANCE = 0.5;
 const COST_MARGIN = 2;
 
-function rank(id, profile) {
+function rank(id: number, profile: StairHalf) {
   const shape = SHAPES[id];
   const half = profile === 'top' ? 'bottom' : 'top';
   if (shape.kind === 'slab') return shape.half === half ? 6 : 2;
@@ -104,11 +113,11 @@ function rank(id, profile) {
 }
 
 // The rank of every shape under a profile, and the shapes a cell may take for a set of options, read once each.
-const RANKS = new Map();
-const ranks = profile => RANKS.get(profile) ?? RANKS.set(profile, Float64Array.from(SHAPES, shape => rank(shape.id, profile))).get(profile);
-const PERMITTED = new Map();
+const RANKS = new Map<StairHalf, Float64Array>();
+const ranks = (profile: StairHalf) => RANKS.get(profile) ?? RANKS.set(profile, Float64Array.from(SHAPES, shape => rank(shape.id, profile))).get(profile)!;
+const PERMITTED = new Map<string, Uint8Array>();
 // Whether a cell may take each shape for a set of options: an upright cell takes no slab and no stair, and a wall only when asked for.
-const permitted = (slab, stairs, wall, upright) => {
+const permitted = (slab: boolean, stairs: boolean, wall: boolean, upright: boolean) => {
   const key = `${slab}${stairs}${wall}${upright}`;
   let allowed = PERMITTED.get(key);
   if (!allowed) {
@@ -144,17 +153,52 @@ const MISS = new Float64Array(SHAPES.length);
 let call = 0;
 
 /** The straight stair, of the half a cell is fitted by, whose visible side climbs the way the surface does. */
-function toward(target, profile) {
+function toward(target: number[], profile: StairHalf) {
   const eastWest = target[1] + target[3] - target[0] - target[2];
   const southNorth = target[2] + target[3] - target[0] - target[1];
   if (Math.max(Math.abs(eastWest), Math.abs(southNorth)) < SLOPE_TOLERANCE) return -1;
   const alongX = Math.abs(eastWest) >= Math.abs(southNorth);
-  const [high, low] = alongX ? [eastWest > 0 ? 'east' : 'west', eastWest > 0 ? 'west' : 'east'] : [southNorth > 0 ? 'south' : 'north', southNorth > 0 ? 'north' : 'south'];
+  const [high, low]: [Facing, Facing] = alongX
+    ? [eastWest > 0 ? 'east' : 'west', eastWest > 0 ? 'west' : 'east']
+    : [southNorth > 0 ? 'south' : 'north', southNorth > 0 ? 'north' : 'south'];
   return stairId(profile === 'top' ? 'bottom' : 'top', profile === 'top' ? high : low, 'straight');
 }
 
 /** Whether a shape, by id, fills every sub-cube of a mask. A wall fills the middle of the cell at every height. */
-const holds = (id, mask) => IS_WALL[id] || !(mask & ~MASKS[id]);
+const holds = (id: number, mask: number) => Boolean(IS_WALL[id]) || !(mask & ~MASKS[id]);
+
+/** The mean height of the surface's upper and lower side in each plan quadrant of the cell. */
+export interface Envelope {
+  role: 'top' | 'soffit';
+  top: number[];
+  bottom: number[];
+}
+
+/** What a cell may take, and what it is fitted against. */
+export interface FitOptions {
+  slab?: boolean;
+  stairs?: boolean;
+  wall?: boolean;
+  preferred?: number[];
+  envelope?: Envelope;
+  required?: number;
+  placed?: (shape: Shape) => Shape;
+}
+
+/** The shape a cell is fitted by, and how far it misses. */
+export interface Fit {
+  best: number;
+  error: number;
+}
+
+interface Choice {
+  slab: boolean;
+  stairs: boolean;
+  wall: boolean;
+  preferred: number[];
+  envelope?: Envelope;
+  as: (shape: Shape) => Shape;
+}
 
 /**
  * Picks the shape for one cell of a surface. Volume alone cannot tell a 45°
@@ -174,15 +218,15 @@ const holds = (id, mask) => IS_WALL[id] || !(mask & ~MASKS[id]);
  * a stair that takes a corner beside its neighbours; every shape is fitted,
  * and read, as that one.
  */
-export function fitShape(fractions, { slab = true, stairs = true, wall = false, preferred = [], envelope, required = 0, placed } = {}) {
-  const as = placed ? shape => placed(shape) : shape => shape;
+export function fitShape(fractions: Float64Array, { slab = true, stairs = true, wall = false, preferred = [], envelope, required = 0, placed }: FitOptions = {}): Fit {
+  const as = placed ? (shape: Shape) => placed(shape) : (shape: Shape) => shape;
   const natural = choose(fractions, { slab, stairs, wall, preferred, envelope, as });
   if (!required || holds(as(SHAPES[natural.best]).id, required)) return natural;
   // The fitter hands `keep` the shape as it would be placed, and the mask is read off that shape as it would be placed in turn.
   return choose(fractions, { slab, stairs, wall, preferred, envelope, as }, placed => holds(as(placed).id, required));
 }
 
-function choose(fractions, { slab, stairs, wall, preferred, envelope, as }, keep) {
+function choose(fractions: Float64Array, { slab, stairs, wall, preferred, envelope, as }: Choice, keep?: (shape: Shape) => boolean): Fit {
   const upright = [0, 1, 2, 3].every(quadrant => Math.abs(fractions[quadrant] - fractions[quadrant + 4]) <= LEVEL_TOLERANCE);
   const allowed = permitted(slab, stairs, wall, upright);
   call++;
@@ -210,8 +254,8 @@ function choose(fractions, { slab, stairs, wall, preferred, envelope, as }, keep
     if (id !== AIR && cost < solidBest) { solidBest = cost; reach = solidBest + COST_MARGIN + 1e-9; }
   }
   // The shapes within a hair of the best cost, and those that are not air, each in the order of SHAPES, which every tie below is broken by.
-  const tied = [];
-  const solids = [];
+  const tied: number[] = [];
+  const solids: number[] = [];
   let air = -1;
   for (let id = 0; id < SHAPES.length; id++) {
     if (MARK[id] !== call) continue;
@@ -219,20 +263,20 @@ function choose(fractions, { slab, stairs, wall, preferred, envelope, as }, keep
     if (id === AIR) air = id;
     else solids.push(id);
   }
-  const ofKind = kind => tied.find(id => SHAPES[id].kind === kind);
+  const ofKind = (kind: ShapeKind) => tied.find(id => SHAPES[id].kind === kind);
   if (upright) {
     // A thin sheet reads as a wall, a face with substance behind it as a full block, and little else as air.
     const sheet = fractions.slice(0, 4).reduce((sum, value) => sum + value, 0);
     const chosen = sheet >= 2 - EPSILON ? ofKind('full') ?? ofKind('wall') : ofKind('wall');
-    return { best: chosen ?? ofKind('air') ?? tied[0], error: best };
+    return { best: chosen ?? ofKind('air') ?? tied[0]!, error: best };
   }
   // Air has to be plainly the better account of the cell's substance; a tie goes to material.
   if (air >= 0 && COST[air] < solidBest - EPSILON) return { best: AIR, error: COST[air] };
-  const profile = envelope?.role === 'soffit' ? 'bottom' : 'top';
+  const profile: StairHalf = envelope?.role === 'soffit' ? 'bottom' : 'top';
   const target = envelope?.[profile];
   const rankOf = ranks(profile);
-  const byRank = (left, right) => rankOf[right] - rankOf[left];
-  let chosen;
+  const byRank = (left: number, right: number) => rankOf[right] - rankOf[left];
+  let chosen: number | undefined;
   if (target) {
     // How far a shape's visible side, top or underside, lies from the surface's.
     const side = profile === 'top' ? TOPS : BOTTOMS;
@@ -252,11 +296,11 @@ function choose(fractions, { slab, stairs, wall, preferred, envelope, as }, keep
   } else {
     chosen = tied.find(id => preferred.includes(id)) ?? tied.slice().sort(byRank)[0];
   }
-  return { best: chosen, error: COST[chosen] };
+  return { best: chosen!, error: COST[chosen!] };
 }
 
 /** Resolves a fitted wall code into a run direction using its neighbours. */
-export function wallCode(neighbours) {
+export function wallCode(neighbours: { north: boolean; south: boolean; east: boolean; west: boolean }) {
   if (neighbours.east || neighbours.west) return neighbours.north || neighbours.south ? WALL_POST : WALL_X;
   return neighbours.north || neighbours.south ? WALL_Z : WALL_POST;
 }

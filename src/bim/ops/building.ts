@@ -4,7 +4,84 @@
 import { SLAB_BOTTOM, SLAB_TOP, stairId, WALL_POST } from '../shapes.ts';
 import { OPPOSITE } from '../math.ts';
 import { picker } from '../materials.ts';
-import { boxOver, cell, coordinate, count, direction, fillPolygon, footprint, HORIZONTAL, lineRuns, nameOfVector, planAt, planOnly, railMaterial, shown, wallRun } from './common.ts';
+import { boxOver, cell, coordinate, count, direction, fillPolygon, footprint, HORIZONTAL, lineRuns, nameOfVector, planAt, planOnly, railMaterial, shown, wallRun, type WallCell } from './common.ts';
+import type { BlockState, Box, Ctx, Emit, Facing, Refs, StateSpec, Step, StepArgs } from '../types.ts';
+
+/** One block state chosen per cell: what a material mix resolves to. */
+type StateFn = (x: number, y: number, z: number) => BlockState | null;
+
+/** A door leaf a plan guards: where it stands, and the state to compare against. */
+type Guard = [number, number, number, BlockState];
+
+/** The head of an opening. */
+type ArchKind = 'flat' | 'round' | 'pointed' | 'corbel';
+
+/** What an opening is. */
+type OpeningKind = 'door' | 'window' | 'hole';
+
+/** One opening of a wall, as openingSpec works it out, with the door leaves withDoors adds. */
+interface Opening {
+  kind: OpeningKind;
+  sill: number;
+  height: number;
+  arch: ArchKind;
+  radius: number;
+  archRows: number;
+  start: number;
+  end: number;
+  centre: number;
+  doorCells: number[];
+  frame: StateFn | null;
+  glass: StateFn | null;
+  door: string | null;
+  facing: Facing | null;
+  leaves?: BlockState[][];
+}
+
+/** An opening of a ring of walls, with the edges it may sit on. */
+interface PlacedOpening {
+  edges: number[];
+  on(from: number[], to: number[]): unknown;
+}
+
+/** What makeRun reads. */
+interface RunSpec {
+  cells: WallCell[];
+  from: number[];
+  to: number[];
+  y: number;
+  height: number;
+  material: unknown;
+  base: unknown;
+  openings?: unknown[];
+  label: string;
+  edge?: number;
+}
+
+/** What a wall run's emit reads: the plan's emit, plus the anchors and guards of the whole part. */
+type RunContext = Emit & { refs?: Refs; guards?: Guard[] };
+
+/** One wall run: cells, materials, openings, and the emit that writes it. */
+interface Run {
+  emit(context: RunContext): void;
+}
+
+/** One column, with its extent and emit. */
+interface ColumnPart {
+  cells: number[][];
+  bottom: number;
+  top: number;
+  emit(context: Emit): void;
+}
+
+/** One arch between two neighbouring columns of a colonnade. */
+interface ColonnadeArch {
+  span: number;
+  ring: { cells: number[][]; rise: number };
+  start: number[];
+  spring: number;
+  alongX: boolean;
+}
 
 const LEVEL = { type: 'scalar', description: 'Y of the lowest row. "@level:NAME" refers to a named level.' };
 const MATERIAL = { type: 'material', description: 'Block ID, state object, list of them, or a { block: weight } mix.' };
@@ -13,7 +90,7 @@ const OPENING_FIELDS = ['at', 'width', 'height', 'sill', 'arch', 'kind', 'frame'
 const ARCHES = ['flat', 'round', 'pointed', 'corbel'];
 
 /** Whether an opening removes a wall cell. `along` counts from the wall start, `row` from the wall bottom. */
-function cut(opening, along, row) {
+function cut(opening: Opening, along: number, row: number): boolean {
   if (along < opening.start || along > opening.end || row < opening.sill || row >= opening.sill + opening.height) return false;
   const archRow = row - opening.sill - opening.height + opening.archRows;
   if (archRow < 0) return true;
@@ -23,31 +100,33 @@ function cut(opening, along, row) {
   return Math.abs(offset) <= opening.radius - 0.5 - archRow;
 }
 
-function openingSpec(raw, index, length, ctx, label, edge = 0) {
+function openingSpec(raw: unknown, index: number, length: number, ctx: Ctx, label: string, edge = 0): Opening {
   const tag = `${label}[${index}]`;
-  const input = typeof raw === 'number' ? { at: raw } : raw;
+  const input = (typeof raw === 'number' ? { at: raw } : raw) as {
+    at?: unknown; kind?: unknown; arch?: unknown; width?: unknown; height?: unknown; sill?: unknown; frame?: unknown; glass?: unknown; door?: unknown; facing?: unknown;
+  };
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error(`${tag} must be a number or an object.`);
   const unknown = Object.keys(input).find(key => !OPENING_FIELDS.includes(key));
   if (unknown) throw new Error(`Unknown field "${unknown}" in ${tag}. Supported: ${OPENING_FIELDS.join(', ')}.`);
   if (typeof input.at !== 'number' || !Number.isFinite(input.at)) throw new Error(`${tag} needs "at": the distance from the start of the wall to the centre of the opening.`);
-  const kind = input.kind ?? 'door';
+  const kind = (input.kind ?? 'door') as OpeningKind;
   if (!['door', 'window', 'hole'].includes(kind)) throw new Error(`${tag}: kind must be door, window or hole.`);
-  const arch = input.arch ?? 'flat';
+  const arch = (input.arch ?? 'flat') as ArchKind;
   if (!ARCHES.includes(arch)) throw new Error(`${tag}: arch must be ${ARCHES.join(', ')}.`);
-  const width = count(input.width ?? (kind === 'window' ? 2 : 1), `${tag} width`);
+  const width = count((input.width ?? (kind === 'window' ? 2 : 1)) as number, `${tag} width`);
   const radius = width / 2;
   const archRows = { flat: 0, round: Math.max(0, Math.ceil(radius - 0.5)), pointed: Math.ceil(radius * 1.732), corbel: Math.max(0, Math.floor(radius)) }[arch];
   const glass = input.glass === false ? null : input.glass ?? (kind === 'window' ? 'glass_pane' : null);
   const door = input.door === false ? null : input.door ?? (kind === 'door' ? true : null);
   // A door two rows tall fills its opening; a doorway without one stands three rows.
-  const height = count(input.height ?? (door ? 2 : kind === 'window' ? 2 : 3), `${tag} height`);
+  const height = count((input.height ?? (door ? 2 : kind === 'window' ? 2 : 3)) as number, `${tag} height`);
   if (height < archRows) throw new Error(`${tag}: height must be at least ${archRows} for a ${arch} arch ${width} wide.`);
   const start = Math.round(input.at - (width - 1) / 2);
   if (start < edge || start + width > length - edge) throw new Error(`${tag} lies outside the wall, which is ${length} long${edge ? `, or reaches a corner cell, which two walls share` : ''}.`);
-  const mix = (value, name) => picker(ctx.materials.resolve(value, `${tag} ${name}`), ctx.seed);
+  const mix = (value: unknown, name: string): StateFn => picker(ctx.materials.resolve(value, `${tag} ${name}`), ctx.seed);
   const centre = start + (width - 1) / 2;
   return {
-    kind, sill: count(input.sill ?? (kind === 'window' ? 1 : 0), `${tag} sill`, 0), height, arch, radius, archRows,
+    kind, sill: count((input.sill ?? (kind === 'window' ? 1 : 0)) as number, `${tag} sill`, 0), height, arch, radius, archRows,
     start, end: start + width - 1, centre,
     // A door takes the middle cell, or the middle two as a pair; the rest of a wider opening stays wall beside it.
     doorCells: width % 2 ? [centre] : [centre - 0.5, centre + 0.5],
@@ -55,15 +134,16 @@ function openingSpec(raw, index, length, ctx, label, edge = 0) {
     // A window holds glass and a door a door of oak, unless the opening says otherwise.
     glass: glass ? mix(glass === true ? 'glass_pane' : glass, 'glass') : null,
     door: door ? (door === true ? 'oak_door' : `${String(door).replace(/^minecraft:/, '').replace(/_door$/, '')}_door`) : null,
-    facing: input.facing ? direction(input.facing, `${tag} facing`) : null,
+    facing: input.facing ? direction(input.facing as string, `${tag} facing`) : null,
   };
 }
 
 /** States of a door's leaves. A pair swings apart, so the leaf further along hinges on its other side. */
-function withDoors(spec, facing, ctx, label) {
+function withDoors(spec: Opening, facing: string, ctx: Ctx, label: string): Opening {
   if (!spec.door) return spec;
+  const door = spec.door;
   spec.leaves = spec.doorCells.map((_, position) => ['lower', 'upper'].map(half => ctx.materials.resolve({
-    name: spec.door, properties: { half, facing: spec.facing ?? facing, hinge: position ? 'right' : 'left', open: 'false' },
+    name: door, properties: { half, facing: spec.facing ?? facing, hinge: position ? 'right' : 'left', open: 'false' },
   }, label)[0].state));
   return spec;
 }
@@ -73,10 +153,10 @@ function withDoors(spec, facing, ctx, label) {
  * place it on one of them: by side, a direction the edge faces or its index,
  * and by at, a coordinate along the edge or a distance from where it starts.
  */
-function placeOpenings(raw, points, label) {
+function placeOpenings(raw: unknown, points: number[][], label: string): PlacedOpening[] {
   const inside = new Set(fillPolygon(points).map(([x, z]) => `${x},${z}`));
   // The way an edge faces, as the side of the footprint it lies on.
-  const facing = (from, to) => {
+  const facing = (from: number[], to: number[]): string => {
     const [dx, dz] = [to[0] - from[0], to[1] - from[1]];
     const length = Math.hypot(dx, dz) || 1;
     const [mx, mz] = [from[0] + dx / 2 + 0.5, from[1] + dz / 2 + 0.5];
@@ -84,53 +164,53 @@ function placeOpenings(raw, points, label) {
     // The nearer axis of the normal, as stairs and doors face one way.
     return nameOfVector(Math.abs(dz) >= Math.abs(dx) ? [Math.sign(-dz) * flip, 0] : [0, Math.sign(dx) * flip]);
   };
-  return (raw ?? []).map((opening, index) => {
-    const input = typeof opening === 'number' ? { at: opening } : opening;
+  return ((raw ?? []) as unknown[]).map((opening, index) => {
+    const input = (typeof opening === 'number' ? { at: opening } : opening) as { side?: unknown; at?: unknown };
     const tag = `${label} openings[${index}]`;
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error(`${tag} must be a number or an object.`);
     if (input.side === undefined) throw new Error(`${tag} needs side: north, east, south or west, or the index of a footprint edge, counting from its first point.`);
-    const edges = typeof input.side === 'number' ? [input.side] : points.map((from, edge) => (HORIZONTAL[input.side] && facing(from, points[(edge + 1) % points.length]) === input.side ? edge : -1)).filter(edge => edge >= 0);
+    const edges = typeof input.side === 'number' ? [input.side] : points.map((from, edge) => (HORIZONTAL[input.side as Facing] && facing(from, points[(edge + 1) % points.length]) === input.side ? edge : -1)).filter(edge => edge >= 0);
     if (typeof input.side === 'number' && (!Number.isInteger(input.side) || input.side < 0 || input.side >= points.length)) throw new Error(`${tag}: side ${shown(input.side)} is not an edge of the footprint, which has ${points.length}.`);
     if (!edges.length) throw new Error(`${tag}: the footprint has no side facing ${shown(input.side)}. It faces ${[...new Set(points.map((from, edge) => facing(from, points[(edge + 1) % points.length])))].join(', ')}.`);
     return {
       edges,
-      on(from, to) {
+      on(from: number[], to: number[]) {
         if (typeof input.at === 'number' || input.at === undefined) return input;
         // A coordinate names where the opening is along the edge, whichever way the edge runs.
-        const axis = input.at && (Object.hasOwn(input.at, 'x') ? 0 : Object.hasOwn(input.at, 'z') ? 1 : -1);
+        const axis = (input.at && (Object.hasOwn(input.at, 'x') ? 0 : Object.hasOwn(input.at, 'z') ? 1 : -1)) as number;
         if (axis < 0 || from[1 - axis] !== to[1 - axis]) throw new Error(`${tag}: at ${shown(input.at)} needs an axis-aligned side; give its distance from where the side starts.`);
-        return { ...input, at: Math.abs(input.at[axis === 0 ? 'x' : 'z'] - from[axis]) };
+        return { ...input, at: Math.abs((input.at as Record<'x' | 'z', number>)[axis === 0 ? 'x' : 'z'] - from[axis]) };
       },
     };
   });
 }
 
 /** One wall run: cells, materials, openings, and the emit that writes it. */
-function makeRun(ctx, { cells, from, to, y, height, material, base, openings, label, edge = 0 }) {
+function makeRun(ctx: Ctx, { cells, from, to, y, height, material, base, openings, label, edge = 0 }: RunSpec): Run {
   const length = Math.max(...cells.map(entry => entry.along)) + 1;
   const wall = picker(ctx.materials.resolve(material, `${label} material`), ctx.seed);
   const plinth = base && typeof base === 'object' ? {
-    height: count(base.height ?? 1, `${label} base.height`, 0),
-    state: picker(ctx.materials.resolve(base.material ?? material, `${label} base.material`), ctx.seed),
+    height: count(((base as { height?: unknown }).height ?? 1) as number, `${label} base.height`, 0),
+    state: picker(ctx.materials.resolve((base as { material?: unknown }).material ?? material, `${label} base.material`), ctx.seed),
   } : null;
   const normal = nameOfVector([-Math.sign(to[1] - from[1]), Math.sign(to[0] - from[0])]) ?? 'east';
   const specs = (openings ?? []).map((raw, index) => {
     return withDoors(openingSpec(raw, index, length, ctx, `${label} openings`, edge), normal, ctx, `${label} openings door`);
   });
-  const byAlong = new Map();
+  const byAlong = new Map<number, WallCell[]>();
   for (const entry of cells) {
     if (!byAlong.has(entry.along)) byAlong.set(entry.along, []);
-    byAlong.get(entry.along).push(entry);
+    byAlong.get(entry.along)!.push(entry);
   }
   return {
     // guards takes [x, y, z, state] for each leaf of a door, for the caller to see it still stands at the end.
-    emit({ put, refs, guards }) {
+    emit({ put, refs, guards }: RunContext) {
       for (const { x, z, along } of cells) {
         for (let row = 0; row < height; row++) {
           const opening = specs.find(spec => along >= spec.start && along <= spec.end && row >= spec.sill && row < spec.sill + spec.height);
           // A door fills two rows of its opening; beside it those rows are wall, not hole.
           const leaf = opening?.leaves ? opening.doorCells.indexOf(along) : -1;
-          if (leaf >= 0 && row < opening.sill + 2) continue;
+          if (leaf >= 0 && row < opening!.sill + 2) continue;
           const besideDoor = opening?.leaves && row < opening.sill + 2;
           if (opening && !besideDoor && cut(opening, along, row)) put(x, y + row, z, opening.glass ? opening.glass(x, y + row, z) : null);
           else put(x, y + row, z, plinth && row < plinth.height ? plinth.state(x, y + row, z) : wall(x, y + row, z));
@@ -161,7 +241,7 @@ function makeRun(ctx, { cells, from, to, y, height, material, base, openings, la
   };
 }
 
-function coping(ctx, cap, input) {
+function coping(ctx: Ctx, cap: 'none' | 'slab' | 'wall' | 'fence', input: string | StateSpec): BlockState | null {
   if (cap === 'none') return null;
   const shapes = ctx.materials.shapeStates(input);
   const state = {
@@ -173,8 +253,8 @@ function coping(ctx, cap, input) {
   return state;
 }
 
-function columnPoints(args) {
-  const points = [];
+function columnPoints(args: StepArgs): number[][] {
+  const points: number[][] = [];
   if (args.at !== undefined) {
     for (const value of Array.isArray(args.at) && Array.isArray(args.at[0]) ? args.at : [args.at]) points.push(planOnly(value, 'at'));
   }
@@ -188,18 +268,18 @@ function columnPoints(args) {
 }
 
 /** A column centred on a plan cell; even sizes extend toward negative coordinates. */
-function column(ctx, args, at, y) {
+function column(ctx: Ctx, args: StepArgs, at: number[], y: number): ColumnPart {
   const size = count(args.size ?? 1, 'size');
   if (size > 6) throw new Error('size must be at most 6.');
   const height = count(args.height ?? 4, 'height');
   const low = -Math.floor(size / 2);
-  const area = extra => {
-    const cells = [];
+  const area = (extra: number): number[][] => {
+    const cells: number[][] = [];
     for (let dz = low - extra; dz < low + size + extra; dz++) for (let dx = low - extra; dx < low + size + extra; dx++) cells.push([at[0] + dx, at[1] + dz]);
     return cells;
   };
   const shaft = picker(ctx.materials.resolve(args.material, 'material'), ctx.seed);
-  const end = (kind, material, slab, label) => {
+  const end = (kind: unknown, material: string | StateSpec, slab: number, label: string): { cells: number[][]; state: StateFn } | null => {
     if (kind === undefined || kind === 'none') return null;
     if (kind === 'slab') {
       const shapes = ctx.materials.shapeStates(material ?? args.material);
@@ -215,7 +295,7 @@ function column(ctx, args, at, y) {
     cells: area(Math.max(base ? 1 : 0, capital ? 1 : 0)),
     bottom: y - (base ? 1 : 0),
     top: y + height - 1 + (capital ? 1 : 0),
-    emit({ put }) {
+    emit({ put }: Emit) {
       for (const [x, z] of area(0)) for (let row = 0; row < height; row++) put(x, y + row, z, shaft(x, y + row, z));
       if (base) for (const [x, z] of base.cells) put(x, y - 1, z, base.state(x, y - 1, z));
       if (capital) for (const [x, z] of capital.cells) put(x, y + height, z, capital.state(x, y + height, z));
@@ -228,10 +308,10 @@ function column(ctx, args, at, y) {
  * opening's left edge, above from the row the arch springs from. The opening
  * is `span` cells wide; even spans centre it on the line between two cells.
  */
-export function archRing(kind, span, rise = span / 2) {
+export function archRing(kind: string, span: number, rise = span / 2): { cells: number[][]; rise: number; jamb: number } {
   const radius = span / 2;
   const reach = Math.ceil(radius) + 2;
-  const cells = [];
+  const cells: number[][] = [];
   let top = 0;
   const big = kind === 'segmental' ? (rise ** 2 + radius ** 2) / (2 * rise) : 0;
   for (let above = 0; above <= reach; above++) {
@@ -255,12 +335,12 @@ export function archRing(kind, span, rise = span / 2) {
   return { cells, rise: top, jamb: Math.ceil(radius) };
 }
 
-function rowPositions(from, to, args) {
+function rowPositions(from: number[], to: number[], args: StepArgs): number[][] {
   const dx = to[0] - from[0];
   const dz = to[1] - from[1];
   const length = Math.hypot(dx, dz);
   const total = args.count ?? (length ? Math.floor(length / count(args.spacing ?? 4, 'spacing')) + 1 : 1);
-  const points = [];
+  const points: number[][] = [];
   for (let index = 0; index < total; index++) {
     points.push([Math.round(from[0] + dx * index / Math.max(1, total - 1)), Math.round(from[1] + dz * index / Math.max(1, total - 1))]);
   }
@@ -276,7 +356,7 @@ const wallBody = {
   cap_material: MATERIAL,
 };
 
-const wall = {
+const wall: Step = {
   op: 'wall',
   summary: 'Straight wall between two plan cells, with an optional plinth, coping and openings.',
   part: true,
@@ -294,8 +374,8 @@ const wall = {
     const cells = wallRun(from, to, count(args.thickness, 'thickness'));
     const run = makeRun(ctx, { cells, from, to, y, height, material: args.material, base: args.base, openings: args.openings, label: 'wall' });
     const top = coping(ctx, args.cap, args.cap_material ?? args.material);
-    const refs = {};
-    const guards = [];
+    const refs: Refs = {};
+    const guards: Guard[] = [];
     return {
       refs,
       guards,
@@ -308,7 +388,7 @@ const wall = {
   },
 };
 
-const walls = {
+const walls: Step = {
   op: 'walls',
   summary: 'Closed ring of walls around a footprint: a rectangle from from/to, or a polygon of plan points.',
   part: true,
@@ -325,8 +405,8 @@ const walls = {
     const points = footprint(args);
     const y = coordinate(args.y, 'y');
     const height = count(args.height, 'height');
-    const runs = [];
-    const cells = [];
+    const runs: Run[] = [];
+    const cells: WallCell[] = [];
     const openings = placeOpenings(args.openings, points, 'walls');
     for (let index = 0; index < points.length; index++) {
       const from = points[index];
@@ -344,9 +424,9 @@ const walls = {
     if (!cells.length) throw new Error('walls: the footprint has no edges.');
     const top = coping(ctx, args.cap, args.cap_material ?? args.material);
     const posts = args.posts ? picker(ctx.materials.resolve(args.posts, 'posts'), ctx.seed) : null;
-    const corners = points.map(([x, z]) => cells.find(entry => entry.x === x && entry.z === z)).filter(Boolean);
-    const refs = {};
-    const guards = [];
+    const corners = points.map(([x, z]) => cells.find(entry => entry.x === x && entry.z === z)).filter((entry): entry is WallCell => Boolean(entry));
+    const refs: Refs = {};
+    const guards: Guard[] = [];
     return {
       refs,
       guards,
@@ -360,7 +440,7 @@ const walls = {
   },
 };
 
-const floor = {
+const floor: Step = {
   op: 'floor',
   summary: 'Floor slab over a footprint, one or more rows thick, with an optional pattern and border.',
   part: true,
@@ -390,13 +470,13 @@ const floor = {
     const alongX = args.axis === 'x';
     if (['checker', 'stripes', 'grid', 'border'].includes(args.pattern) && !accent) throw new Error(`floor: pattern "${args.pattern}" needs accent.`);
     const inside = new Set(cells.map(([x, z]) => `${x},${z}`));
-    const surface = (x, y2, z) => {
+    const surface = (x: number, y2: number, z: number): BlockState => {
       const across = alongX ? z : x;
       switch (args.pattern) {
-        case 'checker': return (x + z) % 2 === 0 ? main(x, y2, z) : accent(x, y2, z);
-        case 'stripes': return Math.abs(across) % 2 === 0 ? main(x, y2, z) : accent(x, y2, z);
-        case 'grid': return x % spacing === 0 || z % spacing === 0 ? accent(x, y2, z) : main(x, y2, z);
-        case 'border': return [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([dx, dz]) => inside.has(`${x + dx},${z + dz}`)) ? main(x, y2, z) : accent(x, y2, z);
+        case 'checker': return (x + z) % 2 === 0 ? main(x, y2, z) : accent!(x, y2, z);
+        case 'stripes': return Math.abs(across) % 2 === 0 ? main(x, y2, z) : accent!(x, y2, z);
+        case 'grid': return x % spacing === 0 || z % spacing === 0 ? accent!(x, y2, z) : main(x, y2, z);
+        case 'border': return [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([dx, dz]) => inside.has(`${x + dx},${z + dz}`)) ? main(x, y2, z) : accent!(x, y2, z);
         case 'planks': {
           const segment = Math.floor(((alongX ? x : z) + across * 3) / spacing);
           let hash = Math.imul(segment, 73428767) ^ Math.imul(across, 912931) ^ ctx.seed;
@@ -428,7 +508,7 @@ const columnBody = {
   capital_material: MATERIAL,
 };
 
-const columns = {
+const columns: Step = {
   op: 'columns',
   summary: 'One column or a grid of columns, with optional base and capital.',
   part: true,
@@ -448,7 +528,7 @@ const columns = {
   },
 };
 
-const colonnade = {
+const colonnade: Step = {
   op: 'colonnade',
   summary: 'A row of columns between two plan cells, with an optional beam and arches.',
   part: true,
@@ -477,10 +557,10 @@ const colonnade = {
     const height = count(args.height ?? 4, 'height');
     const footprints = new Set(list.flatMap(item => item.cells.map(([x, z]) => `${x},${z}`)));
     const beam = args.beam ? count(args.beam_height, 'beam_height') : 0;
-    const beamCells = beam ? wallRun(points[0], points.at(-1), size) : [];
+    const beamCells = beam ? wallRun(points[0], points.at(-1)!, size) : [];
     const beamState = beam ? picker(ctx.materials.resolve(args.beam_material ?? args.material, 'beam_material'), ctx.seed) : null;
     const archState = args.arches !== 'none' ? picker(ctx.materials.resolve(args.arch_material ?? args.material, 'arch_material'), ctx.seed) : null;
-    const arches = [];
+    const arches: ColonnadeArch[] = [];
     if (args.arches !== 'none') {
       for (let index = 0; index + 1 < points.length; index++) {
         const [a, b] = [points[index], points[index + 1]];
@@ -498,14 +578,14 @@ const colonnade = {
       box: boxOver([...list.flatMap(item => item.cells), ...beamCells], Math.min(...list.map(item => item.bottom)), Math.max(...list.map(item => item.top), beam ? y + height + beam - 1 : y)),
       emit({ put }) {
         for (const item of list) item.emit({ put });
-        for (const { x, z } of beamCells) for (let row = 0; row < beam; row++) put(x, y + height + row, z, beamState(x, y + height + row, z));
+        for (const { x, z } of beamCells) for (let row = 0; row < beam; row++) put(x, y + height + row, z, beamState!(x, y + height + row, z));
         for (const { span, ring, start, spring, alongX } of arches) {
           const lintel = Array.from({ length: span }, (_, u) => [u, ring.rise - 1]);
           for (const [u, above] of ring.cells.length ? ring.cells : lintel) {
             for (let extra = low; extra < low + size; extra++) {
               const x = start[0] + (alongX ? u : extra);
               const z = start[1] + (alongX ? extra : u);
-              if (!footprints.has(`${x},${z}`)) put(x, spring + above, z, archState(x, spring + above, z));
+              if (!footprints.has(`${x},${z}`)) put(x, spring + above, z, archState!(x, spring + above, z));
             }
           }
         }
@@ -514,7 +594,7 @@ const colonnade = {
   },
 };
 
-const band = {
+const band: Step = {
   op: 'band',
   summary: 'String course or cornice along a line, or all the way round a footprint, with an optional overhang.',
   part: true,
@@ -534,13 +614,13 @@ const band = {
     const { y, segments, corners } = lineRuns(args, 'band');
     const height = count(args.height, 'height');
     const overhang = count(args.overhang ?? 0, 'overhang', 0);
-    const course = new Map();
-    const out = new Map();
+    const course = new Map<string, { x: number; z: number }>();
+    const out = new Map<string, { x: number; z: number; away: string }>();
     if (overhang && segments.some(({ outward }) => !outward.length)) throw new Error('band: overhang needs an axis-aligned band, or a footprint.');
     for (const { cells } of segments) for (const { x, z } of cells) course.set(`${x},${z}`, { x, z });
     for (let step = 1; step <= overhang; step++) {
       // First come first stay: a stretch that ends at a corner keeps its facing there.
-      const lay = (x, z, away) => out.set(`${x},${z}`, { x, z, away });
+      const lay = (x: number, z: number, away: string) => out.set(`${x},${z}`, { x, z, away });
       for (const { from, axis, cells, outward } of segments) {
         for (const { x: vx, z: vz, base } of outward) {
           for (const { x, z } of cells) {
@@ -553,7 +633,7 @@ const band = {
     }
     const cells = [...course.values()];
     const full = picker(ctx.materials.resolve(args.material, 'material'), ctx.seed);
-    const needs = (kind, message) => {
+    const needs = (kind: 'slab' | 'stairs', message: string) => {
       const shapes = ctx.materials.shapeStates(args.material);
       if (!shapes[kind]) throw new Error(`band: profile "${args.profile}" needs a material family with a ${message}.`);
       return shapes;
@@ -573,9 +653,9 @@ const band = {
         for (const { x, z, away } of out.values()) {
           if (args.profile === 'slab') put(x, y, z, slab);
           else if (args.profile === 'cornice') {
-            put(x, y, z, corbel[stairId('top', OPPOSITE[away], 'straight')]);
+            put(x, y, z, corbel![stairId('top', OPPOSITE[away as Facing], 'straight')]);
             put(x, y + 1, z, full(x, y + 1, z));
-          } else put(x, y, z, stair[stairId('bottom', OPPOSITE[away], 'straight')]);
+          } else put(x, y, z, stair![stairId('bottom', OPPOSITE[away as Facing], 'straight')]);
         }
         if (args.profile === 'cornice') for (const { x, z } of cells) put(x, y + 1, z, full(x, y + 1, z));
       },
@@ -583,7 +663,7 @@ const band = {
   },
 };
 
-const railing = {
+const railing: Step = {
   op: 'railing',
   summary: 'Fence, wall or glass pane railing along a line, or all the way round a footprint, with optional posts.',
   part: true,
@@ -602,7 +682,7 @@ const railing = {
     const height = count(args.height, 'height');
     const every = count(args.posts ?? 0, 'posts', 0);
     // A corner belongs to two stretches and is listed once; a post is due when either stretch calls for one.
-    const cells = new Map();
+    const cells = new Map<string, WallCell & { post: boolean }>();
     for (const { cells: run } of segments) {
       for (const cell of run) cells.set(`${cell.x},${cell.z}`, { ...cell, post: cells.get(`${cell.x},${cell.z}`)?.post || Boolean(every) && cell.along % every === 0 });
     }
@@ -613,19 +693,20 @@ const railing = {
       box: boxOver([...cells.values()], y, y + height - 1 + (every ? 1 : 0)),
       emit({ put }) {
         for (const { x, z, post: isPost } of cells.values()) {
-          const state = isPost ? post : rail;
+          const state = isPost ? post! : rail;
           for (let row = 0; row < height; row++) put(x, y + row, z, state(x, y + row, z));
-          if (isPost) put(x, y + height, z, post(x, y + height, z));
+          if (isPost) put(x, y + height, z, post!(x, y + height, z));
         }
       },
     };
   },
 };
 
-const opening = {
+const opening: Step = {
   op: 'opening',
   summary: 'Cuts a door, window or arched hole through existing blocks, with an optional frame.',
-  part: 'optional',
+  // The value stays the string "optional" at runtime; the Step contract declares part as a boolean.
+  part: 'optional' as unknown as boolean,
   args: {
     at: { type: 'position', required: true, description: 'Bottom cell of the hole, at its centre. It becomes air.' },
     facing: { type: 'north|east|south|west', required: true, description: 'Direction the opening looks toward. The wall runs across it.' },
@@ -651,16 +732,16 @@ const opening = {
     const across = [fx ? 0 : 1, fz ? 0 : 1];
     // The hole is centred on at; one of even width starts there and runs on.
     const first = -Math.floor((width - 1) / 2);
-    const layer = along => Array.from({ length: depth }, (_, step) => [at[0] + fx * step + across[0] * (first + along), at[2] + fz * step + across[1] * (first + along)]);
-    const guards = [];
+    const layer = (along: number): number[][] => Array.from({ length: depth }, (_, step) => [at[0] + fx * step + across[0] * (first + along), at[2] + fz * step + across[1] * (first + along)]);
+    const guards: Guard[] = [];
     const margin = spec.frame ? 1 : 0;
-    const spread = extra => (across[0] ? [extra, 0, 0] : [0, 0, extra]);
-    const corner = ([x, y, z], [dx, dy, dz]) => [x + dx, y + dy, z + dz];
+    const spread = (extra: number): number[] => (across[0] ? [extra, 0, 0] : [0, 0, extra]);
+    const corner = ([x, y, z]: number[], [dx, dy, dz]: number[]): number[] => [x + dx, y + dy, z + dz];
     const low = corner(corner(at, spread(first - margin)), [0, spec.sill - margin, 0]);
     const high = corner(corner(at, spread(first + width - 1 + margin)), [fx * (depth - 1), spec.sill + spec.height - 1 + margin, fz * (depth - 1)]);
     return {
       guards,
-      box: { min: low, max: high },
+      box: { min: low, max: high } as Box,
       emit({ put }) {
         // The hole, from the sill up: glass where the opening asks for it and air otherwise.
         for (let along = 0; along < width; along++) {

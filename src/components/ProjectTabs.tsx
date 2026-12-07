@@ -5,7 +5,7 @@ import { tabsView } from '../editor/editor-view.ts';
 export function ProjectTabs() {
   const tabs = tabsView.useValue();
   const active = tabs.find(tab => tab.active)?.id;
-  const activeTab = useRef(null);
+  const activeTab = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     activeTab.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [active, tabs.length]);

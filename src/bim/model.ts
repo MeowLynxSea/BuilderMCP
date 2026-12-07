@@ -6,9 +6,22 @@
 // covered and leaves everything else, manual edits included, alone.
 
 import { stateKey } from '../core/scene.ts';
+import type { BuildScene } from '../core/scene.ts';
+import type { Anchors, AnchorValue, Axis, BlockState, Box, Level, Model, Part, Refs } from './types.ts';
+
+/** What a step planned, from which a part of the ledger is made. */
+export interface PartInput {
+  id: string;
+  op: string;
+  input: unknown;
+  variables: Record<string, number>;
+  box: Box | null;
+  entries: [number, number, number, BlockState][];
+  refs?: Refs;
+}
 
 /** Standard anchors every part exposes from its bounding box. */
-export function anchorsOf(box) {
+export function anchorsOf(box: Box): Anchors {
   const [min, max] = [box.min, box.max];
   const size = min.map((value, axis) => max[axis] - value + 1);
   const center = min.map((value, axis) => Math.floor((value + max[axis]) / 2));
@@ -20,12 +33,14 @@ export function anchorsOf(box) {
   };
 }
 
+const AXIS: Record<string, number | undefined> = { x: 0, y: 1, z: 2 };
+
 /** The value of an anchor by name: whole, like center, or a component of one, like center_x. */
-export function anchorValue(anchors, name) {
+export function anchorValue(anchors: Anchors | undefined, name: string): AnchorValue | undefined {
   if (!anchors || !Object.hasOwn(anchors, name)) {
-    const axis = { x: 0, y: 1, z: 2 }[name.at(-1)];
+    const axis = AXIS[name.at(-1) ?? ''];
     const base = anchors?.[name.slice(0, -2)];
-    return Array.isArray(base) ? base[axis] : undefined;
+    return Array.isArray(base) && axis !== undefined ? base[axis] : undefined;
   }
   return anchors[name];
 }
@@ -34,70 +49,77 @@ export function anchorValue(anchors, name) {
  * A part from what one step planned. `entries` are [x, y, z, state] for every
  * cell it wrote; `refs` are further anchors the step has for later steps.
  */
-export function partOf({ id, op, input, variables, box, entries, refs = {} }) {
-  const palette = [];
-  const codes = new Map();
+export function partOf({ id, op, input, variables, box, entries, refs = {} }: PartInput): Part {
+  const palette: BlockState[] = [];
+  const codes = new Map<string, number>();
   const cells = new Int32Array(entries.length * 3);
   const indices = new Uint32Array(entries.length);
-  const at = new Map();
+  const at = new Map<string, number>();
   entries.forEach(([x, y, z, state], index) => {
     const key = stateKey(state);
     if (!codes.has(key)) codes.set(key, palette.push(state) - 1);
     cells.set([x, y, z], index * 3);
-    indices[index] = codes.get(key);
+    indices[index] = codes.get(key)!;
     at.set(`${x},${y},${z}`, index);
   });
   return {
     id, op, input, variables, palette, cells, indices, at, refs,
     box: entries.length ? box : null,
-    anchors: entries.length ? { ...anchorsOf(box), ...refs } : { ...refs },
+    anchors: entries.length ? { ...anchorsOf(box as Box), ...refs } : { ...refs },
   };
 }
 
-export class BimModel {
-  constructor() {
-    this.levels = new Map();
-    this.axes = new Map();
-    this.parts = new Map();
-    this.claims = new Map();
-    this.baseline = new Map();
-  }
+/** How much of a part still stands as it was built. */
+export interface Standing {
+  intact: number;
+  covered: number;
+}
+
+export class BimModel implements Model {
+  levels = new Map<string, Level>();
+  axes = new Map<string, Axis>();
+  parts = new Map<string, Part>();
+  claims = new Map<string, string[]>();
+  baseline = new Map<string, BlockState | null>();
 
   /**
    * What the cells of the given parts should hold once those parts are gone,
    * worked out without touching the ledger: the part beneath, or the original
    * block. Cells that another part keeps covered are left out.
    */
-  restoresFor(ids) {
+  restoresFor(ids: Iterable<string>): Map<string, BlockState | null> {
     const leaving = new Set(ids);
-    const restore = new Map();
+    const restore = new Map<string, BlockState | null>();
     for (const id of leaving) {
       for (const key of this.parts.get(id)?.at.keys() ?? []) {
         const stack = this.claims.get(key) ?? [];
         // A cell another part keeps covered does not change yet.
-        if (!leaving.has(stack.at(-1))) continue;
+        if (!leaving.has(stack.at(-1)!)) continue;
         const under = stack.filter(part => !leaving.has(part)).at(-1);
         if (under === undefined) restore.set(key, this.baseline.get(key) ?? null);
-        else { const part = this.parts.get(under); restore.set(key, part.palette[part.indices[part.at.get(key)]]); }
+        else {
+          const part = this.parts.get(under)!;
+          restore.set(key, part.palette[part.indices[part.at.get(key)!]]);
+        }
       }
     }
     return restore;
   }
 
   /** Remembers what cells held before any part claimed them. Call it before a run writes anything. */
-  reserve(keys, read) {
+  reserve(keys: Iterable<string>, read: (key: string) => BlockState | null | undefined) {
     for (const key of keys) {
       if (!this.claims.has(key) && !this.baseline.has(key)) this.baseline.set(key, read(key) ?? null);
     }
   }
 
   /** Forgets a part, and tells what its cells should hold once it is gone: the part beneath, or the original block. */
-  release(id) {
+  release(id: string): Map<string, BlockState | null> {
     const part = this.parts.get(id);
-    const restore = new Map();
+    const restore = new Map<string, BlockState | null>();
     if (!part) return restore;
     for (const key of part.at.keys()) {
-      const stack = this.claims.get(key);
+      const stack = this.claims.get(key)!;
       const at = stack.indexOf(id);
       if (at >= 0) stack.splice(at, 1);
       if (!stack.length) {
@@ -105,8 +127,8 @@ export class BimModel {
         restore.set(key, this.baseline.get(key) ?? null);
         this.baseline.delete(key);
       } else if (at === stack.length) {
-        const under = this.parts.get(stack.at(-1));
-        restore.set(key, under.palette[under.indices[under.at.get(key)]]);
+        const under = this.parts.get(stack.at(-1)!)!;
+        restore.set(key, under.palette[under.indices[under.at.get(key)!]]);
       }
     }
     this.parts.delete(id);
@@ -118,11 +140,11 @@ export class BimModel {
    * leaves the claim stacks, so what stood before the first run is still what
    * a removal puts back.
    */
-  rebuild(part) {
+  rebuild(part: Part) {
     const last = this.parts.get(part.id);
     if (last) {
       for (const key of last.at.keys()) {
-        const stack = this.claims.get(key);
+        const stack = this.claims.get(key)!;
         const at = stack.indexOf(part.id);
         if (at >= 0) stack.splice(at, 1);
         if (!stack.length) this.claims.delete(key);
@@ -135,7 +157,7 @@ export class BimModel {
   }
 
   /** Stores a part as the last writer of its cells. Cells it takes over stay listed under the part beneath. */
-  record(part) {
+  record(part: Part) {
     this.parts.delete(part.id);
     this.parts.set(part.id, part);
     for (const key of part.at.keys()) {
@@ -152,23 +174,23 @@ export class BimModel {
    * state it wrote, and those a later part has built over. The rest has been
    * edited since, by hand or by a step without an id.
    */
-  standing(part, scene) {
+  standing(part: Part, scene: BuildScene): Standing {
     let intact = 0;
     let covered = 0;
     for (const [key, index] of part.at) {
       const block = scene.blocks.get(key);
       if (block && stateKey(block.state) === stateKey(part.palette[part.indices[index]])) { intact++; continue; }
       const stack = this.claims.get(key);
-      if (stack && stack.at(-1) !== part.id && this.parts.has(stack.at(-1))) covered++;
+      if (stack && stack.at(-1) !== part.id && this.parts.has(stack.at(-1)!)) covered++;
     }
     return { intact, covered };
   }
 }
 
-const models = new WeakMap();
+const models = new WeakMap<BuildScene, BimModel>();
 
 /** The model of a scene, created on first use and dropped when the scene is loaded anew. */
-export function modelOf(scene) {
+export function modelOf(scene: BuildScene): BimModel {
   let model = models.get(scene);
   if (!model) {
     model = new BimModel();
@@ -179,11 +201,12 @@ export function modelOf(scene) {
 }
 
 /** Drops the model of a scene once its blocks are replaced wholesale, as when a project loads. */
-export function forgetModel(scene) {
+export function forgetModel(scene: BuildScene) {
   models.delete(scene);
 }
 
-export function serializeModel(model) {
+/** The model as it is written to disk. */
+export function serializeModel(model: Model) {
   return {
     levels: [...model.levels.values()],
     axes: [...model.axes.values()],
@@ -195,32 +218,37 @@ export function serializeModel(model) {
   };
 }
 
-export function restoreModel(model, data) {
+export function restoreModel(model: Model, data: unknown) {
   const fail = notAModel;
-  const list = (value) => (value === undefined ? [] : Array.isArray(value) ? value : fail());
-  const document = data && typeof data === 'object' ? data : fail();
+  const list = (value: unknown): any[] => (value === undefined ? [] : Array.isArray(value) ? value : fail());
+  const document: any = data && typeof data === 'object' ? data : fail();
   if ((document.levels !== undefined && !Array.isArray(document.levels)) || (document.axes !== undefined && !Array.isArray(document.axes)) ||
     (document.baseline !== undefined && !Array.isArray(document.baseline)) || (document.parts !== undefined && !Array.isArray(document.parts))) fail();
-  model.levels = new Map(list(document.levels).map(level => [String(level?.name), level]));
-  model.axes = new Map(list(document.axes).map(axis => [String(axis?.label), axis]));
-  model.baseline = new Map(list(document.baseline).map(([key, state]) => [key, state ?? null]));
+  model.levels = new Map(list(document.levels).map((level: any) => [String(level?.name), level] as [string, Level]));
+  model.axes = new Map(list(document.axes).map((axis: any) => [String(axis?.label), axis] as [string, Axis]));
+  model.baseline = new Map(list(document.baseline).map(([key, state]: [string, BlockState | null]) => [key, state ?? null]));
   model.parts = new Map();
   model.claims = new Map();
   for (const saved of list(document.parts)) {
     if (typeof saved?.id !== 'string' || !Array.isArray(saved.palette) || !Array.isArray(saved.cells) || !Array.isArray(saved.indices) || saved.cells.length % 3 || saved.indices.length * 3 !== saved.cells.length) fail();
-    const palette = [];
-    const codes = new Map();
+    const palette: BlockState[] = [];
+    const codes = new Map<string, number>();
     const cells = Int32Array.from(saved.cells);
     const indices = Uint32Array.from(saved.indices);
-    const at = new Map();
+    const at = new Map<string, number>();
     for (let index = 0; index * 3 < cells.length; index++) at.set(`${cells[index * 3]},${cells[index * 3 + 1]},${cells[index * 3 + 2]}`, index);
     indices.forEach((code, index) => {
       const key = stateKey(saved.palette[code]);
       if (!codes.has(key)) codes.set(key, palette.push(saved.palette[code]) - 1);
-      indices[index] = codes.get(key);
+      indices[index] = codes.get(key)!;
     });
-    const part = { id: saved.id, op: saved.op, input: saved.input, variables: saved.variables, box: saved.box, refs: saved.refs ?? {}, palette, cells, indices, at };
-    part.anchors = part.box ? { ...anchorsOf(part.box), ...part.refs } : { ...part.refs };
+    const refs: Refs = saved.refs ?? {};
+    const box = saved.box;
+    const part: Part = {
+      id: saved.id, op: saved.op, input: saved.input, variables: saved.variables,
+      box, refs, palette, cells, indices, at,
+      anchors: box ? { ...anchorsOf(box), ...refs } : { ...refs },
+    };
     model.parts.set(part.id, part);
     for (const key of at.keys()) {
       const stack = model.claims.get(key);
@@ -231,6 +259,6 @@ export function restoreModel(model, data) {
   return model;
 }
 
-const notAModel = () => {
+const notAModel = (): never => {
   throw new Error('The model document is not one get_model exported.');
 };

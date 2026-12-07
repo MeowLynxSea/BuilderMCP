@@ -1,6 +1,15 @@
 import { BufferTarget, CanvasSource, Output, QUALITY_HIGH, WebMOutputFormat, getFirstEncodableVideoCodec } from 'mediabunny';
 
-export async function encodeReplayVideo(canvas, { frameCount, frameDuration, drawFrame, onFrame, signal }) {
+/** The options the replay exporter drives the encoder with. */
+export interface ReplayVideoOptions {
+  frameCount: number;
+  frameDuration: number;
+  drawFrame: (index: number) => Promise<void> | void;
+  onFrame: (index: number) => void;
+  signal: AbortSignal;
+}
+
+export async function encodeReplayVideo(canvas: HTMLCanvasElement | OffscreenCanvas, { frameCount, frameDuration, drawFrame, onFrame, signal }: ReplayVideoOptions) {
   const { width, height } = canvas;
   const frameRate = 1 / frameDuration;
   const quality = QUALITY_HIGH;

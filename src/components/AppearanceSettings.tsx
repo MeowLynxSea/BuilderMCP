@@ -1,12 +1,16 @@
 import { useSyncExternalStore } from 'react';
+import type { KeyboardEvent } from 'react';
 import { accentHex, getAppearance, setAppearance, subscribe } from '../editor/appearance.ts';
 import { desktop } from '../editor/desktop.ts';
 import { notify } from './ToastStack.tsx';
 import { Icon } from './Icon.tsx';
 
-const activeClass = (name, active) => active ? `${name} active` : name;
+const activeClass = (name: string, active: boolean) => active ? `${name} active` : name;
 
-function Slider({ id, min, max, step, value, onChange, decrease, increase, minusId, plusId }) {
+/** A partial appearance update; matches `setAppearance` in `../editor/appearance.ts`. */
+type AppearancePatch = { theme?: string; accent?: string; fontSize?: number; backgroundMode?: string; liveIntensity?: number; material?: string };
+
+function Slider({ id, min, max, step, value, onChange, decrease, increase, minusId, plusId }: { id: string; min: number; max: number; step: number; value: number; onChange: (value: number) => void; decrease: string; increase: string; minusId?: string; plusId?: string }) {
   const at = Math.round((value - min) / (max - min) * 100);
   return <div className="slider-row">
     <button type="button" className="btn" id={minusId} disabled={value <= min} onClick={() => onChange(Math.max(min, value - step))} aria-label={decrease}><Icon name="minus" /></button>
@@ -15,13 +19,13 @@ function Slider({ id, min, max, step, value, onChange, decrease, increase, minus
   </div>;
 }
 
-function BackgroundMode({ value, onChange }) {
-  function move(event) {
+function BackgroundMode({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  function move(event: KeyboardEvent<HTMLDivElement>) {
     if (!desktop || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
     const next = event.key === 'Home' ? 'none' : event.key === 'End' ? 'live' : value === 'none' ? 'live' : 'none';
     onChange(next);
-    event.currentTarget.querySelector(`[data-background="${next}"]`).focus();
+    (event.currentTarget.querySelector(`[data-background="${next}"]`) as HTMLElement).focus();
   }
   return <div className="t-seg t-seg-full" id="background-mode" role="group" aria-label="窗口背景" onKeyDown={move}>
     <span className="t-seg-thumb" style={{ width: 'calc((100% - 4px) / 2)', transform: `translateX(${value === 'live' ? 100 : 0}%)` }} aria-hidden="true" />
@@ -29,12 +33,12 @@ function BackgroundMode({ value, onChange }) {
   </div>;
 }
 
-export function AppearanceSettings({ hidden }) {
+export function AppearanceSettings({ hidden }: { hidden: boolean }) {
   const { theme, accent, fontSize, backgroundMode, liveIntensity, material } = useSyncExternalStore(subscribe, getAppearance);
   const frosted = material === 'frosted';
   const customAccent = accent !== 'theme' && accentHex(accent);
   const color = !customAccent ? '#4c8dff' : accent.length === 4 ? '#' + [...accent.slice(1)].map(digit => digit.repeat(2)).join('') : accent;
-  function change(patch) {
+  function change(patch: AppearancePatch) {
     try { setAppearance(patch); }
     catch (error) { notify({ title: '无法保存外观设置。', kind: 'danger', message: error instanceof Error ? error.message : String(error) }); }
   }

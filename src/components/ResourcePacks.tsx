@@ -1,10 +1,11 @@
 import { actionsView } from '../editor/editor-view.ts';
 import { useLayoutEffect, useRef } from 'react';
+import type { KeyboardEvent } from 'react';
 import Sortable from 'sortablejs';
 import { desktop } from '../editor/desktop.ts';
 import { localeName } from '../packs/locales.ts';
 import { Icon } from './Icon.tsx';
-import { packsView, packProgressView } from '../editor/editor-view.ts';
+import { packsView, packProgressView, type PackProgressView } from '../editor/editor-view.ts';
 
 export function PackFooter() {
   const actions = actionsView.useValue();
@@ -21,13 +22,13 @@ export function PackFooter() {
 
 export function PackList() {
   const { packs, busy, onOrder, onReload, onRemove } = packsView.useValue();
-  const list = useRef(null);
-  const sortable = useRef(null);
+  const list = useRef<HTMLDivElement | null>(null);
+  const sortable = useRef<Sortable | null>(null);
   const canSort = desktop && !busy && packs.length > 1;
   useLayoutEffect(() => {
     if (!desktop) return;
     const motion = matchMedia('(prefers-reduced-motion: reduce)');
-    const instance = Sortable.create(list.current, {
+    const instance = Sortable.create(list.current!, {
       draggable: '.pack-row', handle: '.pack-handle', dataIdAttr: 'data-pack-id', direction: 'vertical',
       forceFallback: true, fallbackTolerance: 4, ghostClass: 'pack-placeholder', fallbackClass: 'pack-dragging',
       animation: motion.matches ? 0 : 160, easing: 'ease-out', disabled: true,
@@ -40,14 +41,15 @@ export function PackList() {
       },
     });
     sortable.current = instance;
-    const updateMotion = event => instance.option('animation', event.matches ? 0 : 160);
+    const updateMotion = (event: MediaQueryListEvent) => instance.option('animation', event.matches ? 0 : 160);
     motion.addEventListener('change', updateMotion);
     return () => { motion.removeEventListener('change', updateMotion); instance.destroy(); };
   }, []);
   useLayoutEffect(() => { sortable.current?.option('disabled', !canSort); }, [canSort]);
 
-  function move(event, id) {
-    const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+  function move(event: KeyboardEvent<HTMLButtonElement>, id: string) {
+    const steps: Record<string, number> = { ArrowUp: -1, ArrowDown: 1 };
+    const step = steps[event.key];
     if (!step) return;
     event.preventDefault();
     if (!canSort || Sortable.active) return;
@@ -84,7 +86,7 @@ export function PackList() {
   </div>;
 }
 
-function ProgressBar({ value, max }) {
+function ProgressBar({ value, max }: { value: number; max: number }) {
   return <div className={`t-progress${max ? '' : ' indeterminate'}`}>
     <span className="t-progress-fill" style={max ? { width: `${Math.round(Math.min(max, value) / max * 100)}%` } : undefined} />
   </div>;
@@ -92,11 +94,11 @@ function ProgressBar({ value, max }) {
 
 export function PackProgress() {
   const progress = packProgressView.useValue();
-  const { total, completed = 0, name = '当前资源包', stage, processed, files } = progress ?? {};
+  const { total, completed = 0, name = '当前资源包', stage, processed, files }: PackProgressView = progress ?? {};
   return <div className="pack-progress" hidden={!progress}>
     <div className="pack-progress-label"><span>资源包总进度</span><span className="t-num">{total ? `${completed} / ${total}` : ''}</span></div>
-    <ProgressBar value={completed + (files ? processed / files : 0)} max={total} />
+    <ProgressBar value={completed + (files ? (processed as number) / files : 0)} max={total as number} />
     <div className="pack-progress-label"><span title={name}>{name}</span><span>{files ? `${stage} ${processed} / ${files}` : stage}</span></div>
-    <ProgressBar value={processed} max={files} />
+    <ProgressBar value={processed as number} max={files as number} />
   </div>;
 }

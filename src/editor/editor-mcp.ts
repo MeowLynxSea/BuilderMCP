@@ -1,26 +1,90 @@
 import { boundsOf, boxBetween, inBox, point, stateKey } from '../core/scene.ts';
+import type { BuildScene, Position } from '../core/scene.ts';
 import { blockEntityOf } from '../core/block-entities.ts';
 import { analyze } from '../bim/analyze.ts';
 import { modelOf, restoreModel, serializeModel } from '../bim/model.ts';
+import type { Model } from '../bim/types.ts';
 import { planProcedure } from '../bim/procedure.ts';
 import { OPS, catalog as stepCatalog, section as buildSection, sections as buildSections } from '../bim/ops/index.ts';
+import type { BlockCatalog } from '../packs/resource-pack.ts';
 import specification from '../mcp-tools.json' with { type: 'json' };
 import limitSettings from '../mcp-limits.json' with { type: 'json' };
 
-const defaultLimits = Object.fromEntries(Object.entries(limitSettings).map(([key, setting]) => [key, setting.default]));
-const partIds = model => [...model.parts.keys()];
-const nameParts = ids => ids.map(id => `"${id}"`).join(', ');
+/**
+ * The arguments an MCP tool receives. Their shape is decided by the JSON schema in
+ * `mcp-tools.json`, so every handler checks the fields it reads at runtime.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type McpArgs = any;
+
+/** How much of the editor an MCP client may touch. */
+export type McpAccess = 'disabled' | 'read_only' | 'read_write';
+
+/** The ceilings the MCP server enforces on every call. */
+export interface McpLimits {
+  openPaths: number;
+  listBlocks: number;
+  searchPalette: number;
+  searchQueryLength: number;
+  setBlocks: number;
+  fillVolume: number;
+  replayEdge: number;
+  screenshotEdge: number;
+  renderStates: number;
+  buildSteps: number;
+  buildBlocks: number;
+  analyzeCells: number;
+  analyzeView: number;
+}
+
+/**
+ * The editor the MCP tools drive. The controller builds this object; the tools
+ * only ever see it through this contract.
+ */
+export interface EditorApi {
+  projectInfo(): any;
+  openProjects(): any[];
+  access(): McpAccess;
+  importResourcePack(args: McpArgs): any;
+  editScene(action: (scene: BuildScene) => any): Promise<any>;
+  applyHistory(action: 'undo' | 'redo'): Promise<any>;
+  copySelection(): any;
+  startRecording(): any;
+  stopRecording(): any;
+  exportReplay(args: McpArgs): any;
+  getReplayExport(args: McpArgs): any;
+  newProject(args: McpArgs): any;
+  openProject(args: McpArgs): any;
+  saveProject(args: McpArgs): any;
+  exportStructure(scene: BuildScene, format: any): Promise<any>;
+  cameraInfo(): any;
+  setCamera(position: any, target: any, projection: any): void;
+  setProjection(projection: any): void;
+  frame(preset: any, projection: any): void;
+  capture(width: number, options: any, maxEdge: number): Promise<any>;
+  renderBlockStates(states: any[], followCamera: boolean): any;
+  packs(): any[];
+  catalog(): BlockCatalog;
+  status(message: string): void;
+}
+
+/** What a tool handler is given, and what it may answer with. */
+type McpHandler = (args: McpArgs, scene: BuildScene, limits: McpLimits) => unknown;
+
+const defaultLimits = Object.fromEntries(Object.entries(limitSettings).map(([key, setting]) => [key, setting.default])) as unknown as McpLimits;
+const partIds = (model: Model) => [...model.parts.keys()];
+const nameParts = (ids: string[]) => ids.map(id => `"${id}"`).join(', ');
 
 const readOnlyTools = new Set(specification.tools.filter(tool => tool.annotations.readOnlyHint).map(tool => tool.name));
 
-function page(items, offset = 0, limit, maximum) {
+function page(items: unknown[], offset = 0, limit: number | undefined, maximum: number) {
   limit = limit === undefined ? Math.min(50, maximum) : limit;
   if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > maximum) throw new Error(`offset must be non-negative and limit must be 1–${maximum}.`);
   return { total: items.length, offset, items: items.slice(offset, offset + limit), nextOffset: offset + limit < items.length ? offset + limit : null };
 }
 
-export function editorMcp(activeScene, editor) {
-  const handlers = {
+export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
+  const handlers: Record<string, McpHandler> = {
     get_scene: (_, scene) => ({
       ...editor.projectInfo(), blockLimit: scene.blockLimit, language: editor.catalog().locale, bounds: scene.bounds,
       selection: { count: scene.selection.size, bounds: boundsOf(scene.selected) },
@@ -30,7 +94,7 @@ export function editorMcp(activeScene, editor) {
     open_project: (args, _, { openPaths }) => {
       const { path, paths } = args;
       if (paths !== undefined && (path !== undefined || !Array.isArray(paths) || !paths.length || paths.length > openPaths ||
-        paths.some(file => typeof file !== 'string' || !file.trim()))) throw new Error(`Provide 1–${openPaths} file paths in paths, or one path.`);
+        paths.some((file: unknown) => typeof file !== 'string' || !file.trim()))) throw new Error(`Provide 1–${openPaths} file paths in paths, or one path.`);
       return editor.openProject(args);
     },
     save_project: args => editor.saveProject(args),
@@ -100,15 +164,15 @@ export function editorMcp(activeScene, editor) {
       if (!Array.isArray(states) || states.length < 1 || states.length > renderStates) throw new Error(`Provide a states array with 1–${renderStates} entries.`);
       if (typeof follow_camera !== 'boolean') throw new Error('follow_camera must be a boolean.');
       const catalog = editor.catalog();
-      const entries = states.map(input => {
-        const entry = input && typeof input === 'object' && Object.hasOwn(input, 'state') ? input : { state: input };
+      const entries = states.map((input: unknown) => {
+        const entry = input && typeof input === 'object' && Object.hasOwn(input, 'state') ? input as { state: unknown; blockEntity?: unknown } : { state: input };
         const state = catalog.state(entry.state);
         return { state, blockEntity: blockEntityOf(state, entry.blockEntity) };
       });
       return editor.renderBlockStates(entries, follow_camera);
     },
     export_structure: ({ format }, scene) => editor.exportStructure(scene, format),
-    list_build_steps: ({ section, op } = {}) => {
+    list_build_steps: ({ section, op }: { section?: string; op?: string } = {}) => {
       if (section !== undefined && op !== undefined) throw new Error('Give either a section or an op, not both.');
       if (op !== undefined) {
         if (typeof op !== 'string' || !OPS.has(op)) throw new Error(`There is no build step ${JSON.stringify(op ?? '')}. Steps: ${[...OPS.keys()].join(', ')}.`);
@@ -127,17 +191,17 @@ export function editorMcp(activeScene, editor) {
     },
     build: async ({ procedure, dry_run = false, only }, scene, { buildSteps, buildBlocks }) => {
       if (typeof dry_run !== 'boolean') throw new Error('dry_run must be a boolean.');
-      if (only !== undefined && (!Array.isArray(only) || !only.length || only.some(id => typeof id !== 'string'))) throw new Error('only must be a list of part ids.');
+      if (only !== undefined && (!Array.isArray(only) || !only.length || only.some((id: unknown) => typeof id !== 'string'))) throw new Error('only must be a list of part ids.');
       const model = modelOf(scene);
-      const plan = planProcedure(procedure, { model, scene, catalog: editor.catalog(), limits: { steps: buildSteps, blocks: buildBlocks }, only, dryRun: dry_run });
+      const plan = planProcedure(procedure, { model, scene, catalog: editor.catalog(), limits: { steps: buildSteps, blocks: buildBlocks }, only, dryRun: dry_run } as Parameters<typeof planProcedure>[1]);
       if (dry_run) return { ...plan.summary(), blockCount: scene.blocks.size };
       const catalog = editor.catalog();
-      const changes = await scene.setBlocks(plan.entries.map(([x, y, z, state]) => ({ pos: [x, y, z], state })), state => catalog.state(state));
+      const changes = await scene.setBlocks(plan.entries.map(([x, y, z, state]) => ({ pos: [x, y, z] as Position, state })), state => catalog.state(state));
       plan.commit();
       return { ...plan.summary(), changes, blockCount: scene.blocks.size };
     },
     analyze: (query, scene, { analyzeCells, analyzeView }) => ({
-      report: analyze(scene, query, { model: modelOf(scene), limits: { cells: analyzeCells, view: analyzeView } }),
+      report: analyze(scene, query, { model: modelOf(scene), limits: { cells: analyzeCells, view: analyzeView } } as Parameters<typeof analyze>[2]),
     }),
     get_model: ({ part, export: full = false }, scene) => {
       const model = modelOf(scene);
@@ -166,8 +230,8 @@ export function editorMcp(activeScene, editor) {
         return { parts: partIds(model), levels: [...model.levels.keys()], axes: [...model.axes.keys()] };
       }
       if (action === 'remove') {
-        if (!Array.isArray(parts) || !parts.length || parts.some(id => typeof id !== 'string')) throw new Error('remove needs parts, the ids of the parts to take out.');
-        const unknown = parts.filter(id => !model.parts.has(id));
+        if (!Array.isArray(parts) || !parts.length || parts.some((id: unknown) => typeof id !== 'string')) throw new Error('remove needs parts, the ids of the parts to take out.');
+        const unknown = parts.filter((id: string) => !model.parts.has(id));
         if (unknown.length) throw new Error(`There is no part ${nameParts(unknown)}. Parts: ${partIds(model).join(', ') || 'none'}.`);
         const entries = [...model.restoresFor(parts)].filter(([key, state]) => {
           const current = scene.blocks.get(key)?.state ?? null;
@@ -181,7 +245,7 @@ export function editorMcp(activeScene, editor) {
       throw new Error('action must be remove, import or clear.');
     },
   };
-  return async (name, args, limits = defaultLimits) => {
+  return async (name: string, args: McpArgs, limits: unknown = defaultLimits) => {
     if (!Object.hasOwn(handlers, name)) throw new Error(`Unknown tool ${name}`);
     const access = editor.access();
     if (access === 'disabled') throw new Error('MCP access is disabled in the editor’s settings.');
@@ -190,7 +254,8 @@ export function editorMcp(activeScene, editor) {
     }
     const scene = activeScene();
     if (!readOnlyTools.has(name)) scene.assertIdle();
-    const run = () => handlers[name](args, scene, limits);
+    const bounds = limits as McpLimits;
+    const run = () => handlers[name](args, scene, bounds);
     if (['set_blocks', 'fill_box', 'remove_box', 'paste_selection', 'transform_selection', 'build', 'edit_model'].includes(name)) {
       const revision = scene.revision;
       const result = await (editor.editScene ? editor.editScene(run) : run());

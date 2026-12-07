@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { ChangeEvent, FocusEvent, KeyboardEvent } from 'react';
 import { desktop } from '../editor/desktop.ts';
 import { actionsView, mcpView } from '../editor/editor-view.ts';
 import mcpLimitSettings from '../mcp-limits.json';
@@ -7,33 +8,33 @@ import { Icon } from './Icon.tsx';
 
 const defaultLimits = Object.fromEntries(Object.entries(mcpLimitSettings).map(([key, { default: value }]) => [key, value]));
 
-function blurOnEnter(event) {
+function blurOnEnter(event: KeyboardEvent<HTMLInputElement>) {
   if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
   event.preventDefault();
   event.currentTarget.blur();
 }
 
-export function McpSettings({ hidden }) {
+export function McpSettings({ hidden }: { hidden: boolean }) {
   const mcp = mcpView.useValue();
   const actions = actionsView.useValue();
-  const [port, setPort] = useState(null);
-  const [limits, setLimits] = useState({});
-  const [localFeedback, setLocalFeedback] = useState(null);
-  const [copied, setCopied] = useState(null);
+  const [port, setPort] = useState<string | null>(null);
+  const [limits, setLimits] = useState<Record<string, string>>({});
+  const [localFeedback, setLocalFeedback] = useState<{ revision: number; error: boolean; message: string } | null>(null);
+  const [copied, setCopied] = useState<number | null>(null);
   const feedback = localFeedback?.revision === mcp.revision ? localFeedback : mcp.feedback;
   const description = copied === mcp.revision ? '已复制连接地址。' : mcp.description;
 
-  function apply(update) {
+  function apply(update: Record<string, unknown>) {
     setLocalFeedback(null);
     setCopied(null);
     actions['mcp-settings']?.(update);
   }
 
-  function applyPermission(event, update) {
+  function applyPermission(event: ChangeEvent<HTMLInputElement | HTMLSelectElement>, update: Record<string, unknown>) {
     if (event.nativeEvent.isTrusted) apply(update);
   }
 
-  function commitPort(event) {
+  function commitPort(event: FocusEvent<HTMLInputElement>) {
     if (port === null) return;
     setPort(null);
     const input = event.currentTarget;
@@ -42,13 +43,13 @@ export function McpSettings({ hidden }) {
     } else if (input.valueAsNumber !== mcp.port) apply({ port: input.valueAsNumber });
   }
 
-  function commitLimit(event, key) {
+  function commitLimit(event: FocusEvent<HTMLInputElement>, key: string) {
     if (!(key in limits)) return;
     setLimits({});
     const input = event.currentTarget;
     if (!input.validity.valid || !Number.isInteger(input.valueAsNumber)) {
       setLocalFeedback({ revision: mcp.revision, error: true, message: '调用超时与上限需要是范围内的整数。' });
-    } else if (input.valueAsNumber !== mcp.limits?.[key]) apply({ limits: { ...mcp.limits, [key]: input.valueAsNumber } });
+    } else if (input.valueAsNumber !== (mcp.limits as Record<string, number>)?.[key]) apply({ limits: { ...(mcp.limits as Record<string, number>), [key]: input.valueAsNumber } });
   }
 
   async function copyAddress() {
@@ -95,7 +96,7 @@ export function McpSettings({ hidden }) {
               <div className="st-group-title">调用超时与上限</div>
               <div id="mcp-limit-fields">{Object.entries(mcpLimitSettings).map(([key, { label, min, max }]) => <div className="field" key={key}>
                 <label htmlFor={`mcp-limit-${key}`}>{label}</label>
-                <input id={`mcp-limit-${key}`} className="input mono" type="number" min={min} max={max} step="1" required disabled={mcp.busy} value={limits[key] ?? mcp.limits?.[key] ?? ''} onChange={event => setLimits({ ...limits, [key]: event.currentTarget.value })} onBlur={event => commitLimit(event, key)} onKeyDown={blurOnEnter} />
+                <input id={`mcp-limit-${key}`} className="input mono" type="number" min={min} max={max} step="1" required disabled={mcp.busy} value={limits[key] ?? (mcp.limits as Record<string, number>)?.[key] ?? ''} onChange={event => setLimits({ ...limits, [key]: event.currentTarget.value })} onBlur={event => commitLimit(event, key)} onKeyDown={blurOnEnter} />
               </div>)}</div>
               <button className="btn" id="mcp-reset-limits" type="button" disabled={mcp.busy} onClick={() => apply({ limits: defaultLimits })} style={{ margin: '4px 0 10px' }}><Icon name="refresh-cw" />恢复默认值</button>
               <p className="hint">修改后立即生效，新请求直接使用新的限制。若客户端缓存了工具参数，请重新连接。</p>

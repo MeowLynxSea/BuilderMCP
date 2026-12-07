@@ -1,3 +1,4 @@
+import type { FormEvent } from 'react';
 import { actionsView, BLOCK_COUNT_WARNING, replayView, sceneView } from '../editor/editor-view.ts';
 import { MAX_COORDINATE } from '../core/scene.ts';
 import { BlockEntityFields } from './BlockEntityFields.tsx';
@@ -9,7 +10,7 @@ export function Inspector() {
   const actions = actionsView.useValue();
   const { locked } = replayView.useValue();
   const bounds = scene.selectionBounds;
-  function transform(event) {
+  function transform(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const axes = ['X', 'Y', 'Z'];
@@ -46,7 +47,7 @@ export function Inspector() {
   );
 }
 
-function AxisInputs({ name, min, values }) {
+function AxisInputs({ name, min, values }: { name: string; min: number; values?: number[] }) {
   return <div className="axis-inputs">
     {['X', 'Y', 'Z'].map((axis, index) => <label key={axis}><span>{axis}</span>
       <input name={`${name}-${axis}`} defaultValue={values?.[index]} type="number" step="1" min={min} max={MAX_COORDINATE} required aria-label={`${name === 'origin' ? '原点' : '尺寸'} ${axis}`} />

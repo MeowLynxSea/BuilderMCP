@@ -1,12 +1,15 @@
 import { stateKey } from './scene.ts';
+import type { BlockEntity, BlockState, Project } from './scene.ts';
 
 // Header: u32 JSON byte length, then UTF-8 metadata/palette. Each little-endian
 // block record is three i32 coordinates followed by a u32 palette index.
-export function packStructure({ version, name, dataVersion, blocks }) {
-  const palette = [];
-  const paletteIds = new Map();
-  const stateKeys = new WeakMap();
-  const entityKeys = new WeakMap();
+interface PaletteEntry { state: BlockState; blockEntity?: BlockEntity }
+
+export function packStructure({ version, name, dataVersion, blocks }: Project): Uint8Array {
+  const palette: PaletteEntry[] = [];
+  const paletteIds = new Map<string, number>();
+  const stateKeys = new WeakMap<BlockState, string>();
+  const entityKeys = new WeakMap<BlockEntity, string>();
   const indices = new Uint32Array(blocks.length);
   for (let i = 0; i < blocks.length; i++) {
     const { state, blockEntity } = blocks[i];

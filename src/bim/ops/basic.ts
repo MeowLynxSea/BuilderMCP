@@ -5,21 +5,22 @@ import { fbm2, noise2 } from '../math.ts';
 import { classify, isFullCube, picker } from '../materials.ts';
 import { createResolver } from '../resolve.ts';
 import { boxOf, boxOfPoints, cell, cellsOf, coordinate, count, expand, fraction, integerOf, matches, namesOf, plan, planOnly, positive, shown } from './common.ts';
+import type { ArgSpec, BlockState, Box, Step } from '../types.ts';
 
-const LEVEL = { type: 'scalar', description: 'Y. "@level:NAME" refers to a named level.' };
-const MATERIAL = { type: 'material', description: 'Block ID, state object, list of them, or a { block: weight } mix.' };
+const LEVEL: ArgSpec = { type: 'scalar', description: 'Y. "@level:NAME" refers to a named level.' };
+const MATERIAL: ArgSpec = { type: 'material', description: 'Block ID, state object, list of them, or a { block: weight } mix.' };
 const NAME = /^[A-Za-z0-9_-]+$/;
 const FACES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 const SEE_THROUGH = /glass|leaves|ice$|tinted|resin|cactus/;
 const GROUND = /farmland|dirt_path|sculk_catalyst|mud$/;
 
-const letters = index => {
+const letters = (index: number): string => {
   let text = '';
   for (let rest = index + 1; rest > 0; rest = Math.floor((rest - 1) / 26)) text = String.fromCharCode(65 + ((rest - 1) % 26)) + text;
   return text;
 };
 
-const levels = {
+const levels: Step = {
   op: 'levels',
   summary: 'Names the building’s levels so that other steps can count from them: "@level:L2 + 1".',
   datum: true,
@@ -28,7 +29,7 @@ const levels = {
     replace: { type: 'boolean', default: false, description: 'Forget the levels named before this step.' },
   },
   apply(args, model, ctx, variables = {}) {
-    const entries = (Array.isArray(args.levels) ? args.levels : Object.entries(args.levels ?? {})).map(([name, value]) => [expand(ctx, name, variables), value]);
+    const entries = (Array.isArray(args.levels) ? args.levels : Object.entries(args.levels ?? {})).map(([name, value]: [string, unknown]): [string, unknown] => [expand(ctx, name, variables) as string, value]);
     if (!entries.length || entries.some(entry => !Array.isArray(entry) || entry.length !== 2)) throw new Error('levels: give { NAME: y } or [[NAME, y], …].');
     if (args.replace) model.levels.clear();
     for (const [name, value] of entries) {
@@ -38,7 +39,7 @@ const levels = {
   },
 };
 
-const grid = {
+const grid: Step = {
   op: 'grid',
   summary: 'Names the grid axes other steps count from: "@grid:B" is that axis’s coordinate.',
   datum: true,
@@ -50,7 +51,7 @@ const grid = {
   apply(args, model, ctx, variables = {}) {
     if (args.x === undefined && args.z === undefined) throw new Error('grid: give x or z axes.');
     if (args.replace) model.axes.clear();
-    for (const axis of ['x', 'z']) {
+    for (const axis of ['x', 'z'] as const) {
       const given = args[axis];
       const list = given === undefined ? [] : Array.isArray(given) ? given : [given];
       list.forEach((entry, index) => {
@@ -63,7 +64,7 @@ const grid = {
   },
 };
 
-const terrain = {
+const terrain: Step = {
   op: 'terrain',
   summary: 'A stretch of ground: a height field of noise and an expression, layered like a world, with water and shores.',
   part: true,
@@ -92,7 +93,7 @@ const terrain = {
     const scale = noise?.scale ?? 24;
     const seed = (args.seed ?? 0) + (ctx.seed ?? 0);
     if (!(amplitude >= 0) || !(scale > 0)) throw new Error('terrain: noise amplitude must be 0 or more and its scale more than 0.');
-    const layer = (spec, fallback, label) => picker(ctx.materials.resolve(spec ?? fallback, `terrain ${label}`), ctx.seed);
+    const layer = (spec: unknown, fallback: unknown, label: string) => picker(ctx.materials.resolve(spec ?? fallback, `terrain ${label}`), ctx.seed);
     const layers = args.layers ?? {};
     const grass = layer(layers.surface, 'grass_block', 'surface');
     const dirt = layer(layers.filler, 'dirt', 'filler');
@@ -102,18 +103,18 @@ const terrain = {
     const water = args.water === undefined ? null : coordinate(args.water, 'terrain water');
     const beach = water === null ? null : layer(args.beach, 'sand', 'beach');
     const flow = water === null ? null : ctx.materials.resolve('water', 'terrain water')[0].state;
-    const heightAt = (px, pz) => {
+    const heightAt = (px: number, pz: number): number => {
       const [u, v] = [(px - minX) / (maxX - minX + 1), (pz - minZ) / (maxZ - minZ + 1)];
-      let base = y;
+      let base: number | number[] = y;
       if (args.height) {
-        try { base = ctx.evaluate(args.height, { x: px, z: pz, u, v, y }); } catch (error) { throw new Error(`terrain: in height: ${error.message}`, { cause: error }); }
+        try { base = ctx.evaluate(args.height, { x: px, z: pz, u, v, y }); } catch (error) { throw new Error(`terrain: in height: ${(error as Error).message}`, { cause: error }); }
       }
       if (typeof base !== 'number' || !Number.isFinite(base)) throw new Error('terrain: the height expression must work out to a number in x, z, u, v and y.');
       return base + (amplitude ? amplitude * fbm2(px / scale, pz / scale, { seed, octaves: noise.octaves ?? 4 }) : 0);
     };
     const width = maxX - minX + 1;
     const depth = maxZ - minZ + 1;
-    const tops = [];
+    const tops: number[] = [];
     let highest = -Infinity;
     let lowest = Infinity;
     for (let z = minZ; z <= maxZ; z++) {
@@ -124,10 +125,10 @@ const terrain = {
         lowest = Math.min(lowest, top);
       }
     }
-    const at = (x, z) => tops[(z - minZ) * width + (x - minX)];
+    const at = (x: number, z: number): number => tops[(z - minZ) * width + (x - minX)];
     const beside = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-    const inside = (x, z) => x >= minX && x <= maxX && z >= minZ && z <= maxZ;
-    const box = { min: [minX, lowest - thickness + 1, minZ], max: [maxX, Math.max(highest, water ?? -Infinity), maxZ] };
+    const inside = (x: number, z: number): boolean => x >= minX && x <= maxX && z >= minZ && z <= maxZ;
+    const box = { min: [minX, lowest - thickness + 1, minZ], max: [maxX, Math.max(highest, water ?? -Infinity), maxZ] } as Box;
     return {
       box,
       emit({ put }) {
@@ -137,9 +138,9 @@ const terrain = {
             const around = beside.filter(([dx, dz]) => inside(x + dx, z + dz));
             const steep = cliff && around.some(([dx, dz]) => Math.abs(at(x + dx, z + dz) - top) >= 2);
             // Ground level with the water, or one above it beside such ground, takes the beach material.
-            const shore = beach && top <= water + 1 && (top <= water || around.some(([dx, dz]) => at(x + dx, z + dz) <= water));
+            const shore = beach && top <= (water as number) + 1 && (top <= (water as number) || around.some(([dx, dz]) => at(x + dx, z + dz) <= (water as number)));
             for (let row = 0; row < thickness; row++) {
-              put(x, top - row, z, (row > 0 ? row <= fillerDepth ? dirt : rock : steep ? cliff : shore ? beach : grass)(x, top - row, z));
+              put(x, top - row, z, (row > 0 ? row <= fillerDepth ? dirt : rock : steep ? cliff! : shore ? beach! : grass)(x, top - row, z));
             }
             if (args.clear) for (let row = top + 1; row <= highest; row++) put(x, row, z, null);
             if (water !== null) for (let row = top + 1; row <= water; row++) put(x, row, z, flow);
@@ -150,7 +151,7 @@ const terrain = {
   },
 };
 
-const fill = {
+const fill: Step = {
   op: 'fill',
   summary: 'A box of one material: solid, hollow like a room, or only its twelve edges.',
   part: true,
@@ -164,7 +165,7 @@ const fill = {
     const box = boxOf(args.from, args.to, 'fill');
     const state = picker(ctx.materials.resolve(args.material, 'fill material'), ctx.seed);
     const { min, max } = box;
-    const on = (value, axis) => value === min[axis] || value === max[axis];
+    const on = (value: number, axis: number): boolean => value === min[axis] || value === max[axis];
     return {
       box,
       emit({ put }) {
@@ -179,7 +180,7 @@ const fill = {
   },
 };
 
-const clear = {
+const clear: Step = {
   op: 'clear',
   summary: 'Removes every block in a box, or only those of the given materials.',
   args: {
@@ -199,7 +200,7 @@ const clear = {
   },
 };
 
-const replace = {
+const replace: Step = {
   op: 'replace',
   summary: 'Swaps blocks in a box for another material: all of them, the exposed or the buried ones, or a weathered share of them.',
   args: {
@@ -220,7 +221,7 @@ const replace = {
     const scale = positive(args.scale, 'replace scale');
     const { min, max } = box;
     const span = Math.max(1, max[1] - min[1]);
-    const open = (state) => !state || !isFullCube(state) || SEE_THROUGH.test(state.name);
+    const open = (state: BlockState | null | undefined): boolean => !state || !isFullCube(state) || SEE_THROUGH.test(state.name);
     return {
       box,
       emit({ put }) {
@@ -241,7 +242,7 @@ const replace = {
   },
 };
 
-const set = {
+const set: Step = {
   op: 'set',
   summary: 'Writes one material into listed cells.',
   args: {
@@ -250,7 +251,7 @@ const set = {
   },
   plan(args, ctx) {
     if (!Array.isArray(args.cells) || !args.cells.length) throw new Error('set: cells must list [x, y, z] cells.');
-    const cells = args.cells.map((entry, index) => cell(entry, `set cells[${index}]`));
+    const cells = args.cells.map((entry: unknown, index: number) => cell(entry, `set cells[${index}]`));
     const state = picker(ctx.materials.resolve(args.material, 'set material'), ctx.seed);
     return {
       box: boxOfPoints(cells),
@@ -261,7 +262,7 @@ const set = {
   },
 };
 
-const scatter = {
+const scatter: Step = {
   op: 'scatter',
   summary: 'Plants or litter over the ground in an area: a share of the ground cells get a block, gathered in patches.',
   args: {
@@ -313,11 +314,11 @@ const scatter = {
   },
 };
 
-const bears = state => isFullCube(state) || GROUND.test(state.name) || ['slab', 'stairs'].includes(classify(state));
+const bears = (state: BlockState | null): boolean => isFullCube(state) || GROUND.test(state!.name) || (['slab', 'stairs'] as (string | null)[]).includes(classify(state));
 
 // The noise field, sampled once: the value below which a given share of any stretch of it lies.
-let sample = null;
-const noiseCut = share => {
+let sample: number[] | null = null;
+const noiseCut = (share: number): number => {
   sample ??= sampleNoise();
   return sample[Math.min(sample.length - 1, Math.floor(share * sample.length))];
 };
@@ -327,10 +328,10 @@ function sampleNoise() {
   return values.sort((left, right) => left - right);
 }
 
-const TREES = { oak: 'round', birch: 'round', spruce: 'cone', jungle: 'umbrella', acacia: 'umbrella', dark_oak: 'round', cherry: 'round', mangrove: 'round' };
-const SHAPES = { round: [5, 2], cone: [7, 3], umbrella: [6, 4], bush: [2, 3] };
+const TREES: Record<string, string> = { oak: 'round', birch: 'round', spruce: 'cone', jungle: 'umbrella', acacia: 'umbrella', dark_oak: 'round', cherry: 'round', mangrove: 'round' };
+const SHAPES: Record<string, number[]> = { round: [5, 2], cone: [7, 3], umbrella: [6, 4], bush: [2, 3] };
 
-const tree = {
+const tree: Step = {
   op: 'tree',
   summary: 'A tree of logs and leaves, standing on the ground or from a row you name.',
   part: true,
@@ -362,16 +363,16 @@ const tree = {
     }
     const log = ctx.materials.detail(args.log ?? `${kind}_log`, { axis: 'y' }, 'tree log');
     const leaves = ctx.materials.detail(args.leaves ?? `${kind}_leaves`, { persistent: 'true' }, 'tree leaves');
-    const crown = new Map();
+    const crown = new Map<string, 'log' | 'leaves'>();
     // Logs win over leaves where they share a cell.
-    const lay = (cx, cy, cz, what) => {
+    const lay = (cx: number, cy: number, cz: number, what: 'log' | 'leaves') => {
       const key = `${cx},${cy},${cz}`;
       if (what === 'log' || !crown.has(key)) crown.set(key, what);
     };
     for (let row = 0; row < height; row++) lay(x, base + row, z, 'log');
     const top = base + height - 1;
-    const ragged = (cx, cy, cz, share) => noise2(cx * 3.7 + cy * 0.91, cz * 4.3 - cy * 1.13, ctx.seed ?? 0) < share;
-    const disc = (cy, reach, trim) => {
+    const ragged = (cx: number, cy: number, cz: number, share: number): boolean => noise2(cx * 3.7 + cy * 0.91, cz * 4.3 - cy * 1.13, ctx.seed ?? 0) < share;
+    const disc = (cy: number, reach: number, trim: boolean) => {
       for (let dz = -reach; dz <= reach; dz++) {
         for (let dx = -reach; dx <= reach; dx++) {
           const ring = Math.max(Math.abs(dx), Math.abs(dz));
@@ -414,7 +415,7 @@ const tree = {
   },
 };
 
-const resolve = {
+const resolve: Step = {
   op: 'resolve',
   summary: 'Settles stair corners and the connections of walls, fences and panes in and around a box, as a block update would in the game.',
   args: {

@@ -1,10 +1,13 @@
 import { bannerColor, DYE_COLORS, JIGSAW_ORIENTATIONS } from '../core/block-entities.ts';
+import type { BlockEntity, BlockState } from '../core/scene.ts';
+import type { DecodedTexture } from '../rendering/texture-animation.ts';
+import type { FaceDirection, ModelElement, ModelFace, ModelPart, TextureResource } from '../rendering/types.ts';
 
 const sides = ['north', 'east', 'south', 'west'];
-const facingAngles = new Map([['south', 0], ['west', 90], ['north', 180], ['east', 270]]);
+const facingAngles = new Map<string, number>([['south', 0], ['west', 90], ['north', 180], ['east', 270]]);
 const dyeNames = Object.keys(DYE_COLORS);
 const rotations = Array.from({ length: 16 }, (_, i) => String(i));
-const chestTextures = {
+const chestTextures: Record<string, string> = {
   chest: 'normal', trapped_chest: 'trapped', ender_chest: 'ender',
   copper_chest: 'copper', waxed_copper_chest: 'copper',
   exposed_copper_chest: 'copper_exposed', waxed_exposed_copper_chest: 'copper_exposed',
@@ -13,20 +16,33 @@ const chestTextures = {
 };
 const markers = new Set(['barrier', 'light', 'structure_void']);
 
-function vanillaPath(name) {
+/** The banner patterns a banner block carries. */
+interface BannerPatterns {
+  pattern: string;
+  color: string;
+}
+
+/** The parts of the block catalog the special blocks read. */
+interface SpecialCatalog {
+  textures: Map<string, TextureResource>;
+  bannerPatternTexture(pattern: string): string | null;
+  image(key: string): Promise<DecodedTexture | null>;
+}
+
+function vanillaPath(name: string): string {
   return name.startsWith('minecraft:') ? name.slice(10) : '';
 }
 
-function shulkerColor(path) {
+function shulkerColor(path: string): string | null {
   if (path === 'shulker_box') return '';
   const color = path.endsWith('_shulker_box') ? path.slice(0, -12) : null;
-  return dyeNames.includes(color) ? color : null;
+  return dyeNames.includes(color!) ? color : null;
 }
 
-export function specialBlockProperties(name) {
+export function specialBlockProperties(name: string): Record<string, string[]> {
   const path = vanillaPath(name);
   if (Object.hasOwn(chestTextures, path)) {
-    const properties = { facing: sides, waterlogged: ['false', 'true'] };
+    const properties: Record<string, string[]> = { facing: sides, waterlogged: ['false', 'true'] };
     if (path !== 'ender_chest') properties.type = ['single', 'left', 'right'];
     return properties;
   }
@@ -38,20 +54,20 @@ export function specialBlockProperties(name) {
   return {};
 }
 
-const packTexture = path => 'minecraft:' + path;
+const packTexture = (path: string) => 'minecraft:' + path;
 
-function textureFrom(catalog, paths) {
+function textureFrom(catalog: SpecialCatalog, paths: string[]): string | undefined {
   return paths.map(packTexture).find(key => catalog.textures.has(key));
 }
 
-function atlasCuboid(from, to, texture, [w, h, d, u, v], omit = []) {
+function atlasCuboid(from: number[], to: number[], texture: string, [w, h, d, u, v]: number[], omit: string[] = []): ModelElement {
   // Entity textures use a 64 by 64 box unwrap, scaled along with the resource pack.
   const x0 = u + d;
   const x1 = x0 + w;
   const x2 = x1 + d;
   const y0 = v + d;
   const y1 = y0 + h;
-  const layout = {
+  const layout: Record<FaceDirection, number[]> = {
     west: [u, y0, x0, y1],
     north: [x0, y0, x1, y1],
     east: [x1, y0, x2, y1],
@@ -59,17 +75,19 @@ function atlasCuboid(from, to, texture, [w, h, d, u, v], omit = []) {
     down: [x0, v, x1, y0],
     up: [x1, v, x1 + w, y0],
   };
-  const faces = Object.fromEntries(Object.entries(layout)
-    .filter(([face]) => !omit.includes(face))
-    .map(([face, uv]) => [face, { texture, uv: uv.map(pixel => pixel / 4) }]));
+  const faces: Partial<Record<FaceDirection, ModelFace>> = {};
+  for (const [face, uv] of Object.entries(layout)) {
+    if (omit.includes(face)) continue;
+    faces[face as FaceDirection] = { texture, uv: uv.map(pixel => pixel / 4) };
+  }
   return { from, to, faces };
 }
 
-function preview(key, elements, angles = {}) {
+function preview(key: string, elements: ModelElement[], angles: Partial<ModelPart> = {}): ModelPart {
   return { key, model: { namespace: 'minecraft', textures: {}, elements }, ...angles };
 }
 
-function chestPart(catalog, path, properties) {
+function chestPart(catalog: SpecialCatalog, path: string, properties: Record<string, string>): ModelPart | null {
   const base = chestTextures[path];
   const wanted = path !== 'ender_chest' && ['left', 'right'].includes(properties.type) ? properties.type : 'single';
   const texture = textureFrom(catalog, wanted === 'single'
@@ -91,19 +109,20 @@ function chestPart(catalog, path, properties) {
       texture, [half === 'single' ? 2 : 1, 4, 1, 0, 0], seam),
   ];
   for (const { faces } of elements) {
+    const drawn = faces!;
     for (const direction of sides) {
-      const face = faces[direction];
+      const face = drawn[direction as FaceDirection];
       if (!face) continue;
-      const [u0, v0, u1, v1] = face.uv;
+      const [u0, v0, u1, v1] = face.uv!;
       face.uv = [u1, v1, u0, v0];
     }
-    const { uv } = faces.up;
-    [uv[1], uv[3]] = [uv[3], uv[1]];
+    const { uv } = drawn.up!;
+    [uv![1], uv![3]] = [uv![3], uv![1]];
   }
   return preview(texture + ':' + y, elements, { y });
 }
 
-function shulkerPart(catalog, path, properties) {
+function shulkerPart(catalog: SpecialCatalog, path: string, properties: Record<string, string>): ModelPart | null {
   const color = shulkerColor(path);
   const texture = textureFrom(catalog, [color ? 'entity/shulker/shulker_' + color : 'entity/shulker/shulker']);
   if (!texture) return null;
@@ -115,16 +134,16 @@ function shulkerPart(catalog, path, properties) {
   const upper = atlasCuboid([0, 4, 0], [16, 16, 16], texture, [16, 12, 16, 0, 0], ['down']);
   // The shell is unwrapped with its top toward the bottom of the entity model.
   for (const box of [lower, upper]) {
-    const faces = box.faces;
+    const faces = box.faces!;
     const caps = lower === box ? [32, 44, 48, 28] : [16, 0, 32, 16];
-    faces[lower === box ? 'down' : 'up'].uv = caps.map(pixel => pixel / 4);
+    faces[(lower === box ? 'down' : 'up') as FaceDirection]!.uv = caps.map(pixel => pixel / 4);
     [faces.north, faces.south] = [faces.south, faces.north];
   }
   return preview(texture + ':' + facing, [lower, upper], { x, y });
 }
 
-function clothImage(catalog, baseTexture, baseColor, patterns) {
-  const textures = [[baseTexture, baseColor], ...patterns.map(({ pattern, color }) => [catalog.bannerPatternTexture(pattern), color])];
+function clothImage(catalog: SpecialCatalog, baseTexture: string, baseColor: string | null, patterns: BannerPatterns[]): Promise<{ image: HTMLCanvasElement; translucent: boolean } | null> {
+  const textures: [string | null, string][] = [[baseTexture, baseColor as string], ...patterns.map(({ pattern, color }) => [catalog.bannerPatternTexture(pattern), color] as [string | null, string])];
   return Promise.all(textures.map(async ([name, color]) => ({ record: name ? await catalog.image(name) : null, color })))
     .then(layers => {
       const base = layers[0].record?.image;
@@ -132,18 +151,18 @@ function clothImage(catalog, baseTexture, baseColor, patterns) {
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(base.width * 20 / 64));
       canvas.height = Math.max(1, Math.round(base.height * 40 / 64));
-      const output = canvas.getContext('2d');
+      const output = canvas.getContext('2d')!;
       const layer = document.createElement('canvas');
       layer.width = canvas.width;
       layer.height = canvas.height;
-      const context = layer.getContext('2d');
-      const drawMask = image => context.drawImage(image, image.width / 64, image.height / 64,
+      const context = layer.getContext('2d')!;
+      const drawMask = (image: HTMLCanvasElement) => context.drawImage(image, image.width / 64, image.height / 64,
         image.width * 20 / 64, image.height * 40 / 64, 0, 0, layer.width, layer.height);
       context.imageSmoothingEnabled = false;
       for (const { record, color } of layers) {
         if (!record) continue;
         context.globalCompositeOperation = 'copy';
-        context.fillStyle = '#' + DYE_COLORS[color].toString(16).padStart(6, '0');
+        context.fillStyle = '#' + DYE_COLORS[color as keyof typeof DYE_COLORS].toString(16).padStart(6, '0');
         context.fillRect(0, 0, layer.width, layer.height);
         context.globalCompositeOperation = 'multiply';
         drawMask(record.image);
@@ -155,11 +174,11 @@ function clothImage(catalog, baseTexture, baseColor, patterns) {
     });
 }
 
-function bannerPart(catalog, state, entity) {
+function bannerPart(catalog: SpecialCatalog, state: BlockState, entity: BlockEntity | undefined): ModelPart | null {
   const base = textureFrom(catalog, ['entity/banner/banner_base', 'entity/banner_base']);
   if (!base) return null;
   const color = bannerColor(state.name);
-  const patterns = entity?.patterns ?? [];
+  const patterns = (entity as { patterns?: BannerPatterns[] } | undefined)?.patterns ?? [];
   const texture = 'buildermcp:preview/banner/' + JSON.stringify([color, patterns]);
   if (!catalog.textures.has(texture)) catalog.textures.set(texture, { load: () => clothImage(catalog, base, color, patterns) });
 
@@ -169,7 +188,7 @@ function bannerPart(catalog, state, entity) {
   const top = wall ? 14 : 29;
   const bottom = top - 26;
   const z = wall ? 2 : 9;
-  const cloth = {
+  const cloth: ModelElement = {
     from: [1.5, bottom, z], to: [14.5, top, z],
     faces: { south: { texture, uv: [0, 0, 16, 16] }, north: { texture, uv: [16, 0, 0, 16] } },
   };
@@ -179,18 +198,18 @@ function bannerPart(catalog, state, entity) {
   return preview(texture + ':' + wall + ':' + y, elements, { y, fitThumbnail: true });
 }
 
-function markerPart(catalog, path, properties, particle) {
+function markerPart(catalog: SpecialCatalog, path: string, properties: Record<string, string>, particle: string | undefined): ModelPart | null {
   const level = String(properties.level ?? 15).padStart(2, '0');
   const texture = particle && catalog.textures.has(particle) ? particle : textureFrom(catalog,
     path === 'light' ? ['item/light_' + level, 'item/light'] : ['item/' + path]);
   if (!texture) return null;
-  const sprite = { texture, uv: [0, 0, 16, 16] };
+  const sprite: ModelFace = { texture, uv: [0, 0, 16, 16] };
   return preview('marker:' + texture, [{
     from: [3, 3, 8], to: [13, 13, 8], shade: false, faces: { south: sprite },
   }], { marker: true });
 }
 
-export function specialBlockPart(catalog, state, entity, particle) {
+export function specialBlockPart(catalog: SpecialCatalog, state: BlockState, entity: BlockEntity | undefined, particle: string | undefined): ModelPart | null {
   const path = vanillaPath(state.name);
   const properties = state.properties ?? {};
   if (Object.hasOwn(chestTextures, path)) return chestPart(catalog, path, properties);

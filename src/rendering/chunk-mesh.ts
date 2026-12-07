@@ -3,16 +3,43 @@ import * as THREE from 'three';
 export const CHUNK_SIZE = 16;
 const MAX_ARRAY_BYTES = 4 * 1024 * 1024;
 
-export class BlockTextureArrays {
-  #pages = new Map();
+/** One page of a texture array: the layers it holds and the material that draws them. */
+export interface TexturePage {
+  capacity: number;
+  stride: number;
+  texture: THREE.DataArrayTexture;
+  material: THREE.MeshBasicMaterial;
+  used: number;
+}
 
-  constructor(renderer) {
+/** One layer of a texture array: the page it lives in and its index there. */
+export interface TextureLayer {
+  page: TexturePage;
+  index: number;
+}
+
+/** One merged chunk entry: the geometry of a batch and the cells it stands in. */
+export interface ChunkMergeEntry {
+  geometry: THREE.BufferGeometry;
+  cells: number[][];
+  source: { layer?: { index: number } | null };
+  texture?: string | symbol;
+  forceTranslucent?: boolean;
+  doubleSided?: boolean;
+}
+
+export class BlockTextureArrays {
+  layers: number;
+  anisotropy: number;
+  #pages = new Map<string, TexturePage[]>();
+
+  constructor(renderer: THREE.WebGLRenderer) {
     const gl = renderer.getContext();
-    this.layers = Math.min(256, gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS));
+    this.layers = Math.min(256, gl.getParameter((gl as WebGL2RenderingContext).MAX_ARRAY_TEXTURE_LAYERS));
     this.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 4);
   }
 
-  add(image, mipmaps, animatedPixels) {
+  add(image: HTMLCanvasElement, mipmaps: boolean, animatedPixels?: Uint8ClampedArray): TextureLayer | null {
     const { width, height } = image;
     if (width < 1 || height < 1 || Math.max(width, height) > 128) return null;
     const pixels = animatedPixels ?? image.getContext?.('2d')?.getImageData(0, 0, width, height).data;
@@ -39,9 +66,9 @@ export class BlockTextureArrays {
     return layer;
   }
 
-  update({ page, index }, pixels) {
+  update({ page, index }: TextureLayer, pixels: Uint8ClampedArray) {
     const { texture, stride } = page;
-    texture.image.data.set(pixels, index * stride);
+    texture.image.data!.set(pixels, index * stride);
     texture.addLayerUpdate(index);
     texture.needsUpdate = true;
   }
@@ -57,7 +84,7 @@ export class BlockTextureArrays {
   }
 }
 
-function useTextureArray(shader) {
+function useTextureArray(shader: THREE.WebGLProgramParametersWithUniforms) {
   shader.vertexShader = shader.vertexShader
     .replace('#include <uv_pars_vertex>', '#include <uv_pars_vertex>\nattribute float textureLayer;\nflat varying float vTextureLayer;')
     .replace('#include <uv_vertex>', '#include <uv_vertex>\nvTextureLayer = textureLayer;');
@@ -66,12 +93,12 @@ function useTextureArray(shader) {
     .replace('#include <map_fragment>', 'diffuseColor *= texture(map, vec3(vMapUv.x, 1.0 - vMapUv.y, vTextureLayer));');
 }
 
-export function mergeChunkMesh(entries, material, origin) {
+export function mergeChunkMesh(entries: ChunkMergeEntry[], material: THREE.Material, origin: number[]): THREE.Mesh {
   let vertices = 0;
   let indices = 0;
   for (const { geometry, cells } of entries) {
     vertices += geometry.attributes.position.count * cells.length;
-    indices += geometry.index.count * cells.length;
+    indices += geometry.index!.count * cells.length;
   }
   const position = new Float32Array(vertices * 3);
   const color = new Float32Array(vertices * 3);
@@ -81,10 +108,10 @@ export function mergeChunkMesh(entries, material, origin) {
   const faceCells = new Uint16Array(indices / 3);
   let vertexOffset = 0;
   let indexOffset = 0;
-  const textureSources = new Set();
+  const textureSources = new Set<ChunkMergeEntry['source']>();
   for (const { geometry, cells, source } of entries) {
     const { position: template, uv: templateUv, color: templateColor } = geometry.attributes;
-    const templateIndex = geometry.index.array;
+    const templateIndex = geometry.index!.array;
     textureSources.add(source);
     for (const cell of cells) {
       const x = cell[0] - origin[0];
@@ -98,7 +125,7 @@ export function mergeChunkMesh(entries, material, origin) {
       }
       color.set(templateColor.array, vertexOffset * 3);
       uv.set(templateUv.array, vertexOffset * 2);
-      layers.fill(source.layer.index, vertexOffset, vertexOffset + template.count);
+      layers.fill(source.layer!.index, vertexOffset, vertexOffset + template.count);
       for (let i = 0; i < templateIndex.length; i++) index[indexOffset + i] = vertexOffset + templateIndex[i];
       const localCell = x + CHUNK_SIZE * (z + CHUNK_SIZE * y);
       faceCells.fill(localCell, indexOffset / 3, (indexOffset + templateIndex.length) / 3);
@@ -113,7 +140,7 @@ export function mergeChunkMesh(entries, material, origin) {
   geometry.setAttribute('textureLayer', new THREE.BufferAttribute(layers, 1));
   geometry.setIndex(new THREE.BufferAttribute(index, 1));
   geometry.computeBoundingBox();
-  geometry.boundingSphere = geometry.boundingBox.getBoundingSphere(new THREE.Sphere());
+  geometry.boundingSphere = geometry.boundingBox!.getBoundingSphere(new THREE.Sphere());
   const mesh = new THREE.Mesh(geometry, material);
   mesh.position.fromArray(origin);
   mesh.userData.faceCells = faceCells;

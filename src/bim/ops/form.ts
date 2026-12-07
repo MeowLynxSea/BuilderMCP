@@ -8,12 +8,23 @@ import { FULL, SLAB_BOTTOM } from '../shapes.ts';
 import { compileField, emitShapes } from '../surface.ts';
 import { picker } from '../materials.ts';
 import { boxOfPoints, boxOver, cell, compiled, coordinate, count, direction, extentOf, footprint, HORIZONTAL, planAt, pointBounds, positive, railMaterial, unionBox } from './common.ts';
+import type { Compiled, CompiledOptions } from './common.ts';
+import type { BlockState, EmittedShape, Step, StepArgs, SurfaceField } from '../types.ts';
+
+/** The options `compiled` takes; it forwards `detail` to the surface compiler, which CompiledOptions leaves out. */
+type ShellOptions = CompiledOptions & { detail?: number };
+
+/** The per-cell material picker that `picker` returns. */
+type Picker = (x: number, y: number, z: number) => BlockState;
+
+/** Distance in cells from a plan point to a form's surface. */
+type PlanDistance = (px: number, pz: number) => number;
 
 const LEVEL = { type: 'scalar', description: 'Y of the lowest row. "@level:NAME" refers to a named level.' };
 const MATERIAL = { type: 'material', description: 'Block ID, state object, list of them, or a { block: weight } mix.' };
 const DETAIL = { type: '2|4|6', default: '4', description: 'Samples per block edge for the surface compiler. 6 is smoother and slower.' };
 const THICKNESS = { type: 'scalar', default: 1, description: 'Thickness of the shell in blocks, measured across the surface.' };
-const detailOf = args => Number(args.detail ?? 4);
+const detailOf = (args: StepArgs) => Number(args.detail ?? 4);
 
 /**
  * Vertical sections through a shell that follows a profile in the (across,
@@ -23,9 +34,9 @@ const detailOf = args => Number(args.detail ?? 4);
  * at `across` its edges are the two sides of each segment, for as far as
  * those run, and the rounds on the profile's points.
  */
-function shellSection(profile, thickness) {
+function shellSection(profile: number[][], thickness: number): (across: number) => number[] {
   const half = thickness / 2;
-  const segments = [];
+  const segments: { ra: number; ya: number; rb: number; yb: number; ur: number; uy: number; low: number; high: number }[] = [];
   for (let index = 0; index + 1 < profile.length; index++) {
     const [ra, ya] = profile[index];
     const [rb, yb] = profile[index + 1];
@@ -33,11 +44,11 @@ function shellSection(profile, thickness) {
     segments.push({ ra, ya, rb, yb, ur: (rb - ra) / length, uy: (yb - ya) / length, low: Math.min(ra, rb), high: Math.max(ra, rb) });
   }
   return across => {
-    const spans = [];
+    const spans: number[][] = [];
     for (const { ra, ya, rb, yb, ur, uy, low, high } of segments) {
-      let lo = null;
-      let hi = null;
-      const take = (from, to) => { lo = lo === null ? from : Math.min(lo, from); hi = hi === null ? to : Math.max(hi, to); };
+      let lo: number | null = null;
+      let hi: number | null = null;
+      const take = (from: number, to: number) => { lo = lo === null ? from : Math.min(lo, from); hi = hi === null ? to : Math.max(hi, to); };
       if (Math.abs(ur) > 1e-6) {
         // A side of the segment runs level with the segment's own ends, shifted along `across` by the
         // thickness; past those only the rounds on the points reach the line.
@@ -54,10 +65,10 @@ function shellSection(profile, thickness) {
         const reach = Math.sqrt(half * half - gap * gap);
         take(y - reach, y + reach);
       }
-      if (lo !== null) spans.push([lo, hi]);
+      if (lo !== null) spans.push([lo, hi!]);
     }
     spans.sort((a, b) => a[0] - b[0]);
-    const merged = [];
+    const merged: number[][] = [];
     for (const [lo, hi] of spans) {
       const last = merged.at(-1);
       if (last && lo <= last[1] + 1e-9) last[1] = Math.max(last[1], hi);
@@ -68,9 +79,9 @@ function shellSection(profile, thickness) {
 }
 
 /** Sections of the solid body bounded by a profile given as [radius, y] pairs. */
-function solidSection(profile, across) {
-  const spans = [];
-  let start = null;
+function solidSection(profile: number[][], across: number): number[] {
+  const spans: number[] = [];
+  let start: number | null = null;
   for (let index = 0; index + 1 < profile.length; index++) {
     const [ra, ya] = profile[index];
     const [rb, yb] = profile[index + 1];
@@ -80,16 +91,16 @@ function solidSection(profile, across) {
       start = null;
     }
   }
-  if (start !== null) spans.push(start, profile.at(-1)[1]);
+  if (start !== null) spans.push(start, profile.at(-1)![1]);
   return spans;
 }
 
 /** Profile of a dome as [radius, height] pairs from the springing to the top. */
-function domeProfile(kind, radius, height) {
-  const points = [];
+function domeProfile(kind: string, radius: number, height: number): number[][] {
+  const points: number[][] = [];
   for (let index = 0; index <= 256; index++) {
     const t = index / 256;
-    let r;
+    let r: number;
     if (kind === 'onion') r = radius * Math.sin(Math.PI * (0.2 + 0.8 * t));
     else if (kind === 'bell') r = radius * Math.cos((Math.PI * t) / 2) ** 0.7;
     else if (kind === 'cone') r = radius * (1 - t);
@@ -104,14 +115,16 @@ function domeProfile(kind, radius, height) {
  * the whole solid. For polygonal domes the distance is measured to the
  * nearest side, so `radius` is the apothem.
  */
-function domeField({ centre, y, radius, height, kind, sides, thickness, solid }) {
+function domeField({ centre, y, radius, height, kind, sides, thickness, solid }: {
+  centre: number[]; y: number; radius: number; height: number; kind: string; sides: number; thickness: number; solid: boolean;
+}): SurfaceField {
   const profile = domeProfile(kind, radius, height);
   const shell = solid ? null : shellSection(profile, thickness);
   const sector = (2 * Math.PI) / sides;
   const inset = Math.cos(Math.PI / sides);
   const reach = sides ? radius / inset : radius;
-  const cache = new Map();
-  const columnAt = dist => {
+  const cache = new Map<number, number[]>();
+  const columnAt = (dist: number): number[] => {
     const key = Math.round(dist * 256);
     let spans = cache.get(key);
     if (!spans) {
@@ -126,7 +139,7 @@ function domeField({ centre, y, radius, height, kind, sides, thickness, solid })
     return spans;
   };
   // How far a plan point is from the centre, in the way the polygon measures it.
-  const scaled = (px, pz) => {
+  const scaled = (px: number, pz: number): number => {
     const dx = px - centre[0];
     const dz = pz - centre[1];
     let dist = Math.hypot(dx, dz);
@@ -136,18 +149,20 @@ function domeField({ centre, y, radius, height, kind, sides, thickness, solid })
     }
     return dist;
   };
-  return {
+  const field: SurfaceField = {
     bounds: {
       min: [Math.floor(centre[0] - reach - thickness), y, Math.floor(centre[1] - reach - thickness)],
       max: [Math.ceil(centre[0] + reach + thickness), Math.ceil(y + height + thickness + 1), Math.ceil(centre[1] + reach + thickness)],
     },
-    // The room is what a wall on the springing line leaves.
-    room: solid ? null : (px, pz) => scaled(px, pz) <= radius,
     column(px, pz) {
       const dist = scaled(px, pz);
       return dist > reach + thickness / 2 ? [] : columnAt(dist);
     },
   };
+  // The room is what a wall on the springing line leaves. Where the dome is solid there is none; the
+  // compiler asks only `typeof room === 'function'`, so the property is left off where it was null.
+  if (!solid) field.room = (px, pz) => scaled(px, pz) <= radius;
+  return field;
 }
 
 /**
@@ -155,7 +170,7 @@ function domeField({ centre, y, radius, height, kind, sides, thickness, solid })
  * springing points and the crown, and the outer one `thickness` beyond it.
  * Sections reach past the bay where the outer arc falls below the springing.
  */
-function archShell(profile, span, rise, thickness) {
+function archShell(profile: string, span: number, rise: number, thickness: number): { reach: number; at(x: number): [number, number] | null } {
   const half = span / 2;
   if (profile === 'flat') return { reach: half, at: x => (Math.abs(x) <= half ? [rise, rise + thickness] : null) };
   const centre = profile === 'pointed' ? Math.max(0, (rise * rise - half * half) / (2 * half)) : 0;
@@ -175,7 +190,7 @@ function archShell(profile, span, rise, thickness) {
 
 const ROOF_KINDS = ['hip', 'pyramid', 'gable', 'shed', 'mansard', 'gambrel'];
 
-function rectangleOf(points) {
+function rectangleOf(points: number[][]) {
   if (points.length !== 4) return null;
   const xs = [...new Set(points.map(([x]) => x))];
   const zs = [...new Set(points.map(([, z]) => z))];
@@ -183,8 +198,8 @@ function rectangleOf(points) {
 }
 
 /** Signed distance from a plan point to a polygon in world coordinates: positive inside. */
-function polygonDistance(points) {
-  const inside = (px, pz) => {
+function polygonDistance(points: number[][]): PlanDistance {
+  const inside = (px: number, pz: number) => {
     let odd = false;
     for (let index = 0; index < points.length; index++) {
       const [ax, az] = points[index];
@@ -208,10 +223,10 @@ function polygonDistance(points) {
 }
 
 /** Rise of the roof surface above the eave for a point `distance` cells in from the eave, and the slope there. */
-function roofSlopes(args, kind) {
-  const piecewise = (lower, upper, breakAt) => ({
-    rise: distance => (distance <= breakAt ? distance * lower : breakAt * lower + (distance - breakAt) * upper),
-    slope: distance => (distance <= breakAt ? lower : upper),
+function roofSlopes(args: StepArgs, kind: string): { rise(distance: number): number; slope(distance: number): number } {
+  const piecewise = (lower: number, upper: number, breakAt: number) => ({
+    rise: (distance: number) => (distance <= breakAt ? distance * lower : breakAt * lower + (distance - breakAt) * upper),
+    slope: (distance: number) => (distance <= breakAt ? lower : upper),
   });
   if (args.pitches !== undefined) {
     const [lower, upper, breakAt] = Array.isArray(args.pitches) ? args.pitches : [];
@@ -227,7 +242,7 @@ function roofSlopes(args, kind) {
   return piecewise(1, 1, 0);
 }
 
-const roof = {
+const roof: Step = {
   op: 'roof',
   summary: 'A pitched roof over a footprint: gable, hip, pyramid, shed, mansard or gambrel, with overhang and gable ends.',
   part: true,
@@ -264,8 +279,8 @@ const roof = {
     const north = bounds.minZ;
     const south = bounds.maxZ + 1;
     const ridge = args.ridge ?? (east - west >= south - north ? 'x' : 'z');
-    const distance = kind === 'shed'
-      ? { east: (px, pz) => east - px, west: (px, pz) => px - west, south: (px, pz) => south - pz, north: (px, pz) => pz - north }[args.facing]
+    const distance: PlanDistance = kind === 'shed'
+      ? ({ east: (px, pz) => east - px, west: (px, pz) => px - west, south: (px, pz) => south - pz, north: (px, pz) => pz - north } as Record<string, PlanDistance>)[args.facing]
       : kind === 'gable' || kind === 'gambrel'
         ? ridge === 'x' ? (px, pz) => Math.min(pz - north, south - pz) : (px, pz) => Math.min(px - west, east - px)
         : rectangle
@@ -278,8 +293,8 @@ const roof = {
     const thickness = positive(args.thickness ?? 1, 'thickness');
     const solid = Boolean(args.solid);
     // The surface rises from the eave row itself, which puts the first stair exactly in it.
-    const top = at => Math.min(y + rise(at), cap === null ? Infinity : y + cap);
-    const cells = [];
+    const top = (at: number) => Math.min(y + rise(at), cap === null ? Infinity : y + cap);
+    const cells: { x: number; z: number; at: number }[] = [];
     for (let z = north - overhang; z < south + overhang; z++) {
       for (let x = west - overhang; x < east + overhang; x++) {
         const at = distance(x + 0.5, z + 0.5);
@@ -296,7 +311,7 @@ const roof = {
     // The roof reaches from the footprint out by its overhang, and no further: along a ridge or a shed's length
     // the surface would run on, and is cut to this.
     const [x0, x1, z0, z1] = [west - overhang, east + overhang - 1, north - overhang, south + overhang - 1];
-    const band = (px, pz) => {
+    const band = (px: number, pz: number): number[] => {
       if (px < x0 || px > x1 + 1 || pz < z0 || pz > z1 + 1) return [];
       const at = distance(px, pz);
       if (at <= -overhang) return [];
@@ -330,18 +345,18 @@ const roof = {
     // reads the roof's last column there as solid from the ground up to its surface: that is the wall, or the
     // air under the overhang, which the sky is not to reach by. The roof is placed by its own reading there.
     const slopesAlongZ = kind === 'shed' ? args.facing === 'north' || args.facing === 'south' : ridge === 'x';
-    const onEnd = slopesAlongZ ? ({ x }) => x === bounds.minX || x === bounds.maxX : ({ z }) => z === bounds.minZ || z === bounds.maxZ;
+    const onEnd: (cell: { x: number; z: number }) => boolean = slopesAlongZ ? ({ x }) => x === bounds.minX || x === bounds.maxX : ({ z }) => z === bounds.minZ || z === bounds.maxZ;
     const ends = !solid && kind !== 'hip';
-    const past = along => (ends && slopesAlongZ === along ? 1 : 0);
-    const onEdge = (x, z) => (slopesAlongZ ? x === x0 || x === x1 : z === z0 || z === z1);
+    const past = (along: boolean) => (ends && slopesAlongZ === along ? 1 : 0);
+    const onEdge = (x: number, z: number) => (slopesAlongZ ? x === x0 || x === x1 : z === z0 || z === z1);
     const bottom = Math.floor(lowest) - 1;
-    const column = ends
+    const column: (px: number, pz: number) => number[] = ends
       ? (px, pz) => {
         const part = band(px, pz);
         return part.length && onEdge(Math.floor(px), Math.floor(pz)) ? [bottom - 1, part[1]] : part;
       }
       : band;
-    const field = {
+    const field: SurfaceField = {
       bounds: {
         min: [x0 - past(true), bottom, z0 - past(false)],
         max: [x1 + past(true), Math.ceil(highest), z1 + past(false)],
@@ -352,8 +367,9 @@ const roof = {
       column,
       own: ends ? (px, pz) => (onEdge(Math.floor(px), Math.floor(pz)) ? band(px, pz) : null) : undefined,
     };
-    const surface = compiled(ctx, args.material, field, { detail: detailOf(args), soffit: args.soffit, shell: !solid });
-    const gableCells = [];
+    const options: ShellOptions = { detail: detailOf(args), soffit: args.soffit, shell: !solid };
+    const surface = compiled(ctx, args.material, field, options);
+    const gableCells: number[][] = [];
     if (args.gables && ends) {
       for (const { x, z, at } of cells) {
         if (at > 0 && onEnd({ x, z })) for (let row = y; row < top(at) - thickness; row++) gableCells.push([x, row, z]);
@@ -363,7 +379,7 @@ const roof = {
     return {
       box: unionBox(surface.box, boxOfPoints(gableCells)),
       emit(context) {
-        for (const [x, row, z] of gableCells) context.put(x, row, z, gable(x, row, z));
+        for (const [x, row, z] of gableCells) context.put(x, row, z, gable!(x, row, z));
         surface.emit(context);
       },
     };
@@ -372,7 +388,7 @@ const roof = {
 
 const DOME_KINDS = ['hemisphere', 'onion', 'bell', 'cone'];
 
-const dome = {
+const dome: Step = {
   op: 'dome',
   summary: 'A dome or conical roof, round or polygonal, hollow or solid, compiled into stairs and slabs.',
   part: true,
@@ -399,14 +415,15 @@ const dome = {
       centre: [at[0] + 0.5, at[1] + 0.5], y, radius, height, kind, sides: args.sides ?? 0,
       thickness: positive(args.thickness ?? 1, 'thickness'), solid: Boolean(args.solid),
     });
-    const surface = compiled(ctx, args.material, field, { detail: detailOf(args), soffit: args.soffit, shell: !args.solid });
+    const options: ShellOptions = { detail: detailOf(args), soffit: args.soffit, shell: !args.solid };
+    const surface = compiled(ctx, args.material, field, options);
     return { box: surface.box, emit: context => surface.emit(context) };
   },
 };
 
 const VAULT_PROFILES = ['semicircular', 'segmental', 'pointed', 'flat'];
 
-const vault = {
+const vault: Step = {
   op: 'vault',
   summary: 'A barrel or groin vault over a bay: the ceiling shell, optionally filled up to the floor above.',
   part: true,
@@ -439,12 +456,12 @@ const vault = {
     const spanZ = maxZ - minZ + 1;
     const alongX = kind === 'barrel' ? (args.axis ? args.axis === 'x' : spanX >= spanZ) : null;
     const thickness = positive(args.thickness ?? 1, 'thickness');
-    const defaultRise = { semicircular: 0.5, segmental: 0.25, pointed: 0.866, flat: 0 }[profile];
-    const shellOf = span => archShell(profile, span, args.rise ?? (profile === 'flat' ? 1 : span * defaultRise), thickness);
+    const defaultRise = ({ semicircular: 0.5, segmental: 0.25, pointed: 0.866, flat: 0 } as Record<string, number>)[profile];
+    const shellOf = (span: number) => archShell(profile, span, args.rise ?? (profile === 'flat' ? 1 : span * defaultRise), thickness);
     const acrossX = shellOf(spanX);
     const acrossZ = shellOf(spanZ);
     // A barrel spans its bay across the axis; a groin vault takes whichever web is the lower one here.
-    const section = (px, pz) => {
+    const section = (px: number, pz: number) => {
       const one = acrossX.at(px - minX - spanX / 2);
       const other = acrossZ.at(pz - minZ - spanZ / 2);
       if (kind === 'barrel') return alongX ? other : one;
@@ -455,7 +472,7 @@ const vault = {
     const top = args.fill ? coordinate(args.top, 'top') : null;
     const pad = Math.ceil(thickness) + 1;
     const highest = y + Math.max(args.rise ?? 0, spanX * defaultRise, spanZ * defaultRise, profile === 'flat' ? 1 : 0) + thickness + 1;
-    const field = {
+    const field: SurfaceField = {
       bounds: { min: [minX - pad, y, minZ - pad], max: [maxX + pad, top ?? Math.ceil(highest), maxZ + pad] },
       // The arch runs on past the bay into the masonry; the room is the bay alone.
       room: (px, pz) => px >= minX && px <= maxX + 1 && pz >= minZ && pz <= maxZ + 1,
@@ -475,7 +492,7 @@ const vault = {
           const [x, row, z] = pos;
           const family = under ? soffit : shapes;
           const span = fill && section(x + 0.5, z + 0.5);
-          put(x, row, z, span && row >= span[1] + y ? fill(x, row, z) : family.states[shape] ?? family.states[FULL]);
+          put(x, row, z, span && row >= span[1] + y ? fill!(x, row, z) : family.states[shape] ?? family.states[FULL]);
         }
       },
     };
@@ -484,7 +501,7 @@ const vault = {
 
 const ARCH_KINDS = ['round', 'segmental', 'pointed', 'corbel'];
 
-const arch = {
+const arch: Step = {
   op: 'arch',
   summary: 'An arch ring with optional jambs and spandrels: freestanding, or set into a wall.',
   part: true,
@@ -510,7 +527,7 @@ const arch = {
     const legs = count(args.legs ?? 0, 'legs', 0);
     const depth = count(args.depth, 'depth');
     const radius = span / 2;
-    let inside;
+    let inside: (along: number, above: number) => boolean;
     if (kind === 'round') inside = (along, above) => Math.hypot(along, above + 0.5) < radius;
     else if (kind === 'pointed') inside = (along, above) => Math.hypot(Math.abs(along) + radius, above + 0.5) < 2 * radius;
     else if (kind === 'corbel') inside = (along, above) => Math.abs(along) + 0.5 + above <= radius;
@@ -524,7 +541,7 @@ const arch = {
     while (inside(jamb, 0)) jamb++;
     // The ring is the outline of the opening: every cell outside it that touches it.
     const limit = Math.ceil(kind === 'pointed' ? radius * 1.8 : kind === 'corbel' ? radius : radius + 1) + 2;
-    const ring = [];
+    const ring: number[][] = [];
     let top = 0;
     for (let above = 0; above <= limit; above++) {
       for (let along = -jamb; along <= jamb; along++) {
@@ -535,7 +552,7 @@ const arch = {
         }
       }
     }
-    const spandrels = [];
+    const spandrels: number[][] = [];
     if (args.fill) {
       const inRing = new Set(ring.map(([along, above]) => `${along},${above}`));
       for (let above = 0; above <= top; above++) {
@@ -546,9 +563,9 @@ const arch = {
     }
     const stone = picker(ctx.materials.resolve(args.material, 'material'), ctx.seed);
     const around = args.fill ? (args.fill === true ? stone : picker(ctx.materials.resolve(args.fill, 'fill'), ctx.seed)) : null;
-    const jambs = [];
+    const jambs: number[][] = [];
     for (let above = -legs; above < 0; above++) jambs.push([-jamb, above], [jamb, above]);
-    const opening = [];
+    const opening: number[][] = [];
     if (args.clear) {
       for (let above = -legs; above <= limit; above++) {
         for (let along = -jamb + 1; along < jamb; along++) if (above < 0 || inside(along, above)) opening.push([along, above]);
@@ -556,14 +573,14 @@ const arch = {
     }
     const [fx, fz] = HORIZONTAL[facing];
     const across = [fx ? 0 : 1, fz ? 0 : 1];
-    const outline = [];
+    const outline: number[][] = [];
     for (let step = 0; step < depth; step++) for (const along of [-jamb, jamb]) for (const above of [-legs, top]) {
       outline.push([at[0] + fx * step + across[0] * along, at[1] + above, at[2] + fz * step + across[1] * along]);
     }
     return {
       box: boxOfPoints(outline),
       emit({ put }) {
-        const place = (cells, state) => {
+        const place = (cells: number[][], state: Picker | null) => {
           for (let step = 0; step < depth; step++) {
             for (const [along, above] of cells) {
               const x = at[0] + fx * step + across[0] * along;
@@ -581,7 +598,7 @@ const arch = {
   },
 };
 
-const stairs = {
+const stairs: Step = {
   op: 'stairs',
   summary: 'A walkable flight: a ramp the compiler turns into stairs, with landings, a railing and a choice of underside.',
   part: true,
@@ -616,18 +633,18 @@ const stairs = {
     const slope = run / rise;
     const flights = Math.ceil(rise / per);
     const total = run + (flights - 1) * landing;
-    const climbAt = along => {
+    const climbAt = (along: number) => {
       const index = Math.min(flights - 1, Math.floor(along / (per * slope + landing)));
       const before = index * per;
       return before + Math.min(per, rise - before, (along - index * (per * slope + landing)) / slope);
     };
     const [fx, fz] = HORIZONTAL[facing];
     const low = -Math.floor(width / 2);
-    const steps = [];
+    const steps: number[][] = [];
     for (let along = 0; along < total; along++) {
       for (let side = low; side < low + width; side++) steps.push([from[0] + fx * along - fz * side, from[2] + fz * along + fx * side]);
     }
-    const field = {
+    const field: SurfaceField = {
       bounds: boxOver(steps, from[1], from[1] + rise + 1),
       column(px, pz) {
         const along = (px - from[0] - 0.5) * fx + (pz - from[2] - 0.5) * fz + 0.5;
@@ -640,23 +657,25 @@ const stairs = {
         return upper > lower ? [Math.max(from[1], lower), upper] : [];
       },
     };
-    const surface = compiled(ctx, args.material, field, { detail: detailOf(args), shell: support !== 'solid' });
-    let entries = emitShapes(surface.result);
+    const options: ShellOptions = { detail: detailOf(args), shell: support !== 'solid' };
+    const surface = compiled(ctx, args.material, field, options);
+    let entries: Iterable<EmittedShape> = emitShapes(surface.result);
     let box = surface.box;
     if (support === 'floating') {
       // Only the top block of each step, which is the tread.
-      const treads = new Map();
+      const treads = new Map<string, EmittedShape>();
       for (const entry of entries) {
         const key = `${entry.pos[0]},${entry.pos[2]}`;
-        if (!treads.has(key) || treads.get(key).pos[1] < entry.pos[1]) treads.set(key, entry);
+        if (!treads.has(key) || treads.get(key)!.pos[1] < entry.pos[1]) treads.set(key, entry);
       }
       entries = [...treads.values()];
       box = boxOfPoints([...entries].map(entry => entry.pos));
     }
     // The railing stands on the cells beside the flight, one row above each tread.
-    const rails = [];
+    const rails: { pos: number[]; state: Picker }[] = [];
     if (args.railing && args.railing !== 'none') {
-      const rail = picker(ctx.materials.resolve(railMaterial(ctx, args.railing === true ? args.material : args.railing, 'railing'), ctx.seed), ctx.seed);
+      // The original call passes the seed in resolve's label slot; kept as-is, cast at the boundary.
+      const rail = picker(ctx.materials.resolve(railMaterial(ctx, args.railing === true ? args.material : args.railing, 'railing'), ctx.seed as unknown as string), ctx.seed);
       const height = count(args.railing_height ?? 1, 'railing_height');
       const wanted = sides === 'both' ? [low - 1, low + width] : [sides === 'right' ? low + width : low - 1];
       for (let along = 0; along < total; along++) {
@@ -682,7 +701,7 @@ const stairs = {
 const BATTLEMENTS = ['none', 'crenellation', 'slab'];
 const CAPS = ['none', 'flat', 'cone', 'dome'];
 
-const tower = {
+const tower: Step = {
   op: 'tower',
   summary: 'A round or square shell with tapered walls, floor slabs, battlements and an optional cone or dome cap.',
   part: true,
@@ -719,15 +738,15 @@ const tower = {
     const thickness = count(args.thickness, 'thickness');
     const every = args.floors ? count(args.floors, 'floors') : 0;
     const centre = [at[0] + 0.5, at[1] + 0.5];
-    const reachOf = (x, z) => (shape === 'square' ? Math.max(Math.abs(x + 0.5 - centre[0]), Math.abs(z + 0.5 - centre[1])) : Math.hypot(x + 0.5 - centre[0], z + 0.5 - centre[1]));
+    const reachOf = (x: number, z: number) => (shape === 'square' ? Math.max(Math.abs(x + 0.5 - centre[0]), Math.abs(z + 0.5 - centre[1])) : Math.hypot(x + 0.5 - centre[0], z + 0.5 - centre[1]));
     const extent = Math.ceil(radius + 1);
-    const planCells = [];
+    const planCells: { x: number; z: number; reach: number }[] = [];
     for (let z = Math.floor(centre[1] - extent); z <= Math.floor(centre[1] + extent); z++) {
       for (let x = Math.floor(centre[0] - extent); x <= Math.floor(centre[0] + extent); x++) planCells.push({ x, z, reach: reachOf(x, z) });
     }
-    const walls = [];
-    const floors = [];
-    let top = [];
+    const walls: number[][] = [];
+    const floors: number[][] = [];
+    let top: { x: number; z: number; reach: number }[] = [];
     for (let row = 0; row < height; row++) {
       const reach = radius - (taper * row) / Math.max(1, height - 1);
       const ring = planCells.filter(cell => cell.reach <= reach + 0.5);
@@ -743,25 +762,26 @@ const tower = {
     // Merlons take every other cell of the outermost ring, counted around the tower.
     const topReach = radius - taper;
     const outer = planCells.filter(cell => cell.reach <= topReach + 0.5 && cell.reach > topReach - 0.5);
-    const angle = cell => Math.atan2(cell.z + 0.5 - centre[1], cell.x + 0.5 - centre[0]);
+    const angle = (cell: { x: number; z: number }) => Math.atan2(cell.z + 0.5 - centre[1], cell.x + 0.5 - centre[0]);
     outer.sort((left, right) => angle(left) - angle(right));
     const crown = battlement === 'crenellation' ? outer.filter((_, index) => index % 2 === 0) : battlement === 'slab' ? top : [];
     const course = battlement === 'slab' ? ctx.materials.shapeStates(args.material) : null;
     if (course && !course.slab) throw new Error('tower: battlement "slab" needs a material family with a slab block.');
-    let cone = null;
+    let cone: Compiled | null = null;
     if (cap === 'cone' || cap === 'dome') {
+      const coneOptions: ShellOptions = { detail: detailOf(args) };
       cone = compiled(ctx, args.cap_material ?? args.material, domeField({
         centre, y: y + height, radius: topReach, height: args.cap_height ?? topReach, kind: cap === 'cone' ? 'cone' : 'hemisphere',
         sides: shape === 'square' ? 4 : 0, thickness: 1, solid: false,
-      }), { detail: detailOf(args) });
+      }), coneOptions);
     }
     const parapet = crown.map(({ x, z }) => [x, y + height, z]);
     return {
       box: unionBox(boxOfPoints(walls), boxOfPoints(floors), boxOfPoints(parapet), cone?.box),
       emit({ put }) {
         for (const [x, row, z] of walls) put(x, row, z, wall(x, row, z));
-        for (const [x, row, z] of floors) put(x, row, z, deck(x, row, z));
-        for (const [x, row, z] of parapet) put(x, row, z, battlement === 'slab' ? course.states[SLAB_BOTTOM] : wall(x, row, z));
+        for (const [x, row, z] of floors) put(x, row, z, deck!(x, row, z));
+        for (const [x, row, z] of parapet) put(x, row, z, battlement === 'slab' ? course!.states[SLAB_BOTTOM] : wall(x, row, z));
         cone?.emit({ put });
       },
     };
@@ -770,7 +790,7 @@ const tower = {
 
 const SOLID_KINDS = ['box', 'cylinder', 'sphere', 'ellipsoid', 'cone', 'pyramid', 'torus', 'wedge'];
 
-const solid = {
+const solid: Step = {
   op: 'solid',
   summary: 'A geometric solid: box, cylinder, sphere, ellipsoid, cone, pyramid, torus or wedge, as whole blocks or compiled into stairs and slabs.',
   part: true,
@@ -801,17 +821,17 @@ const solid = {
     if (['cylinder', 'sphere', 'cone', 'pyramid', 'torus'].includes(kind) && radius === null) throw new Error(`solid: a ${kind} needs radius.`);
     const tube = kind === 'torus' ? positive(args.tube, 'tube') + 0.5 : 0;
     const standing = ['cylinder', 'cone', 'pyramid'].includes(kind);
-    const height = standing ? args.height ?? (kind === 'cone' ? radius : 2 * radius) : 0;
+    const height = standing ? args.height ?? (kind === 'cone' ? radius : 2 * radius!) : 0;
     if (standing && !(height > 0)) throw new Error('solid: height must be more than 0.');
     // A radius counts as on a circle template: the body is 2 * radius + 1 cells across.
     const r = radius === null ? 0 : radius + 0.5;
     const [sx, sy, sz] = size ?? [];
     const high = kind === 'wedge' ? HORIZONTAL[direction(args.facing ?? 'east')] : null;
     // Wedge: distance in from the high side, as a fraction of the extent.
-    const fraction = (px, pz) => (high[0] ? (high[0] > 0 ? (at[0] + sx - px) / sx : (px - at[0]) / sx) : high[1] > 0 ? (at[2] + sz - pz) / sz : (pz - at[2]) / sz);
-    const inBox = (px, pz) => px >= at[0] && px < at[0] + sx && pz >= at[2] && pz < at[2] + sz;
+    const fraction = (px: number, pz: number) => (high![0] ? (high![0] > 0 ? (at[0] + sx - px) / sx : (px - at[0]) / sx) : high![1] > 0 ? (at[2] + sz - pz) / sz : (pz - at[2]) / sz);
+    const inBox = (px: number, pz: number) => px >= at[0] && px < at[0] + sx && pz >= at[2] && pz < at[2] + sz;
     const cy = at[1] + 0.5;
-    const column = {
+    const column = ({
       box: (px, pz) => (inBox(px, pz) ? [at[1], at[1] + sy] : []),
       wedge: (px, pz) => (inBox(px, pz) ? [at[1], at[1] + sy * fraction(px, pz)] : []),
       cylinder: (px, pz) => (Math.hypot(px - cx, pz - cz) < r ? [at[1], at[1] + height] : []),
@@ -826,22 +846,23 @@ const solid = {
         const d = Math.abs(Math.hypot(px - cx, pz - cz) - r);
         return d < tube ? [cy - Math.sqrt(tube * tube - d * d), cy + Math.sqrt(tube * tube - d * d)] : [];
       },
-    }[kind];
-    const [ex, ey, ez] = { cylinder: [r, height, r], cone: [r, height, r], pyramid: [r, height, r], sphere: [r, r, r], ellipsoid: [sx / 2, sy / 2, sz / 2], torus: [r + tube, tube, r + tube] }[kind] ?? [sx, sy, sz];
+    } as Record<string, (px: number, pz: number) => number[]>)[kind];
+    const [ex, ey, ez] = ({ cylinder: [r, height, r], cone: [r, height, r], pyramid: [r, height, r], sphere: [r, r, r], ellipsoid: [sx / 2, sy / 2, sz / 2], torus: [r + tube, tube, r + tube] } as Record<string, number[]>)[kind] ?? [sx, sy, sz];
     const centred = !(standing || kind === 'box' || kind === 'wedge');
     const [ox, oy, oz] = centred ? [cx, cy, cz] : [cx, at[1], cz];
     const bounds = {
       min: [Math.floor(ox - ex), Math.floor(oy - ey), Math.floor(oz - ez)],
       max: [Math.ceil(ox + ex) - 1, Math.ceil(oy + ey) - 1, Math.ceil(oz + ez) - 1],
     };
-    const field = { bounds, column };
+    const field: SurfaceField = { bounds, column };
     if (args.surface) {
-      const body = compiled(ctx, args.material, field, { detail: detailOf(args), soffit: args.soffit, shell: false });
+      const options: ShellOptions = { detail: detailOf(args), soffit: args.soffit, shell: false };
+      const body = compiled(ctx, args.material, field, options);
       return { box: body.box, emit: context => body.emit(context) };
     }
     // Whole blocks: a cell is part of the body when its centre is inside it.
     const block = picker(ctx.materials.resolve(args.material, 'material'), ctx.seed);
-    const cells = [];
+    const cells: number[][] = [];
     for (let z = bounds.min[2]; z <= bounds.max[2]; z++) {
       for (let x = bounds.min[0]; x <= bounds.max[0]; x++) {
         const span = column(x + 0.5, z + 0.5);
@@ -861,7 +882,7 @@ const solid = {
 const MESH_FACES = 20000;
 
 /** Where a·s² + 2·b·s + c is at most 0, or null where it never is. */
-function within(a, b, c) {
+function within(a: number, b: number, c: number): [number, number] | null {
   const discriminant = b * b - a * c;
   if (discriminant < 0) return null;
   const root = Math.sqrt(discriminant);
@@ -869,8 +890,8 @@ function within(a, b, c) {
 }
 
 /** Sorts spans and merges the ones that meet, so the compiler sees them as separate pieces. */
-function mergeSpans(spans) {
-  const merged = [];
+function mergeSpans(spans: number[][]): number[][] {
+  const merged: number[][] = [];
   for (const [lo, hi] of spans.sort((left, right) => left[0] - right[0])) {
     const last = merged.at(-1);
     if (last && lo <= last[1] + 1e-9) last[1] = Math.max(last[1], hi);
@@ -884,7 +905,7 @@ function mergeSpans(spans) {
  * `reach` of a segment. A capsule is convex, so that interval is one span,
  * found as the least start and the greatest end of its parts.
  */
-function segmentSpan([ax, ay, az], [bx, by, bz], px, pz, reach) {
+function segmentSpan([ax, ay, az]: number[], [bx, by, bz]: number[], px: number, pz: number, reach: number): number[][] {
   const ux = bx - ax; const uy = by - ay; const uz = bz - az;
   const length = Math.hypot(ux, uy, uz) || 1;
   const nx = ux / length; const ny = uy / length; const nz = uz / length;
@@ -897,14 +918,14 @@ function segmentSpan([ax, ay, az], [bx, by, bz], px, pz, reach) {
   let low = Infinity;
   let high = -Infinity;
   // The reach around an endpoint, in s.
-  const around = ([x, y, z]) => {
+  const around = ([x, y, z]: number[]): [number, number] | null => {
     const gap = reach * reach - (px - x) ** 2 - (pz - z) ** 2;
     return gap >= 0 ? [y - ay - Math.sqrt(gap), y - ay + Math.sqrt(gap)] : null;
   };
-  const take = (from, to) => {
+  const take = (from: number, to: number) => {
     if (from <= to) { low = Math.min(low, from); high = Math.max(high, to); }
   };
-  const clipped = (span, limit, below) => span && take(below ? span[0] : Math.max(span[0], limit), below ? Math.min(span[1], limit) : span[1]);
+  const clipped = (span: [number, number] | null, limit: number, below: boolean) => span && take(below ? span[0] : Math.max(span[0], limit), below ? Math.min(span[1], limit) : span[1]);
   const first = [ax, ay, az]; const second = [bx, by, bz];
   if (Math.abs(ny) < 1e-12) {
     // A level segment: the foot of the line is fixed, on the segment or off one end of it.
@@ -931,8 +952,8 @@ function segmentSpan([ax, ay, az], [bx, by, bz], px, pz, reach) {
  * by the plane's three edges and its distance from the plane, or when it is
  * that close to one of the edges.
  */
-function triangleSpans(a, b, c, px, pz, reach) {
-  const spans = [];
+function triangleSpans(a: number[], b: number[], c: number[], px: number, pz: number, reach: number): number[][] {
+  const spans: number[][] = [];
   const [u, v] = [[b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]];
   const normal = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
   const size = Math.hypot(...normal);
@@ -966,7 +987,7 @@ function triangleSpans(a, b, c, px, pz, reach) {
   return mergeSpans(spans);
 }
 
-const surface = {
+const surface: Step = {
   op: 'surface',
   summary: 'A surface of your own: a height map, height expressions in x and z, or a triangle mesh, compiled into stairs and slabs.',
   part: true,
@@ -988,16 +1009,16 @@ const surface = {
     const at = cell(args.at, 'at');
     const thickness = positive(args.thickness ?? 1, 'thickness');
     const solid = args.solid ?? (args.mesh === undefined ? true : false);
-    let field;
+    let field: SurfaceField;
     if (args.mesh !== undefined) {
       const { vertices, faces } = args.mesh ?? {};
       if (!Array.isArray(vertices) || !vertices.length || !Array.isArray(faces) || !faces.length) throw new Error('surface: mesh needs vertices [[x, y, z], …] and faces [[a, b, c], …].');
       if (faces.length > MESH_FACES) throw new Error(`surface: the mesh has ${faces.length} faces; the limit is ${MESH_FACES}.`);
-      const points = vertices.map((vertex, index) => {
+      const points: number[][] = vertices.map((vertex, index) => {
         if (!Array.isArray(vertex) || vertex.length !== 3 || !vertex.every(value => typeof value === 'number' && Number.isFinite(value))) throw new Error(`surface: mesh vertices[${index}] must be [x, y, z].`);
         return vertex.map((value, axis) => value + at[axis]);
       });
-      const triangles = [];
+      const triangles: { a: number[]; b: number[]; c: number[]; minX: number; maxX: number; minZ: number; maxZ: number }[] = [];
       faces.forEach((face, index) => {
         if (!Array.isArray(face) || face.length < 3 || !face.every(i => Number.isInteger(i) && points[i])) throw new Error(`surface: mesh faces[${index}] must list at least three vertex indices.`);
         for (let corner = 1; corner + 1 < face.length; corner++) {
@@ -1016,7 +1037,7 @@ const surface = {
         // A shell is everywhere within half the thickness of the surface, whatever way its faces lean.
         column(px, pz) {
           if (solid) {
-            const hits = [];
+            const hits: number[] = [];
             for (const { a, b, c, minX, maxX, minZ, maxZ } of triangles) {
               if (px < minX || px > maxX || pz < minZ || pz > maxZ) continue;
               const d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
@@ -1028,7 +1049,7 @@ const surface = {
             }
             hits.sort((left, right) => left - right);
             // Faces that share an edge cross a line on that edge twice; such pairs cancel.
-            const unique = [];
+            const unique: number[] = [];
             let run = 0;
             for (const [index, hit] of hits.entries()) {
               if (index + 1 < hits.length && hits[index + 1] - hit < 1e-7) run++;
@@ -1036,7 +1057,7 @@ const surface = {
             }
             return unique;
           }
-          const spans = [];
+          const spans: number[][] = [];
           for (const { a, b, c, minX, maxX, minZ, maxZ } of triangles) {
             if (px < minX - reach || px > maxX + reach || pz < minZ - reach || pz > maxZ + reach) continue;
             spans.push(...triangleSpans(a, b, c, px, pz, reach));
@@ -1053,8 +1074,8 @@ const surface = {
       if (!Array.isArray(step) || step.length !== 2 || !step.every(value => Number.isInteger(value) && value > 0)) throw new Error('surface: cell must be [x, z] blocks per height map cell.');
       const [stepX, stepZ] = step;
       const [depth, breadth] = [rows.length, rows[0].length];
-      const node = (i, j) => rows[Math.min(j, depth - 1)][Math.min(i, breadth - 1)];
-      const height = (px, pz) => {
+      const node = (i: number, j: number) => rows[Math.min(j, depth - 1)][Math.min(i, breadth - 1)];
+      const height = (px: number, pz: number) => {
         const gx = clamp((px - at[0]) / stepX, 0, breadth - 1);
         const gz = clamp((pz - at[2]) / stepZ, 0, depth - 1);
         const [i, j] = [Math.min(breadth - 1, Math.floor(gx)), Math.min(depth - 1, Math.floor(gz))];
@@ -1076,13 +1097,13 @@ const surface = {
       const size = args.size;
       if (!Array.isArray(size) || size.length !== 2 || !size.every(value => Number.isInteger(value) && value > 0)) throw new Error('surface: height expressions need size [x, z].');
       const [width, depth] = size;
-      const run = (text, x, z) => {
+      const run = (text: string, x: number, z: number) => {
         const value = ctx.evaluate(text, { x, z, u: (x - at[0]) / width, v: (z - at[2]) / depth });
         if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`surface: "${text}" must work out to a number in x and z.`);
         return value + at[1];
       };
-      const height = (px, pz) => run(args.height, px, pz);
-      const base = args.base !== undefined ? (px, pz) => run(args.base, px, pz) : solid ? () => at[1] : null;
+      const height = (px: number, pz: number) => run(args.height, px, pz);
+      const base: ((px: number, pz: number) => number) | null = args.base !== undefined ? (px, pz) => run(args.base, px, pz) : solid ? () => at[1] : null;
       let low = at[1];
       let high = at[1];
       for (let z = at[2]; z <= at[2] + depth; z++) {
@@ -1100,14 +1121,15 @@ const surface = {
         },
       };
     }
-    const body = compiled(ctx, args.material, field, { detail: detailOf(args), soffit: args.soffit, shell: !solid });
+    const options: ShellOptions = { detail: detailOf(args), soffit: args.soffit, shell: !solid };
+    const body = compiled(ctx, args.material, field, options);
     return { box: body.box, emit: context => body.emit(context) };
   },
 };
 
 const CURVE_KINDS = ['polyline', 'catenary', 'bezier', 'spline'];
 
-const curve = {
+const curve: Step = {
   op: 'curve',
   summary: 'A line of blocks along a polyline, Bézier curve, spline or catenary, with an optional thickness.',
   part: true,
@@ -1121,15 +1143,15 @@ const curve = {
   },
   plan(args, ctx) {
     if (!Array.isArray(args.points) || args.points.length < 2) throw new Error('curve: points must list at least two cells.');
-    const points = args.points.map((point, index) => cell(point, `points[${index}]`));
+    const points: number[][] = args.points.map((point, index) => cell(point, `points[${index}]`));
     const kind = args.kind ?? 'polyline';
     if (!CURVE_KINDS.includes(kind)) throw new Error(`curve: kind must be one of ${CURVE_KINDS.join(', ')}.`);
     const radius = args.radius ?? 0;
     if (typeof radius !== 'number' || !(radius >= 0)) throw new Error('curve: radius must be a number of 0 or more.');
-    const span = Math.hypot(...points.at(-1).map((value, axis) => value - points[0][axis]));
+    const span = Math.hypot(...points.at(-1)!.map((value, axis) => value - points[0][axis]));
     const sag = kind === 'catenary' ? (args.sag ?? span / 5) : 0;
     const { samples } = sampleCurve(points, kind, positive(args.step ?? 0.25, 'step'), sag);
-    const cells = new Map();
+    const cells = new Map<string, number[]>();
     const reach = Math.ceil(radius + 0.5);
     for (const { pos } of samples) {
       // A cell is named by its min corner and its centre lies half a block on, as does the point `pos` names.

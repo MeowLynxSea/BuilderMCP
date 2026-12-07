@@ -1,25 +1,28 @@
+import type { Block, BlockState } from '../core/scene.ts';
+import type { BlockAt, FaceDirection, FluidGeometry, FluidOcclusion, FluidSprites, FluidState, ModelPart } from './types.ts';
+
 const fullHeight = 8 / 9;
 const waterPlants = new Set([
   'minecraft:kelp', 'minecraft:kelp_plant', 'minecraft:seagrass', 'minecraft:tall_seagrass',
 ]);
-const waterSource = { type: 'minecraft:water', height: fullHeight };
-const bubbleColumn = { ...waterSource, standalone: true };
-const sides = [
+const waterSource: FluidState = { type: 'minecraft:water', height: fullHeight };
+const bubbleColumn: FluidState = { ...waterSource, standalone: true };
+const sides: { direction: FaceDirection; dx: number; dz: number; opposite: FaceDirection; corners: [number, number] }[] = [
   { direction: 'north', dx: 0, dz: -1, opposite: 'south', corners: [0, 3] },
   { direction: 'south', dx: 0, dz: 1, opposite: 'north', corners: [1, 2] },
   { direction: 'west', dx: -1, dz: 0, opposite: 'east', corners: [0, 1] },
   { direction: 'east', dx: 1, dz: 0, opposite: 'west', corners: [2, 3] },
 ];
 
-export const fluidProperties = { level: Array.from({ length: 16 }, (_, level) => String(level)) };
+export const fluidProperties: Record<string, string[]> = { level: Array.from({ length: 16 }, (_, level) => String(level)) };
 
-export function vanillaLiquidType(name) {
+export function vanillaLiquidType(name: string): string | null {
   if (name === 'minecraft:water' || name === 'minecraft:flowing_water') return 'minecraft:water';
   if (name === 'minecraft:lava' || name === 'minecraft:flowing_lava') return 'minecraft:lava';
   return null;
 }
 
-export function fluidState({ name, properties }, type) {
+export function fluidState({ name, properties }: BlockState, type: string | null): FluidState | null {
   if (type) {
     const level = Number(properties?.level ?? properties?.liquid_depth ?? 0);
     const horizontalLevel = Number.isInteger(level) && level > 0 && level < 8 ? level : 0;
@@ -30,7 +33,7 @@ export function fluidState({ name, properties }, type) {
   return null;
 }
 
-function cornerHeight(center, a, b, diagonal) {
+function cornerHeight(center: number, a: number, b: number, diagonal: () => number): number {
   if (a === 1 || b === 1) return 1;
   const heights = [center, a, b];
   if (a > 0 || b > 0) heights.push(diagonal());
@@ -46,7 +49,13 @@ function cornerHeight(center, a, b, diagonal) {
   return total / weight;
 }
 
-export function fluidPart(fluid, sprites, [x, y, z], blockAt, fluidOf, occlusionAt, self) {
+/** The fluid a cell holds, as the catalog reads it. */
+export type FluidOf = (state: BlockState | undefined) => FluidState | null;
+
+/** The fluid occlusion of a cell, as the catalog reads it. */
+export type FluidOcclusionAt = (block: Block | undefined) => FluidOcclusion | null;
+
+export function fluidPart(fluid: FluidState, sprites: FluidSprites, [x, y, z]: [number, number, number], blockAt: BlockAt | undefined, fluidOf: FluidOf, occlusionAt: FluidOcclusionAt, self: FluidOcclusion | null): ModelPart | null {
   const { type, height: ownHeight } = fluid;
   const above = blockAt?.(x, y + 1, z);
   const below = blockAt?.(x, y - 1, z);
@@ -60,9 +69,9 @@ export function fluidPart(fluid, sprites, [x, y, z], blockAt, fluidOf, occlusion
   const top = !covered && self?.faces.up !== 1;
   if (!top && !bottom && neighbors.every(({ fluid }) => fluid?.type === type)) return null;
 
-  const withFluidAbove = (dx, dz, height) => fluidOf(blockAt?.(x + dx, y + 1, z + dz)?.state)?.type === type ? 1 : height;
-  const sample = (dx, dz, neighbor, shape) => neighbor?.type === type ? withFluidAbove(dx, dz, neighbor.height) : shape?.solid ? -1 : 0;
-  const diagonal = (dx, dz) => {
+  const withFluidAbove = (dx: number, dz: number, height: number) => fluidOf(blockAt?.(x + dx, y + 1, z + dz)?.state)?.type === type ? 1 : height;
+  const sample = (dx: number, dz: number, neighbor: FluidState | null, shape: FluidOcclusion | null) => neighbor?.type === type ? withFluidAbove(dx, dz, neighbor.height) : shape?.solid ? -1 : 0;
+  const diagonal = (dx: number, dz: number) => {
     const block = blockAt?.(x + dx, y, z + dz);
     const neighbor = fluidOf(block?.state);
     return sample(dx, dz, neighbor, neighbor?.type === type ? null : occlusionAt(block));
@@ -79,8 +88,8 @@ export function fluidPart(fluid, sprites, [x, y, z], blockAt, fluidOf, occlusion
     ];
   }
 
-  const faces = [];
-  let angle = null;
+  const faces: FluidGeometry['faces'] = [];
+  let angle: number | null = null;
   // An opaque block above can only hide a surface that reaches the top of the cell.
   if (top && !(heights.every(height => height === 1) && occlusionAt(above)?.faces.down === 1)) {
     let flowX = 0;
@@ -102,8 +111,8 @@ export function fluidPart(fluid, sprites, [x, y, z], blockAt, fluidOf, occlusion
   if (bottom) faces.push({ direction: 'down', texture: sprites.still });
   for (const { direction, opposite, corners: [a, b], fluid: neighbor, shape } of neighbors) {
     if (neighbor?.type === type || self?.faces[direction] === 1 || (shape?.faces[opposite] ?? 0) >= Math.max(heights[a], heights[b])) continue;
-    const overlay = sprites.overlay && shape?.overlay;
-    faces.push({ direction, texture: overlay ? sprites.overlay : sprites.flow, doubleSided: !overlay });
+    const overlay = sprites.overlay && shape?.overlay ? sprites.overlay : null;
+    faces.push({ direction, texture: overlay ?? sprites.flow, doubleSided: !overlay });
   }
   if (!faces.length) return null;
 

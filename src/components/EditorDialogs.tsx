@@ -1,3 +1,4 @@
+import type { FormEvent } from 'react';
 import { actionsView, fileProgressView, packsView, projectDialogView, unsavedView } from '../editor/editor-view.ts';
 import { desktop } from '../editor/desktop.ts';
 import { MINECRAFT_RELEASES } from '../core/minecraft-versions.ts';
@@ -13,10 +14,10 @@ export function EditorDialogs() {
   const project = projectDialogView.useValue();
   const unsaved = unsavedView.useValue();
   const progress = fileProgressView.useValue();
-  function updateProject(event) {
+  function updateProject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
-    actions['project-update']?.(form.elements.namedItem('name').value, form.elements.namedItem('version').value);
+    actions['project-update']?.((form.elements.namedItem('name') as HTMLInputElement).value, (form.elements.namedItem('version') as HTMLInputElement).value);
   }
   return (
     <>
@@ -39,7 +40,7 @@ export function EditorDialogs() {
       <form id="project-form" onSubmit={updateProject}>
         <div className="dlg-header"><h2>项目设置</h2><button className="icon-btn" type="button" data-close aria-label="关闭"><Icon name="x" /></button></div>
         <div className="dlg-body" key={project?.revision}>
-          <div className="field"><label htmlFor="edit-name">项目名称</label><input className="input" id="edit-name" name="name" defaultValue={project?.name ?? ''} maxLength="120" required /></div>
+          <div className="field"><label htmlFor="edit-name">项目名称</label><input className="input" id="edit-name" name="name" defaultValue={project?.name ?? ''} maxLength={120} required /></div>
           <div className="field"><label htmlFor="edit-minecraft-version">Java 版导出版本</label><select className="select" id="edit-minecraft-version" name="version" defaultValue={String(project?.version ?? project?.dataVersion ?? '')} required>
             {project && !project.version && <option value={project.dataVersion}>保留原版本</option>}
             {MINECRAFT_RELEASES.map(([version]) => <option key={version}>{version}</option>)}

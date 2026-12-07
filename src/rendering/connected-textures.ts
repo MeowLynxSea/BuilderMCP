@@ -21,13 +21,155 @@
  * SOFTWARE.
  */
 import { decodeTexture } from './texture-animation.ts';
+import type { TextureMetadata } from './texture-animation.ts';
 import { cellKey } from '../core/scene.ts';
+import type { Block, BlockState, Position } from '../core/scene.ts';
+
+/** One of the six cube face directions a model element names. */
+export type FaceDirection = 'down' | 'up' | 'north' | 'south' | 'west' | 'east';
+
+/** The atlas dimensions of a `_connected` texture sheet, as read from its PNG header. */
+export interface PngSize { width: number; height: number }
+
+/** Group the four tiles by which edge they preserve: the strip order of a 2×2 sheet. */
+export interface StripLayout { horizontal: boolean; tiles: [number, number, number, number] }
+
+/** A `_connected` texture sheet: its atlas size and, for 2×2 sheets, its strip order. */
+export interface ConnectedTextureSheet {
+  width: number;
+  height: number;
+  strip: StripLayout | null;
+}
+
+/** The sheet selected for one model face: the atlas, its tile grid and whether it is a roof sheet. */
+export interface ConnectedTexture {
+  texture: string;
+  size: number;
+  width: number;
+  height: number;
+  strip: StripLayout | null;
+  roof: boolean;
+}
+
+/** The patch a connected face writes for `buildGeometry`: the sheet it samples and the tile within it. */
+export interface ConnectedPatch {
+  sheet: ConnectedTexture;
+  tile: number;
+}
+
+/** How a face may connect, as the flags `connectedTile` and `roofTile` read. */
+export interface ConnectionContext {
+  up?: boolean;
+  down?: boolean;
+  left?: boolean;
+  right?: boolean;
+  topLeft?: boolean;
+  topRight?: boolean;
+  bottomLeft?: boolean;
+  bottomRight?: boolean;
+}
+
+/** One model face whose sheet was resolved, as handed from `connectedModelFaces` to `connectFaces`. */
+export interface ConnectedFace {
+  key: number;
+  sheet: ConnectedTexture;
+  normal: [number, number, number];
+  horizontal: [number, number, number];
+  vertical: [number, number, number];
+  cull: boolean;
+}
+
+/** One resolved material of a model face: the texture it samples and whether it forces translucency. */
+export interface TextureMaterial {
+  texture: string;
+  forceTranslucent: boolean;
+}
+
+/** A texture stored by the catalog: its PNG bytes and, if animated, its parsed `.mcmeta` animation. */
+export interface TextureResource {
+  bytes?: Uint8Array;
+  animation?: TextureMetadata | null;
+  load?: () => Promise<{ image: HTMLCanvasElement; translucent?: boolean; missing?: boolean } | null>;
+}
+
+/** A `display` section of a model or item: the transforms the GUI and hand apply. */
+export interface DisplayTransform {
+  translation?: number[];
+  rotation?: number[];
+  scale?: number[];
+  left_rotation?: number[] | { angle?: number; axis?: number[] };
+  right_rotation?: number[] | { angle?: number; axis?: number[] };
+}
+
+/** One transform step of an item part: either a 16-number matrix or a display transform object. */
+export type TransformStep = number[] | DisplayTransform;
+
+/** One tint of an item part, as parsed from an item definition. */
+export interface ItemTint {
+  type?: string;
+  value?: number | number[];
+  default?: number | number[];
+  temperature?: number;
+  downfall?: number;
+}
+
+/** One face of a resource-pack model element, as parsed from JSON. */
+export interface ModelFace {
+  texture?: string;
+  cullface?: string;
+  rotation?: number;
+  uv?: number[];
+  tintindex?: number;
+}
+
+/** The rotation of a model element around a pivot. */
+export interface ElementRotation {
+  origin?: [number, number, number];
+  axis?: 'x' | 'y' | 'z';
+  angle?: number;
+  x?: number;
+  y?: number;
+  z?: number;
+  rescale?: boolean;
+}
+
+/** One cuboid of a resource-pack model, as parsed from JSON. */
+export interface ModelElement {
+  from?: number[];
+  to?: number[];
+  rotation?: ElementRotation;
+  faces?: Partial<Record<FaceDirection, ModelFace>>;
+  shade?: boolean;
+  light_emission?: number;
+}
+
+/** A compiled resource-pack model: its textures, its elements and the display transforms it carries. */
+export interface CatalogModel {
+  name?: string;
+  textures: Record<string, string | TextureMaterial>;
+  elements: ModelElement[];
+  generated?: boolean;
+  namespace?: string;
+  connectedPane?: boolean;
+  gui?: DisplayTransform;
+  guiLight?: string;
+}
+
+/** The parts of the block catalog the connected-textures and model pipelines read. */
+export interface TextureCatalog {
+  textures: Map<string, TextureResource>;
+  connectedSheets: Map<string, ConnectedTextureSheet & { textures?: Map<string, Uint8Array> }>;
+  textureMaterial(model: CatalogModel, value: string | undefined): TextureMaterial | null;
+}
+
+/** How the scene is queried around a cell while connecting faces. */
+export type BlockAt = (x: number, y: number, z: number) => Block | undefined;
 
 const suffix = '_connected';
 const pngHeader = 0x89504e47;
 const sizes = new Set([2, 4, 8]);
 
-function pngSize(bytes) {
+function pngSize(bytes: Uint8Array | null | undefined): PngSize | null {
   if (!bytes || bytes.length < 24) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (view.getUint32(0) !== pngHeader || view.getUint32(12) !== 0x49484452) return null;
@@ -38,7 +180,7 @@ function pngSize(bytes) {
 
 // Group the four tiles by which edge they preserve. Create has both ascending
 // and reordered strip sheets, and some horizontal sheets mirror the edges.
-const stripLayouts = [
+const stripLayouts: StripLayout[] = [
   { tiles: [0, 1, 2, 3], horizontal: true },
   { tiles: [0, 2, 1, 3], horizontal: true },
   { tiles: [0, 2, 3, 1], horizontal: true },
@@ -46,10 +188,10 @@ const stripLayouts = [
   { tiles: [0, 2, 1, 3], horizontal: false },
 ];
 
-export function inferStripLayout({ width, data }) {
+export function inferStripLayout({ width, data }: { width: number; data: ArrayLike<number> }): StripLayout | null {
   const tileWidth = width / 2;
   const thickness = Math.max(1, Math.ceil(tileWidth / 8));
-  const error = (a, b, side) => {
+  const error = (a: number, b: number, side: number): number => {
     let total = 0;
     const horizontal = side < 2;
     const last = side % 2;
@@ -69,7 +211,7 @@ export function inferStripLayout({ width, data }) {
     }
     return total;
   };
-  const edgeScore = (side, a, b, c, d) => (
+  const edgeScore = (side: number, a: number, b: number, c: number, d: number) => (
     (error(a, c, side) + error(b, d, side) + error(a, d, side) + error(b, c, side)) / 2
     - error(a, b, side) - error(c, d, side)
   );
@@ -88,14 +230,14 @@ export function inferStripLayout({ width, data }) {
   return best;
 }
 
-export async function readConnectedSheet(bytes) {
+export async function readConnectedSheet(bytes: Uint8Array) {
   if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') return null;
   const size = pngSize(bytes);
   if (!size || size.width !== size.height || size.width % 2) return null;
   try {
     const { image } = await decodeTexture(bytes);
     try {
-      const pixels = image.getContext('2d').getImageData(0, 0, size.width, size.height);
+      const pixels = image.getContext('2d')!.getImageData(0, 0, size.width, size.height);
       return { ...size, strip: inferStripLayout(pixels) };
     } finally {
       image.width = 0;
@@ -105,7 +247,7 @@ export async function readConnectedSheet(bytes) {
   }
 }
 
-function connectedSheet(catalog, texture, base, roof = false) {
+function connectedSheet(catalog: TextureCatalog, texture: string, base: string, roof = false): ConnectedTexture | null {
   const id = texture + suffix;
   const sheet = catalog.connectedSheets.get(id);
   if (!sheet || catalog.textures.get(id)?.animation) return null;
@@ -117,7 +259,7 @@ function connectedSheet(catalog, texture, base, roof = false) {
   return { texture: id, size, width: sheet.width, height: sheet.height, strip: sheet.strip, roof };
 }
 
-export function sheetForFace(catalog, model, base, normal, pane) {
+export function sheetForFace(catalog: TextureCatalog, model: CatalogModel, base: string | undefined, normal: [number, number, number], pane?: boolean): ConnectedTexture | null {
   if (typeof base !== 'string') return null;
   const slash = base.lastIndexOf('/');
   const directory = base.slice(0, slash + 1);
@@ -174,16 +316,16 @@ function omniTile({
   return column + (edges === 2 && corner ? 3 : 0) + 8 * row;
 }
 
-const roofStairs = {
+const roofStairs: Record<string, number[]> = {
   straight: [1, 6, 9, 4],
   inner: [14, 12, 13, 15],
   outer: [2, 10, 8, 0],
 };
-const roofCorners = { 6: 7, 7: 12, 9: 11, 11: 13, 13: 14, 14: 15 };
+const roofCorners: Record<number, number> = { 6: 7, 7: 12, 9: 11, 11: 13, 13: 14, 14: 15 };
 
 function roofTile({
   up, down, left, right, topLeft = false, topRight = false, bottomLeft = false, bottomRight = false,
-}, properties) {
+}: ConnectionContext, properties: Record<string, string>) {
   const { shape, facing, half } = properties;
   const [turn, side] = typeof shape === 'string' ? shape.split('_') : [];
   const stair = Object.hasOwn(roofStairs, turn) && roofStairs[turn];
@@ -207,10 +349,10 @@ function roofTile({
   return 5;
 }
 
-export function connectedTile(sheet, context, properties) {
+export function connectedTile(sheet: ConnectedTexture, context: ConnectionContext, properties?: Record<string, string>) {
   const { up = false, down = false, left = false, right = false } = context;
   if (sheet.size === 2) {
-    const { horizontal, tiles } = sheet.strip;
+    const { horizontal, tiles } = sheet.strip!;
     return tiles[horizontal ? Number(right) + 2 * Number(left) : Number(up) + 2 * Number(down)];
   }
   if (sheet.size === 8) return omniTile(context);
@@ -222,16 +364,16 @@ export function connectedTile(sheet, context, properties) {
 
 const connectionProperties = ['axis', 'type', 'half', 'open'];
 
-export function connectFaces(faces, state, defaults, pos, blockAt) {
+export function connectFaces(faces: ConnectedFace[], state: BlockState, defaults: Record<string, string> | undefined, pos: Position, blockAt: BlockAt) {
   const properties = { ...defaults, ...state.properties };
-  const patches = new Map();
-  const signature = [];
-  const neighbors = new Map();
-  const matches = (x, y, z) => {
+  const patches = new Map<number, ConnectedPatch | false>();
+  const signature: (string | number)[] = [];
+  const neighbors = new Map<string, boolean>();
+  const matches = (x: number, y: number, z: number) => {
     const key = cellKey([x, y, z]);
-    if (neighbors.has(key)) return neighbors.get(key);
+    if (neighbors.has(key)) return neighbors.get(key)!;
     const other = blockAt(pos[0] + x, pos[1] + y, pos[2] + z)?.state;
-    const value = name => other.properties?.[name] ?? defaults?.[name];
+    const value = (name: string) => other!.properties?.[name] ?? defaults?.[name];
     const match = other?.name === state.name &&
       connectionProperties.every(name => properties[name] === value(name)) &&
       (properties.open !== 'true' || properties.facing === value('facing'));
@@ -248,7 +390,7 @@ export function connectFaces(faces, state, defaults, pos, blockAt) {
       signature.push('');
       continue;
     }
-    const connected = (h, v) => {
+    const connected = (h: number, v: number) => {
       const x = horizontal[0] * h + vertical[0] * v;
       const y = horizontal[1] * h + vertical[1] * v;
       const z = horizontal[2] * h + vertical[2] * v;

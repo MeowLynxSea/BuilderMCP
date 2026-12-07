@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
+import type { KeyboardEvent } from 'react';
 import { subscribe } from '../editor/appearance.ts';
 import { preferencesView } from '../editor/editor-view.ts';
 import { AppearanceSettings } from './AppearanceSettings.tsx';
@@ -14,35 +15,36 @@ const categories = [
 
 export function PreferencesDialog() {
   const { category, open, revision } = preferencesView.useValue();
-  const nav = useRef(null);
-  const indicator = useRef(null);
-  function selectCategory(id) {
+  const nav = useRef<HTMLDivElement | null>(null);
+  const indicator = useRef<HTMLSpanElement | null>(null);
+  function selectCategory(id: string) {
     preferencesView.patch({ category: id });
   }
   useLayoutEffect(() => {
     if (!open) return;
     function position() {
-      const item = nav.current.querySelector('[aria-selected="true"]');
-      indicator.current.style.transform = `translateY(${item.offsetTop}px)`;
-      indicator.current.style.height = `${item.offsetHeight}px`;
+      const item = nav.current!.querySelector('[aria-selected="true"]') as HTMLElement;
+      indicator.current!.style.transform = `translateY(${item.offsetTop}px)`;
+      indicator.current!.style.height = `${item.offsetHeight}px`;
       item.scrollIntoView({ block: 'nearest' });
     }
     position();
-    const frame = requestAnimationFrame(() => nav.current.classList.add('t-ready'));
+    const frame = requestAnimationFrame(() => nav.current!.classList.add('t-ready'));
     const unsubscribe = subscribe(position);
     return () => { cancelAnimationFrame(frame); unsubscribe(); };
   }, [category, open, revision]);
 
-  function move(event) {
-    const index = categories.findIndex(([id]) => id === event.target.dataset.category);
+  function move(event: KeyboardEvent<HTMLDivElement>) {
+    const index = categories.findIndex(([id]) => id === (event.target as HTMLElement).dataset.category);
     if (index < 0) return;
     const last = categories.length - 1;
-    const next = { ArrowUp: Math.max(0, index - 1), ArrowLeft: Math.max(0, index - 1), ArrowDown: Math.min(last, index + 1), ArrowRight: Math.min(last, index + 1), Home: 0, End: last }[event.key];
+    const offsets: Record<string, number> = { ArrowUp: Math.max(0, index - 1), ArrowLeft: Math.max(0, index - 1), ArrowDown: Math.min(last, index + 1), ArrowRight: Math.min(last, index + 1), Home: 0, End: last };
+    const next = offsets[event.key];
     if (next === undefined) return;
     event.preventDefault();
     const [id] = categories[next];
     selectCategory(id);
-    nav.current.querySelector(`[data-category="${id}"]`).focus();
+    (nav.current!.querySelector(`[data-category="${id}"]`) as HTMLElement).focus();
   }
 
   return (

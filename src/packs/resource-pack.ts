@@ -1,19 +1,50 @@
 import { strFromU8, unzip } from 'fflate';
 import { DEFAULT_LOCALE, ENGLISH_LOCALE, normalizeLocale } from './locales.ts';
 import { isAir, stateOf } from '../core/scene.ts';
+import type { BlockEntity, BlockState, Position } from '../core/scene.ts';
+import type { BlockEntry } from '../core/blocks.ts';
 import { specialBlockPart, specialBlockProperties } from './special-blocks.ts';
 import { decodeTexture, TEXTURE_TICK_MS } from '../rendering/texture-animation.ts';
+import type { DecodedTexture, TextureMetadata } from '../rendering/texture-animation.ts';
 import { readConnectedSheet } from '../rendering/connected-textures.ts';
+import type { CatalogModel, ConnectedTextureSheet, ModelElement, TextureMaterial, TransformStep } from '../rendering/connected-textures.ts';
 import { fluidPart, fluidProperties, fluidState, vanillaLiquidType } from '../rendering/fluids.ts';
 import { fluidOcclusion } from '../rendering/model-geometry.ts';
+import type { BlockAt, FluidSprites, ModelPart, TextureResource } from '../rendering/types.ts';
 
-const assetPath = /^(?:[^/]+\/)*?assets\/([a-z0-9_.-]+)\/(blockstates|models|items|textures|lang)\/(.+)$/;
-const bannerPatternPath = /^(?:[^/]+\/)*?data\/([a-z0-9_.-]+)\/banner_pattern\/([a-z0-9_./-]+)\.json$/;
-const lootTablePath = /^(?:[^/]+\/)*?(?:data|assets)\/([a-z0-9_.-]+)\/loot_tables?\/([a-z0-9_./-]+)\.json$/;
-const patternTexturePath = /^([a-z0-9_.-]+):entity\/banner\/([a-z0-9_./-]+)$/;
-const MAX_EXPANDED_BYTES = 384 * 1024 * 1024;
-const preferred = ['north', 'y', 'bottom', 'straight', 'false', 'single', 'none', '0'];
-const missingBlockPart = {
+/** A JSON document of a resource pack: its shape is up to the pack that ships it. */
+export type JsonObject = Record<string, any>;
+
+/** The progress a pack reports while it is unpacked and indexed. */
+export interface PackProgress {
+  stage: string;
+  processed?: number;
+  total?: number;
+}
+
+/** A resource pack as it was unpacked: its files, indexed by resource ID. */
+export interface ResourcePack {
+  states: Map<string, JsonObject>;
+  models: Map<string, JsonObject>;
+  items: Map<string, JsonObject>;
+  textures: Map<string, Uint8Array>;
+  connectedSheets: Map<string, ConnectedTextureSheet & { textures?: Map<string, Uint8Array> }>;
+  animation: Map<string, TextureMetadata | null | undefined>;
+  languages: Map<string, Map<string, string>>;
+  bannerPatterns: Map<string, string>;
+  lootTables: Map<string, boolean>;
+  minecraftVersion: string | null;
+}
+
+/** What the fluid of a cell covers, as the occlusion code reads it. */
+export interface FluidOcclusion {
+  faces: Record<string, number>;
+  solid: boolean;
+  overlay: boolean;
+}
+
+/** The placeholder a catalog shows for a block it has no model for. */
+const missingBlockPart: ModelPart = {
   key: 'missing-block',
   placeholder: true,
   model: {
@@ -24,13 +55,28 @@ const missingBlockPart = {
     }],
   },
 };
-let checkerboard;
 
-function missingTextureImage() {
+const assetPath = /^(?:[^/]+\/)*?assets\/([a-z0-9_.-]+)\/(blockstates|models|items|textures|lang)\/(.+)$/;
+const bannerPatternPath = /^(?:[^/]+\/)*?data\/([a-z0-9_.-]+)\/banner_pattern\/([a-z0-9_./-]+)\.json$/;
+const lootTablePath = /^(?:[^/]+\/)*?(?:data|assets)\/([a-z0-9_.-]+)\/loot_tables?\/([a-z0-9_./-]+)\.json$/;
+const patternTexturePath = /^([a-z0-9_.-]+):entity\/banner\/([a-z0-9_./-]+)$/;
+const MAX_EXPANDED_BYTES = 384 * 1024 * 1024;
+const preferred = ['north', 'y', 'bottom', 'straight', 'false', 'single', 'none', '0'];
+
+/** The checkerboard a missing texture is drawn with. */
+interface Checkerboard {
+  image: HTMLCanvasElement;
+  translucent: boolean;
+  missing: boolean;
+}
+
+let checkerboard: Checkerboard | undefined;
+
+function missingTextureImage(): Checkerboard {
   if (!checkerboard) {
     const image = document.createElement('canvas');
     image.width = image.height = 16;
-    const ctx = image.getContext('2d');
+    const ctx = image.getContext('2d')!;
     ctx.fillStyle = '#130c1c';
     ctx.fillRect(0, 0, 16, 16);
     ctx.fillStyle = '#df29d7';
@@ -41,29 +87,31 @@ function missingTextureImage() {
   return checkerboard;
 }
 
-function parseJson(bytes) {
+function parseJson(bytes: Uint8Array): JsonObject | null {
   try {
     const value = JSON.parse(strFromU8(bytes).replace(/^\uFEFF/, ''));
     return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
   } catch { return null; }
 }
 
-function supported(file) {
+function supported(file: string): boolean {
   if (file === 'version.json' || bannerPatternPath.test(file) || lootTablePath.test(file)) return true;
-  const [, , kind, path] = assetPath.exec(file) ?? [];
+  const match = assetPath.exec(file);
+  const kind = match?.[2];
+  const path = match?.[3] ?? '';
   if (kind === 'blockstates' || kind === 'models' || kind === 'items') return path.endsWith('.json');
   if (kind === 'textures') return /\.png(?:\.mcmeta)?$/.test(path);
   return kind === 'lang' && Boolean(languageFile(path));
 }
 
-function languageFile(path) {
+function languageFile(path: string): { locale: string; legacy: boolean } | null {
   const match = /^([a-z0-9_-]+)\.(json|lang)$/i.exec(path);
   const locale = normalizeLocale(match?.[1]);
-  return locale ? { locale, legacy: match[2].toLowerCase() === 'lang' } : null;
+  return locale ? { locale, legacy: match?.[2]?.toLowerCase() === 'lang' } : null;
 }
 
-function translations(data, legacy) {
-  if (!legacy) return Object.entries(parseJson(data) ?? {});
+function translations(data: Uint8Array, legacy: boolean): [string, string][] {
+  if (!legacy) return Object.entries(parseJson(data) ?? {}) as [string, string][];
   const text = strFromU8(data).replace(/^\uFEFF/, '');
   return text.split(/\r?\n/).flatMap(line => {
     const split = line.indexOf('=');
@@ -71,14 +119,14 @@ function translations(data, legacy) {
   });
 }
 
-export async function loadArchive(bytes, progress) {
+export async function loadArchive(bytes: Uint8Array, progress?: (update: PackProgress) => void): Promise<ResourcePack> {
   const yieldToUi = () => new Promise(resolve => setTimeout(resolve, 0));
   if (progress) {
     progress({ stage: 'unpack' });
     await yieldToUi();
   }
   let expanded = 0;
-  const files = await new Promise((resolve, reject) => {
+  const files = await new Promise<Record<string, Uint8Array>>((resolve, reject) => {
     unzip(bytes, {
       filter(file) {
         if (!supported(file.name)) return false;
@@ -88,8 +136,8 @@ export async function loadArchive(bytes, progress) {
       },
     }, (error, data) => error ? reject(error) : resolve(data));
   });
-  const pack = { states: new Map(), models: new Map(), items: new Map(), textures: new Map(), connectedSheets: new Map(), animation: new Map(), languages: new Map(), bannerPatterns: new Map(), lootTables: new Map(), minecraftVersion: null };
-  const languageEntries = [];
+  const pack: ResourcePack = { states: new Map(), models: new Map(), items: new Map(), textures: new Map(), connectedSheets: new Map(), animation: new Map(), languages: new Map(), bannerPatterns: new Map(), lootTables: new Map(), minecraftVersion: null };
+  const languageEntries: { locale?: string; legacy?: boolean; data: Uint8Array }[] = [];
   const entries = Object.entries(files);
   const total = entries.length;
   let processed = 0;
@@ -109,7 +157,7 @@ export async function loadArchive(bytes, progress) {
     if (performance.now() >= deadline) await pauseIndex();
     if (filename === 'version.json') {
       const version = parseJson(data);
-      if (Number.isInteger(version?.world_version) && typeof version.id === 'string' && /^[a-z0-9][a-z0-9._+-]{0,79}$/i.test(version.id)) {
+      if (version && Number.isInteger(version.world_version) && typeof version.id === 'string' && /^[a-z0-9][a-z0-9._+-]{0,79}$/i.test(version.id)) {
         pack.minecraftVersion = version.id;
       }
       processed++;
@@ -137,8 +185,11 @@ export async function loadArchive(bytes, progress) {
       processed++;
       continue;
     }
-    const [, namespace, kind, path] = assetPath.exec(filename);
-    const id = suffix => `${namespace}:${path.slice(0, -suffix.length)}`;
+    const asset = assetPath.exec(filename);
+    const namespace = asset![1];
+    const kind = asset![2];
+    const path = asset![3];
+    const id = (suffix: string) => `${namespace}:${path.slice(0, -suffix.length)}`;
     if (kind === 'lang') {
       languageEntries.push({ ...languageFile(path), data });
       continue;
@@ -165,12 +216,12 @@ export async function loadArchive(bytes, progress) {
   languageEntries.sort((a, b) => Number(b.legacy) - Number(a.legacy));
   for (const { locale, legacy, data } of languageEntries) {
     if (performance.now() >= deadline) await pauseIndex();
-    const entries = pack.languages.get(locale) ?? new Map();
-    for (const [key, value] of translations(data, legacy)) {
+    const entries = pack.languages.get(locale!) ?? new Map();
+    for (const [key, value] of translations(data, Boolean(legacy))) {
       if (performance.now() >= deadline) await pauseIndex();
       if ((key.startsWith('block.') || key.startsWith('item.')) && typeof value === 'string' && value.trim()) entries.set(key, value);
     }
-    if (entries.size) pack.languages.set(locale, entries);
+    if (entries.size) pack.languages.set(locale!, entries);
     processed++;
   }
   if (!pack.states.has('minecraft:stone') || !pack.languages.get(ENGLISH_LOCALE)?.has('block.minecraft.stone')) pack.minecraftVersion = null;
@@ -181,15 +232,22 @@ export async function loadArchive(bytes, progress) {
   return pack;
 }
 
-const qualify = (id, namespace) => id.includes(':') ? id : `${namespace}:${id}`;
-const namespaceOf = id => id.split(':', 1)[0];
-const variantsOf = definition => Object.entries(definition?.variants ?? {});
-const partsOf = definition => Array.isArray(definition?.multipart) ? definition.multipart : [];
+const qualify = (id: string, namespace?: string) => id.includes(':') ? id : `${namespace}:${id}`;
+const namespaceOf = (id: string) => id.split(':', 1)[0];
+const variantsOf = (definition: JsonObject | null | undefined) => Object.entries(definition?.variants ?? {}) as [string, JsonObject][];
+const partsOf = (definition: JsonObject | null | undefined) => (Array.isArray(definition?.multipart) ? definition.multipart : []) as JsonObject[];
 
-function inventoryEntries(node, properties, inherited = [], depth = 0) {
+/** One model an item definition points at, with the transforms and tints it was given. */
+interface InventoryEntry {
+  reference: string;
+  tints?: JsonObject[];
+  transforms: TransformStep[];
+}
+
+function inventoryEntries(node: JsonObject | undefined, properties: Record<string, string> | undefined, inherited: TransformStep[] = [], depth = 0): InventoryEntry[] {
   if (typeof node?.type !== 'string' || depth >= 32) return [];
   const transforms = node.transformation ? [...inherited, node.transformation] : inherited;
-  const resolve = child => inventoryEntries(child, properties, transforms, depth + 1);
+  const resolve = (child: JsonObject | undefined) => inventoryEntries(child, properties, transforms, depth + 1);
   switch (qualify(node.type, 'minecraft')) {
     case 'minecraft:model':
       return typeof node.model === 'string' ? [{ reference: node.model, tints: node.tints, transforms }] : [];
@@ -198,7 +256,7 @@ function inventoryEntries(node, properties, inherited = [], depth = 0) {
     case 'minecraft:select': {
       const selection = node.property === 'minecraft:display_context' ? 'gui'
         : node.property === 'minecraft:block_state' ? properties?.[node.block_state_property] : undefined;
-      const match = selection === undefined || !Array.isArray(node.cases) ? null : node.cases.find(entry =>
+      const match = selection === undefined || !Array.isArray(node.cases) ? null : node.cases.find((entry: JsonObject) =>
         [entry?.when].flat().some(value => value === selection || value === `minecraft:${selection}`));
       return resolve(match?.model ?? node.fallback);
     }
@@ -208,8 +266,8 @@ function inventoryEntries(node, properties, inherited = [], depth = 0) {
   }
 }
 
-function generatedLayers(textures) {
-  const elements = [];
+function generatedLayers(textures: Record<string, unknown>): JsonObject[] {
+  const elements: JsonObject[] = [];
   for (let layer = 0; layer < 5; layer++) {
     const slot = `layer${layer}`;
     if (!Object.hasOwn(textures, slot)) break;
@@ -222,11 +280,11 @@ function generatedLayers(textures) {
   return elements;
 }
 
-function variantCondition(key) {
+function variantCondition(key: string): Record<string, string> {
   return Object.fromEntries(key.split(',').map(part => part.split('=')).filter(([k, v]) => k && v));
 }
 
-function accepts(condition, properties) {
+function accepts(condition: JsonObject | undefined, properties: Record<string, string>): boolean {
   if (!condition || typeof condition !== 'object') return !condition;
   return Object.entries(condition).every(([key, value]) => {
     if (key === 'OR') return Array.isArray(value) && value.some(part => accepts(part, properties));
@@ -237,27 +295,27 @@ function accepts(condition, properties) {
   });
 }
 
-function propertyOptions(definition) {
-  const options = new Map();
-  function add(condition) {
+function propertyOptions(definition: JsonObject): Record<string, string[]> {
+  const options = new Map<string, Set<string>>();
+  function add(condition: JsonObject | undefined) {
     if (!condition || typeof condition !== 'object') return;
     for (const [key, value] of Object.entries(condition)) {
       if ((key === 'AND' || key === 'OR') && Array.isArray(value)) value.forEach(add);
       if (typeof value !== 'string') continue;
       if (!options.has(key)) options.set(key, new Set());
-      const result = options.get(key);
+      const result = options.get(key)!;
       for (const candidate of value.replace(/^!/, '').split('|')) if (candidate) result.add(candidate);
       if (result.has('true') || result.has('false')) ['true', 'false'].forEach(v => result.add(v));
     }
   }
   for (const [key] of variantsOf(definition)) add(variantCondition(key));
   for (const part of partsOf(definition)) add(part?.when);
-  const defaultsFirst = (a, b) => (preferred.includes(a) ? preferred.indexOf(a) : preferred.length) -
+  const defaultsFirst = (a: string, b: string) => (preferred.includes(a) ? preferred.indexOf(a) : preferred.length) -
     (preferred.includes(b) ? preferred.indexOf(b) : preferred.length) || a.localeCompare(b, undefined, { numeric: true });
   return Object.fromEntries([...options].map(([key, values]) => [key, [...values].sort(defaultsFirst)]).filter(([, values]) => values.length));
 }
 
-function categoryOf(name) {
+function categoryOf(name: string): string {
   const path = name.split(':')[1];
   if (/planks|(?:^|_)log$|(?:^|_)wood$|bamboo|(?:spruce|oak|birch|jungle|acacia|mangrove|crimson|warped|cherry|pale_oak)_(?!leaves|sapling)/.test(path)) return 'wood';
   if (/leaves|sapling|flower|grass|moss|dirt|vine|fern|coral|roots|mushroom/.test(path)) return 'nature';
@@ -265,10 +323,10 @@ function categoryOf(name) {
   return 'decor';
 }
 
-function chooseWeighted(value, pos, salt) {
-  if (!Array.isArray(value)) return value;
-  const candidates = value.filter(entry => typeof entry?.model === 'string');
-  const weight = entry => Number.isSafeInteger(entry.weight) && entry.weight > 0 ? Math.min(entry.weight, 100_000) : 1;
+function chooseWeighted(value: unknown, pos: [number, number, number], salt: number): JsonObject | undefined {
+  if (!Array.isArray(value)) return value as JsonObject;
+  const candidates = value.filter(entry => typeof (entry as JsonObject)?.model === 'string') as JsonObject[];
+  const weight = (entry: JsonObject) => Number.isSafeInteger(entry.weight) && entry.weight > 0 ? Math.min(entry.weight, 100_000) : 1;
   const total = candidates.reduce((sum, entry) => sum + weight(entry), 0);
   const [x, y, z] = pos;
   let seed = Math.imul(x, 73428767) ^ Math.imul(y, 912931) ^ Math.imul(z, 438289) ^ salt;
@@ -278,13 +336,27 @@ function chooseWeighted(value, pos, salt) {
 }
 
 export class BlockCatalog {
-  #blocksByNamespace = new Map();
-  #connectedPanes = new Map();
-  #fluidSprites = new Map();
-  #fluidShapes = new Map();
+  states: Map<string, JsonObject>;
+  models: Map<string, JsonObject>;
+  items: Map<string, JsonObject>;
+  textures: Map<string, TextureResource>;
+  connectedSheets: Map<string, ConnectedTextureSheet & { textures?: Map<string, Uint8Array> }>;
+  languages: Map<string, Map<string, string>>;
+  bannerPatterns: Map<string, string>;
+  lootTables: Map<string, boolean>;
+  locale: string;
+  officialLanguages: Map<string, Map<string, string>>;
+  blocks: Map<string, BlockEntry>;
+  compiled: Map<string, CatalogModel | null>;
+  images: Map<string, Promise<DecodedTexture | null>>;
+
+  #blocksByNamespace = new Map<string, BlockEntry[]>();
+  #connectedPanes = new Map<string, boolean>();
+  #fluidSprites = new Map<string, FluidSprites>();
+  #fluidShapes = new Map<string, FluidOcclusion>();
   #animationStart = performance.now();
 
-  constructor(packs = [], locale = DEFAULT_LOCALE, officialLanguages = new Map()) {
+  constructor(packs: ResourcePack[] = [], locale: string = DEFAULT_LOCALE, officialLanguages: Map<string, Map<string, string>> = new Map()) {
     this.states = new Map();
     this.models = new Map();
     this.items = new Map();
@@ -316,7 +388,7 @@ export class BlockCatalog {
       }
       for (const [code, labels] of pack.languages) {
         if (!this.languages.has(code)) this.languages.set(code, new Map());
-        const layer = this.languages.get(code);
+        const layer = this.languages.get(code)!;
         for (const [key, value] of labels) layer.set(key, value);
       }
     }
@@ -332,25 +404,25 @@ export class BlockCatalog {
         this.blocks.set(name, block);
         const namespace = namespaceOf(name);
         if (!this.#blocksByNamespace.has(namespace)) this.#blocksByNamespace.set(namespace, []);
-        this.#blocksByNamespace.get(namespace).push(block);
+        this.#blocksByNamespace.get(namespace)!.push(block);
       } catch { /* Skip out-of-format resource IDs and state properties. */ }
     }
   }
 
-  get namespaces() {
+  get namespaces(): string[] {
     return [...this.#blocksByNamespace.keys()].sort();
   }
 
-  setLocale(locale) {
+  setLocale(locale: string) {
     this.locale = locale;
     for (const block of this.blocks.values()) block.label = this.label(block.name);
   }
 
-  label(name, locale = this.locale) {
+  label(name: string, locale: string = this.locale): string {
     const suffix = name.replace(':', '.').replaceAll('/', '.');
     const blockKey = `block.${suffix}`;
     const itemKey = `item.${suffix}`;
-    const lookup = code => {
+    const lookup = (code: string) => {
       const local = this.languages.get(code);
       const official = this.officialLanguages.get(code);
       return local?.get(blockKey) ?? official?.get(blockKey) ?? local?.get(itemKey) ?? official?.get(itemKey);
@@ -361,19 +433,19 @@ export class BlockCatalog {
   searchMatcher(query = '', category = 'all', namespace = '') {
     const text = query.trim().toLocaleLowerCase();
     const prefix = namespace ? namespace + ':' : '';
-    return (name, block = this.blocks.get(name)) => name.startsWith(prefix) &&
+    return (name: string, block: BlockEntry | undefined = this.blocks.get(name)) => name.startsWith(prefix) &&
       (category === 'all' || category === (block?.category ?? categoryOf(name))) &&
       (name.includes(text) || (block?.label ?? this.label(name)).toLowerCase().includes(text) ||
         this.label(name, ENGLISH_LOCALE).toLowerCase().includes(text));
   }
 
-  find(query = '', category = 'all', namespace = '') {
-    const candidates = namespace ? this.#blocksByNamespace.get(namespace) ?? [] : this.blocks.values();
+  find(query = '', category = 'all', namespace = ''): BlockEntry[] {
+    const candidates: Iterable<BlockEntry> = namespace ? this.#blocksByNamespace.get(namespace) ?? [] : this.blocks.values();
     const matches = this.searchMatcher(query, category);
     return [...candidates].filter(block => matches(block.name, block));
   }
 
-  state(input) {
+  state(input: unknown): BlockState {
     const state = stateOf(input);
     const base = this.blocks.get(state.name)?.state;
     const properties = { ...base?.properties, ...state.properties };
@@ -381,17 +453,17 @@ export class BlockCatalog {
     return stateOf({ name: state.name, properties });
   }
 
-  stateProperties(name) {
+  stateProperties(name: string): Record<string, string[]> | undefined {
     return this.blocks.get(name)?.properties ?? this.#fluidProperties(name) ?? specialBlockProperties(name);
   }
 
-  selectionProperties(blocks) {
-    const common = new Map();
-    const definitions = new Map();
+  selectionProperties(blocks: { state: BlockState }[]): { key: string; value: string | undefined; options: string[] | undefined }[] {
+    const common = new Map<string, { key: string; value: string | undefined; options: string[] | undefined }>();
+    const definitions = new Map<string, Record<string, string[]>>();
     for (const [index, { state }] of blocks.entries()) {
       const firstOfType = !definitions.has(state.name);
-      if (firstOfType) definitions.set(state.name, this.stateProperties(state.name));
-      const definition = definitions.get(state.name);
+      if (firstOfType) definitions.set(state.name, this.stateProperties(state.name)!);
+      const definition = definitions.get(state.name)!;
       const stored = state.properties ?? {};
       if (index === 0) {
         for (const key of [...Object.keys(definition), ...Object.keys(stored)]) {
@@ -421,13 +493,13 @@ export class BlockCatalog {
     return [...common.values()];
   }
 
-  bannerPatternTexture(pattern) {
+  bannerPatternTexture(pattern: string): string | null {
     const [namespace, name] = (this.bannerPatterns.get(pattern) ?? pattern).split(':');
     const texture = namespace + ':entity/banner/' + name;
     return this.textures.has(texture) ? texture : null;
   }
 
-  bannerPatternIds() {
+  bannerPatternIds(): string[] {
     const ids = new Set(this.bannerPatterns.keys());
     for (const texture of this.textures.keys()) {
       const match = patternTexturePath.exec(texture);
@@ -436,18 +508,18 @@ export class BlockCatalog {
     return [...ids].sort();
   }
 
-  chestLootTableIds() {
-    const ids = [];
+  chestLootTableIds(): string[] {
+    const ids: string[] = [];
     for (const [id, isChest] of this.lootTables) if (isChest) ids.push(id);
     return ids.sort();
   }
 
-  model(name, visiting = new Set()) {
-    if (this.compiled.has(name)) return this.compiled.get(name);
+  model(name: string, visiting: Set<string> = new Set()): CatalogModel | null {
+    if (this.compiled.has(name)) return this.compiled.get(name)!;
     if (visiting.has(name) || visiting.size >= 64) return null;
     const definition = this.models.get(name);
     if (name === 'minecraft:builtin/generated' || (name === 'minecraft:item/generated' && !definition)) {
-      const model = { name, textures: {}, elements: [], generated: true, guiLight: 'front' };
+      const model: CatalogModel = { name, textures: {}, elements: [], generated: true, guiLight: 'front' };
       this.compiled.set(name, model);
       return model;
     }
@@ -459,14 +531,14 @@ export class BlockCatalog {
     visiting.add(name);
     const parent = typeof definition.parent === 'string' ? this.modelRef(definition.parent, namespace, visiting) : null;
     visiting.delete(name);
-    const textures = Object.assign(Object.create(null), parent?.textures);
-    for (const [key, value] of Object.entries(definition.textures ?? {})) {
+    const textures: Record<string, string | TextureMaterial> = Object.assign(Object.create(null), parent?.textures);
+    for (const [key, value] of Object.entries(definition.textures ?? {}) as [string, string | JsonObject][]) {
       if (typeof value === 'string') textures[key] = value.startsWith('#') ? value : { texture: this.textureRef(value, namespace), forceTranslucent: false };
       else if (typeof value?.sprite === 'string') textures[key] = { texture: this.textureRef(value.sprite, namespace), forceTranslucent: value.force_translucent === true };
     }
     const ownElements = Array.isArray(definition.elements);
-    const model = {
-      name, textures, elements: ownElements ? definition.elements : parent?.elements ?? [],
+    const model: CatalogModel = {
+      name, textures, elements: ownElements ? definition.elements as ModelElement[] : parent?.elements ?? [],
       generated: !ownElements && Boolean(parent?.generated),
       namespace: ownElements ? namespace : parent?.namespace ?? namespace,
       connectedPane: /(?:^|\/)connected_glass_pane\//.test(name) || parent?.connectedPane === true,
@@ -477,35 +549,36 @@ export class BlockCatalog {
     return model;
   }
 
-  modelRef(reference, namespace, visiting) {
+  modelRef(reference: string, namespace: string, visiting: Set<string> = new Set()): CatalogModel | null {
     const standard = qualify(reference, 'minecraft');
     const local = qualify(reference, namespace);
     return this.model(standard, visiting) ?? (local === standard ? null : this.model(local, visiting));
   }
 
-  textureRef(reference, namespace) {
+  textureRef(reference: string, namespace?: string): string {
     const standard = qualify(reference, 'minecraft');
     if (reference.includes(':') || this.textures.has(standard)) return standard;
     const local = qualify(reference, namespace);
     return this.textures.has(local) ? local : standard;
   }
 
-  textureMaterial(model, value) {
+  textureMaterial(model: CatalogModel, value: string | undefined): TextureMaterial | null {
     if (typeof value !== 'string') return null;
-    const seen = new Set();
-    while (typeof value === 'string') {
-      const slot = value.startsWith('#') ? value.slice(1) : value;
-      if (!value.startsWith('#') && !Object.hasOwn(model.textures, slot)) {
-        return { texture: this.textureRef(value, model.namespace), forceTranslucent: false };
+    const seen = new Set<string>();
+    let current: string | TextureMaterial | undefined = value;
+    while (typeof current === 'string') {
+      const slot: string = current.startsWith('#') ? current.slice(1) : current;
+      if (!current.startsWith('#') && !Object.hasOwn(model.textures, slot)) {
+        return { texture: this.textureRef(current, model.namespace), forceTranslucent: false };
       }
       if (seen.has(slot)) return null;
       seen.add(slot);
-      value = model.textures[slot];
+      current = model.textures[slot];
     }
-    return typeof value?.texture === 'string' ? value : null;
+    return typeof (current as TextureMaterial | undefined)?.texture === 'string' ? current as TextureMaterial : null;
   }
 
-  itemParts({ name, properties }) {
+  itemParts({ name, properties }: BlockState): ModelPart[] {
     if (isAir(name)) return [];
     const [namespace, path] = name.split(':');
     const definition = this.items.get(name);
@@ -518,19 +591,19 @@ export class BlockCatalog {
     });
   }
 
-  get hasFluidTextures() {
+  get hasFluidTextures(): boolean {
     return this.#fluidSprites.size > 0;
   }
 
-  #liquidType(name) {
+  #liquidType(name: string): string | null {
     return vanillaLiquidType(name) ?? (this.#fluidSprites.has(name) ? name : null);
   }
 
-  #fluidProperties(name) {
+  #fluidProperties(name: string): Record<string, string[]> | undefined {
     return this.#liquidType(name) ? fluidProperties : undefined;
   }
 
-  #registerFluid(name) {
+  #registerFluid(name: string) {
     const [namespace, path] = name.split(':');
     const vanilla = namespace === 'minecraft';
     const location = `${namespace}:block/${path}`;
@@ -544,7 +617,7 @@ export class BlockCatalog {
     const forceTranslucent = name === 'minecraft:water' || particle?.forceTranslucent === true;
     const texture = particle?.texture;
     if (vanilla) {
-      const still = [texture, location + '_still', location + '_flow'].find(key => this.textures.has(key));
+      const still = [texture, location + '_still', location + '_flow'].find(key => key !== undefined && this.textures.has(key));
       if (!still) return;
       const flow = this.textures.has(location + '_flow') ? location + '_flow' : still;
       const overlay = name === 'minecraft:water' && this.textures.has(location + '_overlay') ? location + '_overlay' : null;
@@ -556,45 +629,45 @@ export class BlockCatalog {
     }
   }
 
-  #fluidOf = state => state && !isAir(state.name) ? fluidState(state, this.#liquidType(state.name)) : null;
+  #fluidOf = (state: BlockState | undefined) => state && !isAir(state.name) ? fluidState(state, this.#liquidType(state.name)) : null;
 
-  #fluidOcclusionAt = block => {
+  #fluidOcclusionAt = (block: { state: BlockState; pos: Position; blockEntity?: BlockEntity } | undefined) => {
     if (!block) return null;
     const { state, pos, blockEntity } = block;
     return this.#fluidShape(state, this.#modelParts(state, pos, blockEntity));
   };
 
-  #fluidShape(state, parts) {
+  #fluidShape(state: BlockState, parts: ModelPart[]): FluidOcclusion {
     const key = JSON.stringify([state.name, ...parts.map(part => part.key)]);
     if (!this.#fluidShapes.has(key)) this.#fluidShapes.set(key, fluidOcclusion(this, state.name, parts));
-    return this.#fluidShapes.get(key);
+    return this.#fluidShapes.get(key)!;
   }
 
-  parts(state, pos, entity, blockAt) {
+  parts(state: BlockState, pos: Position, entity?: BlockEntity, blockAt?: BlockAt): ModelPart[] {
     const fluid = this.hasFluidTextures ? this.#fluidOf(state) : null;
     const sprites = fluid && this.#fluidSprites.get(fluid.type);
-    const parts = fluid?.standalone && sprites ? [] : this.#modelParts(state, pos, entity, blockAt);
+    const parts: ModelPart[] = fluid?.standalone && sprites ? [] : this.#modelParts(state, pos, entity, blockAt);
     if (sprites) {
       const self = parts.length ? this.#fluidShape(state, parts) : null;
-      const part = fluidPart(fluid, sprites, pos, blockAt, this.#fluidOf, this.#fluidOcclusionAt, self);
+      const part = fluidPart(fluid, sprites, pos as [number, number, number], blockAt, this.#fluidOf, this.#fluidOcclusionAt, self);
       if (part) parts.push(part);
     }
     return parts;
   }
 
-  #modelParts(state, pos, entity, blockAt) {
+  #modelParts(state: BlockState, pos: Position, entity?: BlockEntity, blockAt?: BlockAt): ModelPart[] {
     const { name, properties = {} } = state;
     if (isAir(name)) return [];
     const definition = this.states.get(name);
-    const completed = { ...this.blocks.get(name)?.state.properties, ...properties };
-    let particle;
+    const completed: Record<string, string> = { ...this.blocks.get(name)?.state.properties, ...properties };
+    let particle: string | undefined;
     if (definition) {
       const variants = variantsOf(definition);
       const multipart = partsOf(definition);
       const namespace = namespaceOf(name);
       if (blockAt && this.connectedSheets.size && multipart.length) {
         if (!this.#connectedPanes.has(name)) {
-          const pane = multipart.some(part => [part?.apply].flat().some(choice =>
+          const pane = multipart.some(part => [part?.apply].flat().some((choice: JsonObject) =>
             typeof choice?.model === 'string' && this.modelRef(choice.model, namespace)?.connectedPane));
           this.#connectedPanes.set(name, pane);
         }
@@ -602,15 +675,15 @@ export class BlockCatalog {
           const [x, y, z] = pos;
           const neighbors = { north: [x, y, z - 1], east: [x + 1, y, z], south: [x, y, z + 1], west: [x - 1, y, z] };
           for (const [direction, cell] of Object.entries(neighbors)) {
-            if (blockAt(...cell)?.state.name === name) completed[direction] = 'true';
+            if (blockAt(...cell as [number, number, number])?.state.name === name) completed[direction] = 'true';
           }
         }
       }
       const match = variants.find(([key]) => key && accepts(variantCondition(key), completed)) ?? variants.find(([key]) => !key) ?? variants[0];
-      const choices = match ? [match[1]] : [];
+      const choices: unknown[] = match ? [match[1]] : [];
       for (const part of multipart) if (part?.apply && accepts(part.when, completed)) choices.push(part.apply);
       const parts = choices.flatMap((choice, i) => {
-        const selected = chooseWeighted(choice, pos, i);
+        const selected = chooseWeighted(choice, pos as [number, number, number], i);
         if (typeof selected?.model !== 'string') return [];
         const model = this.modelRef(selected.model, namespace);
         if (model && !particle) particle = this.textureMaterial(model, '#particle')?.texture;
@@ -631,21 +704,22 @@ export class BlockCatalog {
     return [specialBlockPart(this, { name, properties: completed }, entity, particle) ?? missingBlockPart];
   }
 
-  image(key) {
-    const resource = this.textures.get(key);
+  image(key: string | symbol): Promise<DecodedTexture | null> {
+    const name = key as string;
+    const resource = this.textures.get(name);
     if (!resource) return Promise.resolve(null);
-    if (!this.images.has(key)) {
-      const decoded = resource.load ? resource.load() : decodeTexture(resource.bytes, resource.animation);
-      this.images.set(key, decoded.catch(() => null));
+    if (!this.images.has(name)) {
+      const decoded = resource.load ? resource.load() : decodeTexture(resource.bytes!, resource.animation);
+      this.images.set(name, decoded.catch(() => null));
     }
-    return this.images.get(key);
+    return this.images.get(name)!;
   }
 
-  animationTick(now = performance.now()) {
+  animationTick(now: number = performance.now()): number {
     return Math.max(0, Math.floor((now - this.#animationStart) / TEXTURE_TICK_MS));
   }
 
-  async textureImage(key) {
+  async textureImage(key: string | symbol): Promise<DecodedTexture> {
     return (await this.image(key)) ?? missingTextureImage();
   }
 }

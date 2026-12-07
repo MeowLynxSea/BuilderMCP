@@ -2,12 +2,12 @@ export const DEFAULT_LOCALE = 'zh_cn';
 export const ENGLISH_LOCALE = 'en_us';
 export const LOCALE_KEY = 'buildermcp.language';
 
-export function normalizeLocale(code) {
+export function normalizeLocale(code: unknown): string | null {
   const name = typeof code === 'string' ? code.toLowerCase().replaceAll('-', '_') : '';
   return /^[a-z]{2,8}(?:_[a-z0-9]{2,8}){0,2}$/.test(name) ? name : null;
 }
 
-export function localeName(locale) {
+export function localeName(locale: string): string {
   switch (locale) {
     case DEFAULT_LOCALE: return '简体中文';
     case ENGLISH_LOCALE: return 'English (US)';

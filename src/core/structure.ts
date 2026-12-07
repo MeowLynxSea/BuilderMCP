@@ -1,16 +1,40 @@
 import { gzipSync } from 'fflate';
 import { readBlockEntity, writeBlockEntity } from './block-entities.ts';
 import { readNbt, TAG } from './nbt.ts';
+import type { NbtCompound, NbtValue } from './nbt.ts';
 import { boundsOf, cellKey, emptyProject, isAir, JAVA_STRUCTURE_FORMATS, point, stateKey, stateOf } from './scene.ts';
+import type { Block, BlockState, Position, Project } from './scene.ts';
 
 const MAX_LITEMATIC_VOLUME = 16_000_000;
 
+// Tag names that map to an NbtWriter method used for dynamic dispatch in tag/list.
+type NbtTagName = 'byte' | 'short' | 'int' | 'long' | 'string' | 'list' | 'compound' | 'longs';
+type NbtPayload = string | number | bigint | Uint32Array | ((writer: NbtWriter) => void) | NbtList;
+type NbtItemWriter = (value: NbtPayload) => void;
+interface NbtList { type: NbtTagName; items: NbtPayload[] }
+// A block entity tag as written into a structure file; values may be absent for optional fields.
+interface EntityTag { [key: string]: string | number | bigint | EntityTag[] | undefined }
+// The fields of a Litematica region this writer reads, as parsed by readNbt.
+type LitematicRegion = {
+  Position?: NbtValue;
+  Size?: NbtValue;
+  BlockStatePalette?: NbtValue;
+  BlockStates?: NbtValue;
+  TileEntities?: NbtValue[];
+};
+// The root fields decodeStructure reads, as parsed by readNbt.
+type StructureRoot = NbtCompound & {
+  DataVersion?: number;
+  MinecraftDataVersion?: number;
+  Metadata?: NbtCompound;
+};
+
 class NbtWriter {
-  buffer = new ArrayBuffer(4096);
-  view = new DataView(this.buffer);
+  buffer: ArrayBuffer = new ArrayBuffer(4096);
+  view: DataView = new DataView(this.buffer);
   offset = 0;
 
-  reserve(size) {
+  reserve(size: number): number {
     const offset = this.offset;
     this.offset += size;
     if (this.offset > this.buffer.byteLength) {
@@ -22,13 +46,13 @@ class NbtWriter {
     return offset;
   }
 
-  byte(value) { const offset = this.reserve(1); this.view.setUint8(offset, value); }
-  short(value) { const offset = this.reserve(2); this.view.setUint16(offset, value); }
-  int(value) { const offset = this.reserve(4); this.view.setInt32(offset, value); }
-  long(value) { const offset = this.reserve(8); this.view.setBigInt64(offset, BigInt(value)); }
+  byte(value: number): void { const offset = this.reserve(1); this.view.setUint8(offset, value); }
+  short(value: number): void { const offset = this.reserve(2); this.view.setUint16(offset, value); }
+  int(value: number): void { const offset = this.reserve(4); this.view.setInt32(offset, value); }
+  long(value: number | bigint): void { const offset = this.reserve(8); this.view.setBigInt64(offset, BigInt(value)); }
 
-  string(value) {
-    const bytes = [];
+  string(value: string): void {
+    const bytes: number[] = [];
     // Java NBT uses modified UTF-8, including separate encodings for UTF-16 surrogates.
     for (let i = 0; i < value.length; i++) {
       const c = value.charCodeAt(i);
@@ -42,24 +66,24 @@ class NbtWriter {
     new Uint8Array(this.buffer, offset, bytes.length).set(bytes);
   }
 
-  tag(type, name, value) {
+  tag(type: NbtTagName, name: string, value: NbtPayload): void {
     this.byte(TAG[type]);
     this.string(name);
-    this[type](value);
+    (this[type] as NbtItemWriter)(value);
   }
 
-  compound(write) {
+  compound(write: (writer: NbtWriter) => void): void {
     write(this);
     this.byte(TAG.end);
   }
 
-  list({ type, items }) {
+  list({ type, items }: NbtList): void {
     this.byte(TAG[type]);
     this.int(items.length);
-    for (const item of items) this[type](item);
+    for (const item of items) (this[type] as NbtItemWriter)(item);
   }
 
-  longs(words) {
+  longs(words: Uint32Array): void {
     this.int(words.length / 2);
     for (let i = 0; i < words.length; i += 2) {
       this.int(words[i + 1]);
@@ -67,49 +91,51 @@ class NbtWriter {
     }
   }
 
-  finish() { return gzipSync(new Uint8Array(this.buffer, 0, this.offset)); }
+  finish(): Uint8Array { return gzipSync(new Uint8Array(this.buffer, 0, this.offset)); }
 }
 
-function paletteEntry(state, usesModernKeys) {
-  return nbt => {
+function paletteEntry(state: BlockState, usesModernKeys: boolean) {
+  return (nbt: NbtWriter) => {
     nbt.tag('string', usesModernKeys ? 'id' : 'Name', state.name);
     if (state.properties) {
-      nbt.tag('compound', usesModernKeys ? 'properties' : 'Properties', properties => {
-        for (const [key, value] of Object.entries(state.properties)) properties.tag('string', key, value);
+      nbt.tag('compound', usesModernKeys ? 'properties' : 'Properties', (properties: NbtWriter) => {
+        for (const [key, value] of Object.entries(state.properties!)) properties.tag('string', key, value);
       });
     }
   };
 }
 
-function writeVec(nbt, name, vector) {
-  nbt.tag('compound', name, child => {
+function writeVec(nbt: NbtWriter, name: string, vector: Position) {
+  nbt.tag('compound', name, (child: NbtWriter) => {
     for (const [i, axis] of ['x', 'y', 'z'].entries()) child.tag('int', axis, vector[i]);
   });
 }
 
-function writeEmptyLists(nbt, names) {
+function writeEmptyLists(nbt: NbtWriter, names: string[]) {
   for (const name of names) nbt.tag('list', name, { type: 'compound', items: [] });
 }
 
-function writeEntity(nbt, entity) {
+function writeEntity(nbt: NbtWriter, entity: EntityTag) {
   for (const [key, value] of Object.entries(entity)) {
     if (Array.isArray(value)) {
-      nbt.tag('list', key, { type: 'compound', items: value.map(layer => child => writeEntity(child, layer)) });
+      nbt.tag('list', key, { type: 'compound', items: value.map(layer => (child: NbtWriter) => writeEntity(child, layer)) });
     } else {
-      nbt.tag(typeof value === 'bigint' ? 'long' : typeof value === 'number' ? 'int' : 'string', key, value);
+      nbt.tag(typeof value === 'bigint' ? 'long' : typeof value === 'number' ? 'int' : 'string', key, value as string | number | bigint);
     }
   }
 }
 
-function litematicVersionFor(dataVersion) {
+function litematicVersionFor(dataVersion: number) {
   // Match Nucleation's format versions for the desktop writer.
   if (dataVersion >= 3837) return 7;
   if (dataVersion >= 2860) return 6;
   return dataVersion >= 1631 ? 5 : 4;
 }
 
-export function encodeStructure(project, format, { preserveOrigin = false, softwareVersion } = {}) {
-  if (!JAVA_STRUCTURE_FORMATS.includes(format)) throw new Error('未知结构格式。');
+interface EncodeStructureOptions { preserveOrigin?: boolean; softwareVersion?: string }
+
+export function encodeStructure(project: Project, format: string, { preserveOrigin = false, softwareVersion }: EncodeStructureOptions = {}): Uint8Array {
+  if (!(JAVA_STRUCTURE_FORMATS as readonly string[]).includes(format)) throw new Error('未知结构格式。');
   const bounds = boundsOf(project.blocks) ?? { min: [0, 0, 0], max: [0, 0, 0] };
   const litematic = format === 'litematic';
   // Java structure positions are nonnegative. Litematica can store the region origin separately.
@@ -120,8 +146,8 @@ export function encodeStructure(project, format, { preserveOrigin = false, softw
   const { dataVersion } = project;
   if (litematic && volume > MAX_LITEMATIC_VOLUME) throw new Error('投影的包围盒超过 1600 万格。');
 
-  const palette = litematic ? [{ name: 'minecraft:air' }] : [];
-  const indices = new Map(palette.map((state, i) => [stateKey(state), i]));
+  const palette: BlockState[] = litematic ? [{ name: 'minecraft:air' }] : [];
+  const indices = new Map(palette.map((state, i): [string, number] => [stateKey(state), i]));
   const blocks = [...project.blocks].sort((a, b) => a.pos[1] - b.pos[1] || a.pos[2] - b.pos[2] || a.pos[0] - b.pos[0]);
   const relative = blocks.map(({ pos, state, blockEntity }) => {
     const key = stateKey(state);
@@ -129,19 +155,19 @@ export function encodeStructure(project, format, { preserveOrigin = false, softw
       indices.set(key, palette.length);
       palette.push(state);
     }
-    return { pos: pos.map((n, i) => n - offset[i]), index: indices.get(key), entity: writeBlockEntity(state, blockEntity, dataVersion) };
+    return { pos: pos.map((n, i) => n - offset[i]), index: indices.get(key)!, entity: writeBlockEntity(state, blockEntity, dataVersion) };
   });
   // Java 26.3 renamed the block state keys starting at DataVersion 5006.
   const paletteEntries = palette.map(state => paletteEntry(state, dataVersion >= 5006));
-  const namespaces = new Set();
+  const namespaces = new Set<string>();
   for (const state of palette) {
     const name = state.name.includes(':') ? state.name : `minecraft:${state.name}`;
     if (!isAir(name)) namespaces.add(name.split(':', 1)[0]);
   }
 
   const writer = new NbtWriter();
-  writer.tag('compound', '', nbt => {
-    nbt.tag('compound', 'BuilderMCP', metadata => {
+  writer.tag('compound', '', (nbt: NbtWriter) => {
+    nbt.tag('compound', 'BuilderMCP', (metadata: NbtWriter) => {
       if (softwareVersion !== undefined) metadata.tag('string', 'SoftwareVersion', softwareVersion);
       metadata.tag('list', 'BlockNamespaces', { type: 'string', items: [...namespaces].sort() });
     });
@@ -150,10 +176,10 @@ export function encodeStructure(project, format, { preserveOrigin = false, softw
       nbt.tag('list', 'size', { type: 'int', items: size });
       nbt.tag('list', 'palette', { type: 'compound', items: paletteEntries });
       nbt.tag('list', 'blocks', {
-        type: 'compound', items: relative.map(({ pos, index, entity }) => block => {
+        type: 'compound', items: relative.map(({ pos, index, entity }) => (block: NbtWriter) => {
           block.tag('list', 'pos', { type: 'int', items: pos });
           block.tag('int', 'state', index);
-          if (entity) block.tag('compound', 'nbt', tag => writeEntity(tag, entity));
+          if (entity) block.tag('compound', 'nbt', (tag: NbtWriter) => writeEntity(tag, entity));
         }),
       });
       writeEmptyLists(nbt, ['entities']);
@@ -173,7 +199,7 @@ export function encodeStructure(project, format, { preserveOrigin = false, softw
     nbt.tag('int', 'Version', version);
     if (dataVersion >= 3120) nbt.tag('int', 'SubVersion', 1);
     nbt.tag('int', 'MinecraftDataVersion', dataVersion);
-    nbt.tag('compound', 'Metadata', meta => {
+    nbt.tag('compound', 'Metadata', (meta: NbtWriter) => {
       const now = Date.now();
       meta.tag('string', 'Name', project.name);
       meta.tag('string', 'Author', 'Builder MCP');
@@ -186,14 +212,14 @@ export function encodeStructure(project, format, { preserveOrigin = false, softw
       meta.tag(countTag, 'TotalVolume', volume);
       writeVec(meta, 'EnclosingSize', size);
     });
-    nbt.tag('compound', 'Regions', regions => {
-      regions.tag('compound', 'Main', region => {
+    nbt.tag('compound', 'Regions', (regions: NbtWriter) => {
+      regions.tag('compound', 'Main', (region: NbtWriter) => {
         writeVec(region, 'Position', preserveOrigin ? bounds.min : [0, 0, 0]);
         writeVec(region, 'Size', size);
         region.tag('list', 'BlockStatePalette', { type: 'compound', items: paletteEntries });
         region.tag('longs', 'BlockStates', words);
         const tiles = relative.filter(block => block.entity).map(({ pos: [x, y, z], entity }) =>
-          tag => writeEntity(tag, { ...entity, x, y, z }));
+          (tag: NbtWriter) => writeEntity(tag, { ...entity, x, y, z }));
         region.tag('list', 'TileEntities', { type: 'compound', items: tiles });
         writeEmptyLists(region, ['Entities', 'PendingBlockTicks']);
         if (version >= 5) writeEmptyLists(region, ['PendingFluidTicks']);
@@ -203,12 +229,12 @@ export function encodeStructure(project, format, { preserveOrigin = false, softw
   return writer.finish();
 }
 
-const isCompound = value => value != null && Object.getPrototypeOf(value) === null;
-const isVector = value => Array.isArray(value) && value.length === 3 && value.every(Number.isInteger);
+const isCompound = (value: unknown): value is NbtCompound => value != null && Object.getPrototypeOf(value) === null;
+const isVector = (value: unknown): value is Position => Array.isArray(value) && value.length === 3 && value.every(Number.isInteger);
 
-function readPalette(list) {
+function readPalette(list: NbtValue | undefined): BlockState[] {
   if (!Array.isArray(list)) throw new Error('结构文件缺少有效的方块调色板。');
-  return list.map(entry => {
+  return (list as NbtCompound[]).map(entry => {
     const name = entry?.Name ?? entry?.id;
     const properties = entry?.Name === undefined ? entry?.properties : entry.Properties;
     if (!isCompound(entry) || (properties !== undefined && !isCompound(properties))) {
@@ -218,21 +244,21 @@ function readPalette(list) {
   });
 }
 
-function addBlock(blocks, pos, state, tag) {
+function addBlock(blocks: Map<string, Block>, pos: Position, state: BlockState, tag: unknown) {
   point(pos, '导入方块的坐标');
   const blockEntity = readBlockEntity(state, tag);
   blocks.set(cellKey(pos), blockEntity ? { pos, state, blockEntity } : { pos, state });
 }
 
-function readJavaBlocks(root, blocks) {
+function readJavaBlocks(root: NbtCompound, blocks: Map<string, Block>) {
   const { size, blocks: entries } = root;
   if (!isVector(size) || size.some(n => n < 0) || !Array.isArray(entries)) {
     throw new Error('文件不是有效的 Minecraft Java 版原版结构。');
   }
-  const palette = readPalette(root.palette ?? root.palettes?.[0]);
-  for (const entry of entries) {
+  const palette = readPalette(root.palette ?? (root.palettes as NbtValue[] | undefined)?.[0]);
+  for (const entry of entries as NbtCompound[]) {
     const pos = entry?.pos;
-    const index = entry?.state;
+    const index = entry?.state as number;
     if (!isVector(pos) || pos.some((n, axis) => n < 0 || n >= size[axis])) {
       throw new Error('结构中有方块的坐标超出文件声明的尺寸。');
     }
@@ -242,13 +268,13 @@ function readJavaBlocks(root, blocks) {
   }
 }
 
-function regionVector(value) {
-  const result = [value?.x, value?.y, value?.z];
+function regionVector(value: NbtValue | undefined): Position {
+  const result = [(value as NbtCompound | undefined)?.x, (value as NbtCompound | undefined)?.y, (value as NbtCompound | undefined)?.z];
   if (!isVector(result)) throw new Error('Litematica 区域的坐标或尺寸无效。');
   return result;
 }
 
-function tilePosition(tag) {
+function tilePosition(tag: NbtCompound | undefined): (NbtValue | undefined)[] {
   if (tag?.Pos instanceof Uint8Array && tag.Pos.byteLength === 12) {
     const view = new DataView(tag.Pos.buffer, tag.Pos.byteOffset, tag.Pos.byteLength);
     return [view.getInt32(0), view.getInt32(4), view.getInt32(8)];
@@ -256,7 +282,7 @@ function tilePosition(tag) {
   return [tag?.x, tag?.y, tag?.z];
 }
 
-function packedIndex(words, bit, bits, mask) {
+function packedIndex(words: DataView, bit: number, bits: number, mask: number): number {
   const word = Math.floor(bit / 32);
   const shift = bit % 32;
   // Each NBT long stores its high 32 bits first, while packing starts in the low bits.
@@ -266,11 +292,11 @@ function packedIndex(words, bit, bits, mask) {
   return (low | high) & mask;
 }
 
-function readLitematicBlocks(root, blocks) {
+function readLitematicBlocks(root: NbtCompound, blocks: Map<string, Block>) {
   if (!isCompound(root.Regions)) throw new Error('文件缺少 Litematica 区域。');
   let totalVolume = 0;
   for (const name of Object.keys(root.Regions).sort()) {
-    const region = root.Regions[name];
+    const region = root.Regions[name] as LitematicRegion;
     const position = regionVector(region?.Position);
     const size = regionVector(region?.Size);
     const min = position.map((n, axis) => size[axis] < 0 ? n + size[axis] + 1 : n);
@@ -289,10 +315,10 @@ function readLitematicBlocks(root, blocks) {
     if (!(words instanceof DataView) || words.byteLength !== Math.ceil(volume * bits / 64) * 8) {
       throw new Error('Litematica 区域的方块数据长度与调色板或尺寸不匹配。');
     }
-    const tiles = new Map();
+    const tiles = new Map<string, NbtCompound>();
     for (const tag of Array.isArray(region.TileEntities) ? region.TileEntities : []) {
-      const pos = tilePosition(tag);
-      if (isVector(pos)) tiles.set(cellKey(pos), tag);
+      const pos = tilePosition(tag as NbtCompound);
+      if (isVector(pos)) tiles.set(cellKey(pos), tag as NbtCompound);
     }
     for (let i = 0; i < volume; i++) {
       const state = palette[packedIndex(words, i * bits, bits, mask)];
@@ -305,19 +331,19 @@ function readLitematicBlocks(root, blocks) {
   }
 }
 
-export async function decodeStructure(bytes, format, filename) {
-  if (!JAVA_STRUCTURE_FORMATS.includes(format)) throw new Error('未知结构格式。');
-  const root = await readNbt(bytes);
+export async function decodeStructure(bytes: Uint8Array<ArrayBuffer>, format: string, filename: string | undefined): Promise<Project> {
+  if (!(JAVA_STRUCTURE_FORMATS as readonly string[]).includes(format)) throw new Error('未知结构格式。');
+  const root = await readNbt(bytes) as StructureRoot;
   const litematic = format === 'litematic';
   const dataVersion = litematic ? root.MinecraftDataVersion : root.DataVersion;
   if (dataVersion !== undefined && (!Number.isInteger(dataVersion) || dataVersion > 2_147_483_647)) {
     throw new Error('结构文件中的 DataVersion 无效。');
   }
-  const blocks = new Map();
+  const blocks = new Map<string, Block>();
   if (litematic) readLitematicBlocks(root, blocks);
   else readJavaBlocks(root, blocks);
 
-  const project = emptyProject(dataVersion > 0 ? dataVersion : undefined);
+  const project = emptyProject((dataVersion as number) > 0 ? dataVersion : undefined);
   const label = litematic && typeof root.Metadata?.Name === 'string' ? root.Metadata.Name.trim() : '';
   project.name = (label || filename?.trim() || project.name).slice(0, 120).replace(/[\uD800-\uDBFF]$/, '').trim() || project.name;
   project.blocks = [...blocks.values()];

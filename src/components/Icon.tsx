@@ -1,3 +1,5 @@
+import { createElement } from 'react';
+import type { SVGProps } from 'react';
 import {
   Box, Boxes, BoxSelect, Check, ChevronDown, CircleAlert, CircleDot, CircleHelp, ClipboardPaste, Copy,
   Download, Eraser, FileBox, FilePlus, FolderArchive, FolderOpen, Grid3x3, GripVertical, ImageDown, Languages, Layers, Mouse, MousePointer2,
@@ -5,8 +7,9 @@ import {
   Minus, Save, Scan, ScanLine, Search, Settings2, SlidersHorizontal, Square, SquareDashedMousePointer, Star, Trash2, Undo2, X,
   Image, Info, Keyboard, Palette, Plug,
 } from 'lucide';
+import type { IconNode } from 'lucide';
 
-const icons = {
+const icons: Record<string, IconNode> = {
   box: Box, boxes: Boxes, 'box-select': BoxSelect, check: Check, 'chevron-down': ChevronDown,
   'circle-alert': CircleAlert, 'circle-dot': CircleDot, 'circle-help': CircleHelp, 'clipboard-paste': ClipboardPaste, copy: Copy, download: Download,
   eraser: Eraser, 'file-box': FileBox, 'file-plus': FilePlus, 'folder-archive': FolderArchive, 'folder-open': FolderOpen,
@@ -18,12 +21,9 @@ const icons = {
   star: Star, 'trash-2': Trash2, 'undo-2': Undo2, x: X, image: Image, info: Info, keyboard: Keyboard, palette: Palette, plug: Plug,
 };
 
-export function Icon({ name, ...props }) {
+export function Icon({ name, ...props }: { name: string } & SVGProps<SVGSVGElement>) {
   return <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"
     stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
-    {icons[name].map(([tag, { key, ...attributes }], index) => {
-      const Element = tag;
-      return <Element key={key ?? index} {...attributes} />;
-    })}
+    {icons[name].map(([tag, { key, ...attributes }], index) => createElement(tag, { ...attributes, key: key ?? index }))}
   </svg>;
 }

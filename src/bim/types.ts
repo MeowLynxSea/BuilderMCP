@@ -1,0 +1,296 @@
+// The vocabulary the build step library shares: the geometry it works in, the
+// blocks it writes, and the context every step is planned and applied against.
+
+export type { BlockState, Box, Position } from '../core/scene.ts';
+
+import type { BlockState, Box, Position } from '../core/scene.ts';
+
+/** A cell in block space, as [x, y, z]. */
+export type Cell = Position;
+
+/** A plan point in block space, as [x, z]. */
+export type PlanCell = number[];
+
+/** What an anchor may hold: a number, or a point. */
+export type AnchorValue = number | number[];
+
+/** The anchors a part exposes by name. */
+export interface Anchors {
+  [name: string]: AnchorValue;
+}
+
+/** The extra anchors a step adds to its part, such as the cell a door stands on. */
+export type Refs = Record<string, AnchorValue>;
+
+/** A named storey of the building, at a height. */
+export interface Level {
+  name: string;
+  y: number;
+}
+
+/** A named axis of the ground grid, at a coordinate. */
+export interface Axis {
+  label: string;
+  at: number;
+  axis: 'x' | 'z';
+}
+
+/** The datums a step may name: the levels and the grid axes. */
+export interface DatumModel {
+  levels: Map<string, Level>;
+  axes: Map<string, Axis>;
+}
+
+/** A part of the ledger: what one step wrote, and where. */
+export interface Part {
+  id: string;
+  op: string;
+  input: unknown;
+  variables: Record<string, number>;
+  palette: BlockState[];
+  cells: Int32Array;
+  indices: Uint32Array;
+  at: Map<string, number>;
+  refs: Refs;
+  box: Box | null;
+  anchors: Anchors;
+}
+
+/** The whole ledger of a scene: its parts, the cells they claim, and what stood before them. */
+export interface Model extends DatumModel {
+  parts: Map<string, Part>;
+  claims: Map<string, string[]>;
+  baseline: Map<string, BlockState | null>;
+}
+
+/** The block families a material may name. */
+export type ShapeKind = 'air' | 'full' | 'slab' | 'stairs' | 'wall';
+export type StairHalf = 'bottom' | 'top';
+export type StairShape = 'straight' | 'inner_left' | 'inner_right' | 'outer_left' | 'outer_right';
+export type Facing = 'north' | 'east' | 'south' | 'west';
+
+/** One sub-block shape: a full block, a slab, a stair state or a wall. */
+export type Shape =
+  | { id: number; kind: 'air' | 'full'; mask: number; fill: Float64Array; top: Float64Array; bottom: Float64Array }
+  | { id: number; kind: 'slab'; half: StairHalf; mask: number; fill: Float64Array; top: Float64Array; bottom: Float64Array }
+  | { id: number; kind: 'stairs'; half: StairHalf; facing: Facing; shape: StairShape; raised: number; mask: number; fill: Float64Array; top: Float64Array; bottom: Float64Array }
+  | { id: number; kind: 'wall'; mask: number; fill: Float64Array; top: Float64Array; bottom: Float64Array };
+
+/** A state a step may name exactly, with its properties. */
+export interface StateSpec {
+  name: string;
+  properties?: Record<string, string>;
+}
+
+/** The blocks of a family a material stands for. */
+export interface Family {
+  base: string;
+  stairs: string | null;
+  slab: string | null;
+  wall: string | null;
+  fence: string | null;
+}
+
+/** One state of a mix, with the share of the cells that take it. */
+export interface MixEntry {
+  state: BlockState;
+  weight: number;
+}
+
+/** The states of a family, one per compiler shape. */
+export interface ShapeStates {
+  family: Family;
+  states: (BlockState | null)[];
+  slab: boolean;
+  stairs: boolean;
+  wall: boolean;
+}
+
+/** The materials a step may name, and the families they stand for. */
+export interface Materials {
+  resolve(spec: unknown, label?: string): MixEntry[];
+  family(input: string | StateSpec): Family;
+  shapeStates(input: string | StateSpec): ShapeStates;
+  relational(state: BlockState | null): boolean;
+  detail(input: string | StateSpec, properties?: Record<string, string>, label?: string): BlockState;
+  has(name: string): boolean;
+}
+
+/** The block catalog a step checks its materials against. */
+export interface Catalog {
+  blocks?: Map<string, unknown> | Set<string>;
+  state(input: unknown): BlockState;
+  stateProperties?(name: string): Record<string, string[]> | null | undefined;
+}
+
+/** What the scene looks like while a procedure is planned: the blocks standing, and the ones a step has written. */
+export interface View {
+  bounds: Box | null;
+  get(x: number, y: number, z: number): BlockState | null;
+  top(x: number, z: number, low: number, high: number): number | null;
+  inBox(low: number[], high: number[]): [number, number, number, BlockState][];
+}
+
+/** The values a step's expressions are worked out in. */
+export type Variables = Record<string, number>;
+
+/** What an expression may read: the anchors of a part, the datums of the model, and the loop variables. */
+export interface Scope {
+  reference(id: string, name: string): AnchorValue | undefined;
+  datum(kind: string, name: string): number | undefined;
+  variable(name: string): number | undefined;
+}
+
+/** The context every step is planned and applied against. */
+export interface Ctx {
+  materials: Materials;
+  seed: number;
+  view: View;
+  evaluate(text: string, variables?: Variables): number | number[];
+}
+
+/** The type an argument declares. */
+export type ArgType =
+  | 'any'
+  | 'material'
+  | 'integer'
+  | 'scalar'
+  | 'boolean'
+  | 'string'
+  | 'position'
+  | 'plan'
+  | 'plan2';
+
+/** What a step declares about one of its arguments. */
+export interface ArgSpec {
+  type: ArgType | (string & {});
+  raw?: boolean;
+  required?: boolean;
+  default?: unknown;
+  description?: string;
+}
+
+/**
+ * The checked arguments of a step. Each one holds the type its declaration
+ * names, so a step reads it as that type; the library hands them over before a
+ * step has looked at any of them.
+ */
+export type StepArgs = Record<string, any>;
+
+/** How a step writes a block into the scene. */
+export interface Emit {
+  put(x: number, y: number, z: number, state: BlockState | null): void;
+}
+
+/** What a step plans: the box it claims, and the blocks it writes. */
+export interface Plan {
+  box?: Box | null;
+  refs?: Refs;
+  guards?: [number, number, number, BlockState][];
+  emit(emit: Emit): void;
+}
+
+/** One step of the library. */
+export interface Step {
+  op: string;
+  summary: string;
+  datum?: boolean;
+  part?: boolean;
+  args: Record<string, ArgSpec>;
+  plan?(args: StepArgs, ctx: Ctx): Plan;
+  apply?(args: StepArgs, model: DatumModel, ctx: Ctx, variables?: Variables): void;
+}
+
+/** The continuous field a surface is compiled from. */
+export interface SurfaceField {
+  bounds: { min: number[]; max: number[] };
+  /** The Y intervals of the vertical line through a plan point, as [lo, hi, lo, hi, …]. */
+  column?(px: number, pz: number): number[] | undefined;
+  /** The surface height at a plan point, for a solid below a height. */
+  height?(px: number, pz: number): number;
+  /** The base of a solid below a height. */
+  base?(px: number, pz: number): number;
+  /** How thick a solid below a height is. */
+  thickness?: number;
+  /** Whether the plan point is inside the room the field stands over. */
+  room?(px: number, pz: number): boolean;
+  /** What the build places by, where the column reads more than it places. */
+  own?(px: number, pz: number): number[] | null | undefined;
+}
+
+/** The options a field is compiled with. */
+export interface CompileOptions {
+  detail?: number;
+  minFill?: number;
+  slab?: boolean;
+  stairs?: boolean;
+  wall?: boolean;
+  face?: 'top' | 'bottom';
+  shell?: boolean;
+}
+
+/** What the sample columns leave in one row of a cell. */
+export interface MeasuredCell {
+  covered: number;
+  fractions: Float64Array;
+  role: 'top' | 'soffit';
+  top: number[];
+  bottom: number[];
+}
+
+/** The bands of material a seam is read against, as [lo, hi] pairs. */
+export type Bands = number[][];
+
+/** The bands of one side of a seam, one per sample line. */
+export type BandLines = Bands[];
+
+/** What is kept of a row for as long as its column's stamp stands. */
+export interface KeptRow {
+  stamp: number;
+  corners: (StairShape | undefined)[];
+  fits: ({ best: number; error: number } | undefined)[];
+  shape?: Shape;
+}
+
+/** The planes between the rows that the material of a column crosses. */
+export interface Crossing {
+  quarters: number;
+  low: number;
+  high: number;
+}
+
+/** One column of a compiled surface. */
+export interface CompiledColumn {
+  x: number;
+  z: number;
+  yLow: number;
+  codes: Uint8Array;
+  needs: Uint8Array;
+  limits: BandLines[];
+  edges: BandLines[];
+  stamp: number;
+  kept: Map<number, KeptRow>;
+  crossing: Map<number, Crossing>;
+  samples: number[][] | null;
+  ownLines: number[][] | null;
+  cells: Map<number, MeasuredCell> | null;
+  peers: (CompiledColumn | null)[];
+}
+
+/** What a compiled surface holds: its bounds, its columns and how much it fills. */
+export interface CompiledSurface {
+  min: number[];
+  max: number[];
+  width: number;
+  depth: number;
+  columns: Map<number, CompiledColumn>;
+  stats: { cells: number; full: number; slabs: number; stairs: number; walls: number };
+  wall: boolean;
+}
+
+/** One solid cell of a compiled surface, with the shape it takes. */
+export interface EmittedShape {
+  pos: number[];
+  shape: number;
+  soffit: boolean;
+}

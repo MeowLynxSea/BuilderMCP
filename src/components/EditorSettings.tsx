@@ -1,19 +1,20 @@
 import { useState } from 'react';
+import type { ChangeEvent } from 'react';
 import { actionsView, BLOCK_COUNT_WARNING, editorSettingsView, languageView } from '../editor/editor-view.ts';
 import { DEFAULT_BLOCK_LIMIT } from '../core/scene.ts';
 import { MINECRAFT_RELEASES } from '../core/minecraft-versions.ts';
 import { toast } from '../ui/ui.ts';
 import { Icon } from './Icon.tsx';
 
-export function EditorSettings({ hidden }) {
+export function EditorSettings({ hidden }: { hidden: boolean }) {
   const actions = actionsView.useValue();
   const settings = editorSettingsView.useValue();
   const language = languageView.useValue();
-  const [draft, setLimit] = useState(null);
+  const [draft, setLimit] = useState<string | number | null>(null);
   const limit = draft ?? settings.blockLimit;
   const over = Number(limit) > BLOCK_COUNT_WARNING;
 
-  function updateLimit(event) {
+  function updateLimit(event: ChangeEvent<HTMLInputElement>) {
     const input = event.currentTarget;
     if (input.validity.valid && Number.isSafeInteger(input.valueAsNumber)) {
       setLimit(null);
