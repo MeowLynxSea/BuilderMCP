@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gunzipSync } from 'fflate';
-import { dataVersionFor } from '../src/minecraft-versions.js';
-import { defaultJigsaw, writeBlockEntity } from '../src/block-entities.js';
-import { readNbt } from '../src/nbt.js';
-import { BuildScene } from '../src/scene.js';
-import { decodeStructure, encodeStructure } from '../src/structure.js';
+import { dataVersionFor } from '../src/core/minecraft-versions.ts';
+import { defaultJigsaw, writeBlockEntity } from '../src/core/block-entities.ts';
+import { readNbt } from '../src/core/nbt.ts';
+import { BuildScene } from '../src/core/scene.ts';
+import { decodeStructure, encodeStructure } from '../src/core/structure.ts';
 
 test('Java structures retain sparse coordinates and state properties through a round trip', async () => {
   const project = {

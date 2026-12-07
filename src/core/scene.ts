@@ -1,0 +1,575 @@
+import { dataVersionFor } from './minecraft-versions.ts';
+import { blockEntityOf, sameBlockEntity } from './block-entities.ts';
+
+export type BlockEntity =
+  | { patterns: Array<{ pattern: string; color: string }> }
+  | { lootTable: string; lootTableSeed?: string }
+  | { name: string; target: string; pool: string; final_state: string; joint: 'aligned' | 'rollable'; selection_priority: number; placement_priority: number };
+
+export type Position = number[];
+export interface BlockState { name: string; properties?: Record<string, string> }
+export interface Block { pos: Position; state: BlockState; blockEntity?: BlockEntity }
+export interface ProjectMetadata { name: string; dataVersion: number }
+export interface Project extends ProjectMetadata { version: 1; blocks: Block[] }
+interface ProjectInput { version: unknown; name: unknown; dataVersion: unknown; blocks: unknown }
+interface BlockInput<T = unknown> { pos: unknown; state: T; blockEntity?: unknown }
+export interface Clipboard { selection: { blocks: Block[]; size: Position } | null }
+export interface Box { min: Position; max: Position; size: Position }
+interface Transform { origin?: unknown; size?: unknown; rotation?: number }
+export type BlockChanges = Map<string, { before: Block | null; after: Block | null }>;
+export interface SceneChange { reset?: boolean; selection?: boolean; changes?: BlockChanges; side?: 'before' | 'after' }
+type Updates = Map<string, Block | null>;
+type MetadataChange = { before: ProjectMetadata; after: ProjectMetadata };
+interface HistoryEntry {
+  updates: Updates;
+  metadata?: MetadataChange;
+  beforeSelection: Set<string>;
+  afterSelection: Set<string>;
+  beforeRevision: number;
+  afterRevision: number;
+  beforeCount: number;
+  afterCount: number;
+}
+
+export const DEFAULT_DATA_VERSION = dataVersionFor('1.21.1')!;
+export const JAVA_STRUCTURE_FORMATS = ['nbt', 'litematic'] as const;
+export const DEFAULT_BLOCK_LIMIT = 2 ** 31;
+export const MAX_COORDINATE = 1_000_000;
+const MAX_FILL_VOLUME = 2_000_000;
+const MAX_HISTORY_CHANGES = 500_000;
+const STAGED_EDIT_SIZE = 16_384;
+const resourceId = /^[a-z0-9_.-]+:[a-z0-9_./-]+$/;
+const propertyName = /^(?:[a-z0-9_]+|[a-z0-9_.-]+:[a-z0-9_.-]+)$/;
+const propertyValue = /^[a-z0-9_.-]+$/;
+const air = new Set(['minecraft:air', 'minecraft:cave_air', 'minecraft:void_air']);
+export const isAir = (name: string) => air.has(name);
+const horizontal = ['north', 'east', 'south', 'west'];
+
+export function emptyProject(dataVersion = DEFAULT_DATA_VERSION): Project {
+  return { version: 1, name: '未命名建筑', dataVersion, blocks: [] };
+}
+
+export function point(value: unknown, label = '坐标'): Position {
+  if (!Array.isArray(value) || value.length !== 3 || value.some((n) => !Number.isInteger(n) || Math.abs(n) > MAX_COORDINATE)) {
+    throw new Error(`${label}需要三个整数，每项在 ±${MAX_COORDINATE} 以内。`);
+  }
+  return value;
+}
+
+export const cellKey = ([x, y, z]: readonly number[]) => `${x},${y},${z}`;
+export const samePoint = (a: readonly number[], b: readonly number[]) => a.every((n, i) => n === b[i]);
+
+export function stateOf(input: unknown): BlockState {
+  if (typeof input === 'string') input = { name: input };
+  if (!input || typeof input !== 'object' || !('name' in input) || typeof input.name !== 'string') throw new Error('方块需要一个资源 ID。');
+  const name = input.name.includes(':') ? input.name : `minecraft:${input.name}`;
+  if (!resourceId.test(name) || name.length > 256) throw new Error(`无效的方块 ID：${name}`);
+
+  const properties = ('properties' in input ? input.properties : undefined) ?? {};
+  if (typeof properties !== 'object' || Array.isArray(properties)) throw new Error('方块状态需要键值对象。');
+  const entries = Object.entries(properties).sort(([a], [b]) => a.localeCompare(b));
+  if (entries.length > 32) throw new Error('方块状态最多包含 32 个属性。');
+  for (const [key, value] of entries) {
+    if (!propertyName.test(key) || key.length > 64 || typeof value !== 'string' || !propertyValue.test(value) || value.length > 64) {
+      throw new Error(`无效的方块状态属性：${key}`);
+    }
+  }
+  return entries.length ? { name, properties: Object.fromEntries<string>(entries) } : { name };
+}
+
+// One key for a state however its properties are ordered, as a planned state and the placed one may differ in that.
+export function stateKey({ name, properties }: BlockState) {
+  const entries = Object.entries(properties ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  return entries.length ? `${name}[${entries.map((pair) => pair.join('=')).join(',')}]` : name;
+}
+
+function sameState(a: BlockState | null, b: BlockState | null) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.name !== b.name) return false;
+  const left = a.properties;
+  const right = b.properties;
+  if (left === right) return true;
+  if (!left || !right) return false;
+  let count = 0;
+  for (const key in left) {
+    if (left[key] !== right[key]) return false;
+    count++;
+  }
+  for (const key in right) count--;
+  return count === 0;
+}
+
+function sameBlockData(before: Omit<Block, 'pos'>, after: Omit<Block, 'pos'>) {
+  return sameState(before.state, after.state) && sameBlockEntity(before.blockEntity, after.blockEntity);
+}
+
+export function boxBetween(a: readonly number[], b: readonly number[]): Box {
+  const min = a.map((n, i) => Math.min(n, b[i]));
+  const max = a.map((n, i) => Math.max(n, b[i]));
+  return { min, max, size: min.map((n, i) => max[i] - n + 1) };
+}
+
+export function boundsOf(blocks: Iterable<{ pos: readonly number[] }>) {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (const { pos } of blocks) {
+    for (let i = 0; i < 3; i++) {
+      min[i] = Math.min(min[i], pos[i]);
+      max[i] = Math.max(max[i], pos[i]);
+    }
+  }
+  return Number.isFinite(min[0]) ? boxBetween(min, max) : null;
+}
+
+export const inBox = (pos: readonly number[], { min, max }: Pick<Box, 'min' | 'max'>) => pos.every((n, i) => n >= min[i] && n <= max[i]);
+
+function rotateState(state: BlockState, turns: number) {
+  if (!state.properties || !turns) return state;
+  const rotate = (value: string) => {
+    const index = horizontal.indexOf(value);
+    return index < 0 ? value : horizontal[(index + turns) % 4];
+  };
+  const properties: Record<string, string> = {};
+  for (const [key, value] of Object.entries(state.properties)) {
+    let next = value;
+    if (key === 'facing') next = rotate(value);
+    if (key === 'axis' && turns % 2 && ['x', 'z'].includes(value)) next = value === 'x' ? 'z' : 'x';
+    if (key === 'rotation' && /^(?:[0-9]|1[0-5])$/.test(value)) next = String((Number(value) + turns * 4) % 16);
+    if (key === 'orientation') next = value.split('_').map(rotate).join('_');
+    if (key === 'shape') {
+      const [first, second] = value.split('_');
+      if (['north_south', 'east_west'].includes(value) && turns % 2) next = value === 'north_south' ? 'east_west' : 'north_south';
+      if (first === 'ascending') next = `ascending_${rotate(second)}`;
+      if (['north_east', 'north_west', 'south_east', 'south_west'].includes(value)) {
+        next = [rotate(first), rotate(second)].sort((a, b) => Number(['east', 'west'].includes(a)) - Number(['east', 'west'].includes(b))).join('_');
+      }
+    }
+    properties[rotate(key)] = next;
+  }
+  return stateOf({ name: state.name, properties });
+}
+
+function projectMetadata(name: unknown, dataVersion: unknown): ProjectMetadata {
+  if (typeof name !== 'string' || !name.trim() || name.length > 120) throw new Error('项目名称需要 1 至 120 个字符。');
+  if (typeof dataVersion !== 'number' || !Number.isInteger(dataVersion) || dataVersion < 1 || dataVersion > 2_147_483_647) throw new Error('DataVersion 必须是正整数。');
+  return { name: name.trim(), dataVersion };
+}
+
+export class BuildScene {
+  #clipboard: Clipboard;
+  blockLimit: number;
+  declare name: string;
+  declare dataVersion: number;
+  #editing = false;
+  blocks = new Map<string, Block>();
+  selection = new Set<string>();
+  listeners = new Set<(change: SceneChange) => void>();
+  history: HistoryEntry[] = [];
+  future: HistoryEntry[] = [];
+  revision = 0;
+  lastRevision = 0;
+
+  constructor(project: ProjectInput, clipboard: Clipboard = { selection: null }, blockLimit = DEFAULT_BLOCK_LIMIT) {
+    this.#clipboard = clipboard;
+    this.blockLimit = blockLimit;
+    this.load(project);
+  }
+
+  get editing() { return this.#editing; }
+
+  assertIdle() {
+    if (this.#editing) throw new Error('批量编辑正在进行，请稍后再试。');
+  }
+
+  async #edit<T>(work: Generator<void, T, unknown>) {
+    this.assertIdle();
+    this.#editing = true;
+    try {
+      let deadline = performance.now() + 6;
+      let steps = 0;
+      let step = work.next();
+      for (; !step.done; step = work.next()) {
+        if (++steps % 128 === 0 && performance.now() >= deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          deadline = performance.now() + 6;
+        }
+      }
+      return step.value;
+    } finally {
+      this.#editing = false;
+    }
+  }
+
+  onChange(listener: (change: SceneChange) => void) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  notify(change: SceneChange) {
+    for (const listener of this.listeners) listener(change);
+  }
+
+  load({ version, name, dataVersion, blocks }: ProjectInput) {
+    this.assertIdle();
+    if (version !== 1 || !Array.isArray(blocks)) throw new Error('项目格式不受支持。');
+    const metadata = projectMetadata(name, dataVersion);
+    const loaded = new Map<string, Block>();
+    for (const input of blocks) {
+      const pos = [...point(input?.pos)];
+      const state = stateOf(input?.state);
+      if (!isAir(state.name)) loaded.set(cellKey(pos), placedBlock(pos, state, blockEntityOf(state, input.blockEntity)));
+    }
+    this.blocks = loaded;
+    Object.assign(this, metadata);
+    this.selection = new Set();
+    this.history = [];
+    this.future = [];
+    this.revision = ++this.lastRevision;
+    this.notify({ reset: true });
+  }
+
+  snapshot(): Project {
+    return { version: 1, name: this.name, dataVersion: this.dataVersion, blocks: [...this.blocks.values()] };
+  }
+
+  get bounds() { return boundsOf(this.blocks.values()); }
+  get selected() { return [...this.selection].map((key) => this.blocks.get(key)).filter((block) => block !== undefined); }
+  get clipboardSize() { return this.#clipboard.selection?.size.slice() ?? null; }
+
+  select(keys: Iterable<string>) {
+    this.assertIdle();
+    return this.#select(keys);
+  }
+
+  #select(keys: Iterable<string>) {
+    const selection = new Set<string>();
+    for (const key of keys) if (this.blocks.has(key)) selection.add(key);
+    this.selection = selection;
+    this.notify({ selection: true });
+    return this.selection.size;
+  }
+
+  selectBox(a: unknown, b: unknown) {
+    const box = boxBetween(point(a), point(b));
+    const keys = [];
+    for (const [key, { pos }] of this.blocks) if (inBox(pos, box)) keys.push(key);
+    return this.select(keys);
+  }
+
+  copySelection() {
+    const selected = this.selected;
+    const bounds = boundsOf(selected);
+    if (!bounds) throw new Error('请先选择要复制的方块。');
+
+    const blocks = structuredClone(selected);
+    for (const block of blocks) block.pos = block.pos.map((n, axis) => n - bounds.min[axis]);
+    this.#clipboard.selection = { blocks, size: bounds.size };
+    return { count: blocks.length, size: this.clipboardSize };
+  }
+
+  pasteSelection(origin: unknown) { return this.#edit(this.#pasteSelection(origin)); }
+
+  *#pasteSelection(origin: unknown): Generator<void, number, unknown> {
+    const selection = this.#clipboard.selection;
+    if (!selection) throw new Error('请先复制选区。');
+    const { blocks, size } = selection;
+    const target = point(origin, '粘贴原点');
+    point(target.map((n, axis) => n + size[axis] - 1), '粘贴末端');
+
+    const updates: Updates = new Map();
+    for (const { pos: offset, state, blockEntity } of blocks) {
+      const pos = target.map((n, axis) => n + offset[axis]);
+      updates.set(cellKey(pos), placedBlock(pos, state, blockEntity));
+      yield;
+    }
+    const keys = [...updates.keys()];
+    const changes = yield* this.#apply(updates, keys);
+    if (!changes) this.#select(keys);
+    return changes;
+  }
+
+  setMetadata(name: unknown, dataVersion: unknown) {
+    this.assertIdle();
+    const after = projectMetadata(name, dataVersion);
+    if (after.name === this.name && after.dataVersion === this.dataVersion) return;
+    this.#commit(new Map(), new Map(), this.selection, this.blocks.size, undefined,
+      { before: { name: this.name, dataVersion: this.dataVersion }, after });
+  }
+
+  setBlock(entry: BlockInput) {
+    this.assertIdle();
+    const work = this.#setBlocks([entry]);
+    let step;
+    do { step = work.next(); } while (!step.done);
+    return step.value;
+  }
+
+  setBlocks<T>(entries: Iterable<BlockInput<T> | null>, resolveState?: (state: T) => unknown) { return this.#edit(this.#setBlocks(entries, resolveState)); }
+
+  *#setBlocks<T>(entries: Iterable<BlockInput<T> | null>, resolveState?: (state: T) => unknown): Generator<void, number, unknown> {
+    const updates: Updates = new Map();
+    for (const input of entries) {
+      yield;
+      if (input === null && !resolveState) continue;
+      const pos = [...point(input?.pos)];
+      if (!input) throw new Error('方块数据无效。');
+      const key = cellKey(pos);
+      const state = input.state === null ? null : stateOf(resolveState ? resolveState(input.state) : input.state);
+      if (!state || isAir(state.name)) {
+        updates.set(key, null);
+        continue;
+      }
+      const before = updates.has(key) ? updates.get(key) : this.blocks.get(key);
+      const entity = Object.hasOwn(input, 'blockEntity') ? blockEntityOf(state, input.blockEntity)
+        : before?.state.name === state.name ? before.blockEntity : undefined;
+      updates.set(key, placedBlock(pos, state, entity));
+    }
+    return yield* this.#apply(updates, this.selection);
+  }
+
+  fillBox(a: unknown, b: unknown, input: unknown, hollow = false, entity?: unknown, maxVolume = MAX_FILL_VOLUME) {
+    return this.#edit(this.#fillBox(a, b, input, hollow, entity, maxVolume));
+  }
+
+  *#fillBox(a: unknown, b: unknown, input: unknown, hollow: boolean, entity: unknown, maxVolume: number): Generator<void, number, unknown> {
+    const { min, max, size } = boxBetween(point(a), point(b));
+    const state = stateOf(input);
+    if (isAir(state.name)) return yield* this.#removeBox(min, max);
+    const blockEntity = blockEntityOf(state, entity);
+    const volume = size[0] * size[1] * size[2];
+    const interior = size.reduce((n, edge) => n * Math.max(0, edge - 2), 1);
+    if (volume > maxVolume) throw new Error(`填充区域超过 ${maxVolume.toLocaleString()} 格。`);
+    this.#checkBlockCount(volume - (hollow ? interior : 0));
+
+    const updates: Updates = new Map();
+    if (hollow && interior) {
+      yield* this.#clearBox({ min: min.map((n) => n + 1), max: max.map((n) => n - 1) }, updates);
+    }
+    for (let y = min[1]; y <= max[1]; y++) {
+      for (let z = min[2]; z <= max[2]; z++) {
+        for (let x = min[0]; x <= max[0]; x++) {
+          yield;
+          if (hollow && x > min[0] && x < max[0] && y > min[1] && y < max[1] && z > min[2] && z < max[2]) continue;
+          const pos = [x, y, z];
+          const key = cellKey(pos);
+          const before = this.blocks.get(key);
+          const data = entity === undefined && before?.state.name === state.name ? before.blockEntity : blockEntity;
+          if (!before || !sameBlockData(before, { state, blockEntity: data })) updates.set(key, placedBlock(pos, state, data));
+        }
+      }
+    }
+    return yield* this.#apply(updates, this.selection);
+  }
+
+  removeBox(a: unknown, b: unknown) { return this.#edit(this.#removeBox(a, b)); }
+
+  *#removeBox(a: unknown, b: unknown): Generator<void, number, unknown> {
+    const updates: Updates = new Map();
+    yield* this.#clearBox(boxBetween(point(a), point(b)), updates);
+    return yield* this.#apply(updates, this.selection);
+  }
+
+  *#clearBox(box: Pick<Box, 'min' | 'max'>, updates: Updates): Generator<void, void, unknown> {
+    for (const [key, { pos }] of this.blocks) {
+      if (inBox(pos, box)) updates.set(key, null);
+      yield;
+    }
+  }
+
+  removeSelection() { return this.#edit(this.#removeSelection()); }
+
+  *#removeSelection(): Generator<void, number, unknown> {
+    const updates: Updates = new Map();
+    for (const key of this.selection) {
+      updates.set(key, null);
+      yield;
+    }
+    return yield* this.#apply(updates, []);
+  }
+
+  paintSelection(input: unknown, entity?: unknown) {
+    const scene = this;
+    return this.setBlocks((function* () {
+      const state = stateOf(input);
+      for (const key of scene.selection) {
+        const block = scene.blocks.get(key);
+        if (!block) continue;
+        const { pos } = block;
+        yield entity === undefined ? { pos, state } : { pos, state, blockEntity: entity };
+      }
+    })());
+  }
+
+  transform(args?: Transform) { return this.#edit(this.#transform(args)); }
+
+  *#transform({ origin, rotation = 0, size }: Transform = {}): Generator<void, number, unknown> {
+    const selected = this.selected;
+    const bounds = boundsOf(selected);
+    if (!bounds) throw new Error('请先选择方块。');
+    if (![0, 90, 180, 270, -90, -180, -270].includes(rotation)) throw new Error('旋转角度必须是 90° 的倍数（最多 270°）。');
+    const turns = (rotation / 90 + 4) % 4;
+    const [width, height, depth] = bounds.size;
+    const rotatedSize = turns % 2 ? [depth, height, width] : bounds.size;
+    const targetSize = size === undefined ? rotatedSize : point(size, '尺寸');
+    if (targetSize.some((n) => n < 1)) throw new Error('尺寸必须大于 0。');
+    const target = origin === undefined ? bounds.min : point(origin, '选区原点');
+    point(target.map((n, i) => n + targetSize[i] - 1), '选区末端');
+    const scaleBoundary = (n: number, axis: number) => Math.ceil(n * targetSize[axis] / rotatedSize[axis] - 0.5);
+    const updates: Updates = new Map();
+    for (const key of this.selection) {
+      updates.set(key, null);
+      yield;
+    }
+    const outsideCount = this.blocks.size - selected.length;
+    const keys = new Set<string>();
+    for (const { pos, state, blockEntity } of selected) {
+      yield;
+      const [x, y, z] = pos.map((n, i) => n - bounds.min[i]);
+      const rotated = [[x, y, z], [depth - 1 - z, y, x], [width - 1 - x, y, depth - 1 - z], [z, y, width - 1 - x]][turns];
+      const min = rotated.map(scaleBoundary);
+      const max = rotated.map((n, i) => scaleBoundary(n + 1, i));
+      const count = max.reduce((n, end, i) => n * (end - min[i]), 1);
+      this.#checkBlockCount(outsideCount + keys.size + count);
+      if (!count) continue;
+      const nextState = rotateState(state, turns);
+      for (let sy = min[1]; sy < max[1]; sy++) {
+        for (let sz = min[2]; sz < max[2]; sz++) {
+          for (let sx = min[0]; sx < max[0]; sx++) {
+            const nextPos = [target[0] + sx, target[1] + sy, target[2] + sz];
+            const key = cellKey(nextPos);
+            if (this.blocks.has(key) && !this.selection.has(key)) throw new Error(`变换与 (${key}) 处的方块重叠。`);
+            updates.set(key, placedBlock(nextPos, nextState, blockEntity));
+            keys.add(key);
+            yield;
+          }
+        }
+      }
+    }
+    if (!keys.size) throw new Error('缩小后选区为空，请增大目标尺寸。');
+    return yield* this.#apply(updates, keys);
+  }
+
+  #checkBlockCount(count: number) {
+    if (count > this.blockLimit && count > this.blocks.size) {
+      throw new Error(`这次操作会超过场景方块上限（${this.blockLimit.toLocaleString()}）。`);
+    }
+  }
+
+  *#apply(updates: Updates, selection: Iterable<string>): Generator<void, number, unknown> {
+    let count = this.blocks.size;
+    for (const [key, after] of updates) {
+      yield;
+      const before = this.blocks.get(key);
+      if ((!before && !after) || (before && after && sameBlockData(before, after))) updates.delete(key);
+      else count += Number(Boolean(after)) - Number(Boolean(before));
+    }
+    this.#checkBlockCount(count);
+    if (updates.size) {
+      const inverse = updates.size <= MAX_HISTORY_CHANGES ? yield* this.#invert(updates) : null;
+      const staged = updates.size >= STAGED_EDIT_SIZE ? yield* this.#stage(updates) : undefined;
+      this.#checkBlockCount(count);
+      this.#commit(updates, inverse, selection, count, staged);
+    }
+    return updates.size;
+  }
+
+  *#invert(updates: Updates): Generator<void, Updates, unknown> {
+    const inverse: Updates = new Map();
+    for (const key of updates.keys()) {
+      inverse.set(key, this.blocks.get(key) ?? null);
+      yield;
+    }
+    return inverse;
+  }
+
+  *#stage(updates: Updates): Generator<void, Map<string, Block>, unknown> {
+    const blocks = new Map<string, Block>();
+    for (const [key, block] of this.blocks) {
+      const next = updates.get(key);
+      if (next !== null) blocks.set(key, next ?? block);
+      yield;
+    }
+    for (const [key, block] of updates) {
+      if (block && !this.blocks.has(key)) blocks.set(key, block);
+      yield;
+    }
+    return blocks;
+  }
+
+  #commit(updates: Updates, inverse: Updates | null, selection: Iterable<string>, afterCount: number, staged?: Map<string, Block>, metadata?: MetadataChange) {
+    const revision = ++this.lastRevision;
+    const afterSelection = new Set(selection);
+    this.future = [];
+    if (inverse) {
+      this.history.push({
+        updates: inverse, metadata,
+        beforeSelection: this.selection, afterSelection,
+        beforeRevision: this.revision, afterRevision: revision,
+        beforeCount: this.blocks.size, afterCount,
+      });
+      let kept = 0;
+      for (let i = this.history.length - 1; i >= 0; i--) {
+        kept += this.history[i].updates.size;
+        if (i < this.history.length - 60 || kept > MAX_HISTORY_CHANGES) {
+          this.history.splice(0, i + 1);
+          break;
+        }
+      }
+    } else {
+      // Older edits cannot be undone across an edit that wasn't recorded.
+      this.history = [];
+    }
+    const changes: BlockChanges = new Map();
+    for (const [key, after] of updates) changes.set(key, { before: this.blocks.get(key) ?? null, after });
+    this.#restore(changes, afterSelection, revision, staged, metadata?.after);
+  }
+
+  #restore(changes: BlockChanges, keys: Iterable<string>, revision: number, staged?: Map<string, Block>, metadata?: ProjectMetadata) {
+    if (staged) this.blocks = staged;
+    else for (const [key, change] of changes) {
+      if (change.after) this.blocks.set(key, change.after);
+      else this.blocks.delete(key);
+    }
+    if (metadata) Object.assign(this, metadata);
+    this.revision = revision;
+    const selection = new Set<string>();
+    for (const key of keys) if (this.blocks.has(key)) selection.add(key);
+    this.selection = selection;
+    this.notify({ changes, side: 'after' });
+  }
+
+  undo() { return this.#edit(this.#restoreHistory('before')); }
+
+  redo() { return this.#edit(this.#restoreHistory('after')); }
+
+  *#restoreHistory(side: 'before' | 'after'): Generator<void, boolean, unknown> {
+    const [from, to] = side === 'before' ? [this.history, this.future] : [this.future, this.history];
+    const entry = from.at(-1);
+    if (!entry) return false;
+    const count = entry[`${side}Count`];
+    this.#checkBlockCount(count);
+    const { updates: inverse } = entry;
+    const changes: BlockChanges = new Map();
+    const nextInverse: Updates = new Map();
+    const updates: Updates = new Map();
+    for (const [key, target] of inverse) {
+      const current = this.blocks.get(key) ?? null;
+      changes.set(key, { before: current, after: target });
+      updates.set(key, target);
+      nextInverse.set(key, current);
+      yield;
+    }
+    const staged = updates.size >= STAGED_EDIT_SIZE ? yield* this.#stage(updates) : undefined;
+    this.#checkBlockCount(count);
+    from.pop();
+    entry.updates = nextInverse;
+    to.push(entry);
+    this.#restore(changes, entry[`${side}Selection`], entry[`${side}Revision`], staged, entry.metadata?.[side]);
+    return true;
+  }
+}
+
+function placedBlock(pos: Position, state: BlockState, blockEntity?: BlockEntity): Block {
+  return blockEntity ? { pos, state, blockEntity } : { pos, state };
+}

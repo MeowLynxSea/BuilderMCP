@@ -1,0 +1,60 @@
+import { memo, useEffect, useLayoutEffect, useRef } from 'react';
+import { actionsView, brushView, paletteView } from '../editor/editor-view.ts';
+import { Icon } from './Icon.tsx';
+
+export function BlockThumbnail({ preview, catalog, state, inventory, entity }) {
+  const canvas = useRef(null);
+  useEffect(() => {
+    const target = canvas.current;
+    const timer = setTimeout(() => preview.draw(catalog, state, target, inventory, entity).catch(() => {}), 0);
+    return () => clearTimeout(timer);
+  }, [preview, catalog, state, inventory, entity]);
+  return <canvas ref={canvas} width={64} height={64} aria-hidden="true" />;
+}
+
+const PaletteTile = memo(function PaletteTile({ block, catalog, preview, brush, entity, expanded, favorite, onChoose, onFavorite }) {
+  const canEdit = Object.entries(block.properties).some(([key, options]) => options.some(value => value !== ((brush ?? block.state).properties?.[key] ?? options[0])));
+  return <div className="palette-card">
+    <button type="button" className="tile" data-block={block.name} aria-pressed={Boolean(brush)}
+      aria-haspopup={canEdit ? 'dialog' : undefined} aria-controls={canEdit ? 'brush-popover' : undefined}
+      aria-expanded={canEdit ? expanded : undefined}
+      title={`${block.label}\n${block.name}${canEdit ? '\n点击设置画笔属性' : ''}`}
+      onClick={event => onChoose(block, event.currentTarget, event.detail === 0)}>
+      <BlockThumbnail preview={preview} catalog={catalog} state={brush ?? block.state} inventory={!brush} entity={entity} />
+      <span>{block.label}</span>
+    </button>
+    <button type="button" className="tile-favorite" aria-label={`收藏 ${block.label}`} aria-pressed={favorite}
+      title={favorite ? '取消收藏' : '收藏方块'} onClick={event => onFavorite(block, event.currentTarget)}><Icon name="star" /></button>
+  </div>;
+});
+
+export function PaletteCount() {
+  return <span className="t-badge t-num" id="palette-count">{(paletteView.useValue().count ?? 0).toLocaleString()}</span>;
+}
+
+export function BlockPalette() {
+  const { blocks, catalog, preview, brush, entity, expanded, favorites, count, empty, scroll, onChoose, onFavorite, onMore } = paletteView.useValue();
+  const scrolling = useRef(null);
+  useEffect(() => { if (scrolling.current) scrolling.current.scrollTop = 0; }, [scroll]);
+  return <div className="palette-scroll" id="palette-scroll" ref={scrolling}>
+    <div id="palette" className="palette">
+      {empty && <p className="palette-message">{empty}</p>}
+      {blocks.map(block => <PaletteTile key={block.name} block={block} catalog={catalog} preview={preview}
+        brush={brush?.name === block.name ? brush : null} entity={brush?.name === block.name ? entity : undefined}
+        expanded={expanded === block.name} favorite={favorites.has(block.name)} onChoose={onChoose} onFavorite={onFavorite} />)}
+      {blocks.length < count && <button className="btn palette-more" onClick={onMore}>显示更多</button>}
+    </div>
+  </div>;
+}
+
+export function BrushProperties() {
+  const { fields, onChange } = brushView.useValue();
+  return <div className="brush-properties" id="brush-properties">
+    {fields.map(({ key, current, options }) => <label key={key} className="property">
+      <span title={key}>{key}</span>
+      <select className="select" name={key} value={current} onChange={event => onChange(key, event.target.value)}>
+        {options.map(value => <option key={value} value={value}>{value}</option>)}
+      </select>
+    </label>)}
+  </div>;
+}

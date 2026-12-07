@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BuildScene, cellKey, DEFAULT_BLOCK_LIMIT, emptyProject, MAX_COORDINATE } from '../src/scene.js';
+import { BuildScene, cellKey, DEFAULT_BLOCK_LIMIT, emptyProject, MAX_COORDINATE } from '../src/core/scene.ts';
 
 test('lowering the scene limit allows edits that do not increase the block count', async () => {
   const scene = new BuildScene(emptyProject());

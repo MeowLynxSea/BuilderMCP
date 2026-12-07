@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { connectFaces, connectedTile, inferStripLayout } from '../src/connected-textures.js';
-import { buildGeometry, connectedModelFaces } from '../src/model-geometry.js';
-import { BlockCatalog } from '../src/resource-pack.js';
+import { connectFaces, connectedTile, inferStripLayout } from '../src/rendering/connected-textures.ts';
+import { buildGeometry, connectedModelFaces } from '../src/rendering/model-geometry.ts';
+import { BlockCatalog } from '../src/packs/resource-pack.ts';
 
 function stripPixels(horizontal, tiles) {
   const size = 8;

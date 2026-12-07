@@ -1,7 +1,7 @@
 // A block catalog with the vanilla state properties the build steps rely on, and scenes built from rows.
-import { BuildScene, emptyProject } from '../src/scene.js';
-import { planProcedure } from '../src/bim/procedure.js';
-import { modelOf } from '../src/bim/model.js';
+import { BuildScene, emptyProject } from '../src/core/scene.ts';
+import { planProcedure } from '../src/bim/procedure.ts';
+import { modelOf } from '../src/bim/model.ts';
 
 const horizontal = ['north', 'south', 'west', 'east'];
 const stairs = { facing: horizontal, half: ['bottom', 'top'], shape: ['straight', 'inner_left', 'inner_right', 'outer_left', 'outer_right'], waterlogged: ['false', 'true'] };

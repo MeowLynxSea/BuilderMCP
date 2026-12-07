@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { editorMcp } from '../src/editor-mcp.js';
-import { BuildScene, emptyProject, stateOf } from '../src/scene.js';
+import { editorMcp } from '../src/editor/editor-mcp.ts';
+import { BuildScene, emptyProject, stateOf } from '../src/core/scene.ts';
 
 test('MCP checks current permissions and targets the active project for every request', async () => {
   const first = new BuildScene(emptyProject());

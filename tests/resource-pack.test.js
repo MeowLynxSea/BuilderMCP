@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { strToU8, zipSync } from 'fflate';
-import { BlockCatalog, loadArchive } from '../src/resource-pack.js';
-import { buildGeometry } from '../src/model-geometry.js';
-import { BuildScene, emptyProject } from '../src/scene.js';
-import { textureFrameAt, textureTimeline } from '../src/texture-animation.js';
+import { BlockCatalog, loadArchive } from '../src/packs/resource-pack.ts';
+import { buildGeometry } from '../src/rendering/model-geometry.ts';
+import { BuildScene, emptyProject } from '../src/core/scene.ts';
+import { textureFrameAt, textureTimeline } from '../src/rendering/texture-animation.ts';
 
 function archive(entries) {
   return zipSync(Object.fromEntries(Object.entries(entries).map(([path, value]) => [path, strToU8(typeof value === 'string' ? value : JSON.stringify(value))])));

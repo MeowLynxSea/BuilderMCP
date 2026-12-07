@@ -1,0 +1,1722 @@
+import { flushSync } from 'react-dom';
+import {
+  brushView, paletteView, tabsView, packsView, packProgressView, selectionView,
+  entityView, entityOptionsView, statusView, cursorView, fpsView, replayProgressView,
+  paletteFiltersView, sceneView, viewportView, replayView, languageView, actionsView, preferencesView, editorSettingsView, mcpView,
+  projectDialogView, unsavedView, fileProgressView, windowView,
+} from './editor-view.ts';
+import { isAbsolute } from '@tauri-apps/api/path';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { revealWhenReady } from '../core/boot.ts';
+import { apply as applyAppearance, subscribe as subscribeAppearance } from './appearance.ts';
+import { bindDialogs, closeDialog, openDialog, runningTask, toast } from '../ui/ui.ts';
+import { blockEntityKind, defaultJigsaw } from '../core/block-entities.ts';
+import {
+  chooseStructureFiles, chooseStructureSavePath, configureMcp, connectMcp, decodeBase64, desktop, fileInfo,
+  minecraftTranslations, PACK_ARCHIVE_FORMATS, packsOnDisk, readBrowserStructureFile, readStructureFile, safeFilename,
+  saveFile, saveReplayFile, saveStructureFile, structureFileInfo, STRUCTURE_FORMATS,
+} from './desktop.ts';
+import { editorMcp } from './editor-mcp.ts';
+import { bindHeaderMenus } from './header-menus.ts';
+import { DEFAULT_LOCALE, ENGLISH_LOCALE, LOCALE_KEY, localeName, normalizeLocale } from '../packs/locales.ts';
+import { dataVersionFor, minecraftVersionFor } from '../core/minecraft-versions.ts';
+import { ModelPreview } from '../rendering/model-preview.ts';
+import { BlockCatalog, loadArchive } from '../packs/resource-pack.ts';
+import { BuildScene, boundsOf, cellKey, DEFAULT_BLOCK_LIMIT, emptyProject, MAX_COORDINATE, samePoint } from '../core/scene.ts';
+import { DEFAULT_CAMERA_PRESET, drawCompass, Viewport } from '../rendering/viewport.ts';
+
+const byId = id => document.getElementById(id);
+const headerMenus = bindHeaderMenus(byId('topbar'));
+const paletteSearch = byId('palette-search');
+const paletteFavorites = byId('palette-favorites');
+const brushPopover = byId('brush-popover');
+const brushFields = byId('brush-properties');
+const paletteScroll = byId('palette-scroll');
+const packList = byId('pack-list');
+const unsavedDialog = byId('unsaved-dialog');
+const fileProgress = byId('file-progress');
+const compass = byId('compass');
+const compassEndpoints = new Map([...document.querySelectorAll('[data-axis-view]')].map(button => [button.dataset.axisView, button]));
+const brushTools = new Set(['place', 'replace', 'fill']);
+const PALETTE_PAGE_SIZE = 120;
+const APP_SETTINGS_KEY = 'buildermcp.appSettings';
+const FAVORITES_KEY = 'buildermcp.blockFavorites';
+const MCP_ACCESS_KEY = 'buildermcp.mcpAccess';
+const REPLAY_STEP_MS = 200;
+const modelPreview = new ModelPreview();
+const projectClipboard = { selection: null };
+let appSettings = readAppSettings();
+let activeProject = createProjectTab(emptyProject(dataVersionFor(appSettings.minecraftVersion)), null, true);
+const projectTabs = [activeProject];
+let build = activeProject.scene;
+let unobserveScene;
+let catalog = new BlockCatalog([], appSettings.locale);
+let officialVersion = null;
+let officialLocales = [];
+let officialLanguages = new Map();
+const languageRequests = new Set();
+let brush = null;
+let brushEntity;
+let brushPopoverTile;
+let tool = 'select';
+let favoriteBlocks = readBlockFavorites();
+let firstCorner = null;
+let focusPreset = DEFAULT_CAMERA_PRESET;
+let paletteLimit = PALETTE_PAGE_SIZE;
+let packs = new Map();
+let packBusy = false;
+let packQueue = Promise.resolve();
+let projectBusy = false;
+let recording = null;
+let lastRecording = null;
+let playback = null;
+let activeReplayExport = null;
+const replayExports = new Map();
+let mcp = { url: '', error: desktop ? '' : '请使用桌面应用启动 MCP 服务。' };
+let viewport;
+const mcpAccessModes = {
+  disabled: { label: '已禁用', note: '拒绝所有 MCP 工具调用。' },
+  read_only: { label: '只读', note: '可查看项目、方块、截图、模型预览和回放导出进度。' },
+  read_write: { label: '读写', note: '可编辑场景、操作视图并打开、保存或导出文件。' },
+};
+const storedMcpAccess = localStorage.getItem(MCP_ACCESS_KEY);
+let mcpAccess = Object.hasOwn(mcpAccessModes, storedMcpAccess) ? storedMcpAccess : 'read_write';
+let mcpSettingsBusy = false;
+let allowMcpPackImport = false;
+
+const tools = {
+  select: '点击选择，Shift + 点击多选',
+  place: '点击放置方块',
+  replace: '点击已有方块替换，点击选区内的方块可替换整个选区',
+  erase: '点击擦除方块',
+  box: '点击框选区域的第一个角点',
+  fill: '点击填充区域的第一个角点',
+  pick: '点击吸取方块及其状态',
+  paste: '左键确认粘贴，Esc 取消',
+};
+
+function status(message) {
+  statusView.patch({ message });
+}
+
+// 长任务进行中状态灯转为琥珀色呼吸，任务可以嵌套。
+let busyCount = 0;
+function setBusy(active) {
+  busyCount = Math.max(0, busyCount + (active ? 1 : -1));
+  statusView.patch({ busy: busyCount > 0 });
+}
+
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function handleError(error) {
+  toast(errorMessage(error), true);
+}
+
+function setAction(id, action) {
+  actionsView.patch({ [id]: async (...args) => {
+    try { await action(...args); }
+    catch (error) { handleError(error); }
+  } });
+}
+
+function isProjectDirty(project = activeProject) {
+  return project.scene.revision !== project.savedRevision;
+}
+
+function requireSavedProject(discardUnsaved = false) {
+  if (typeof discardUnsaved !== 'boolean') throw new Error('discard_unsaved must be a boolean.');
+  if (!discardUnsaved && isProjectDirty()) {
+    throw new Error('Save the current project or set discard_unsaved to true to replace it.');
+  }
+}
+
+function toggleTool(next) {
+  if (!brush && brushTools.has(next)) {
+    status('请先在方块库选择方块');
+    return;
+  }
+  tool = next;
+  firstCorner = null;
+  viewportView.patch({ tool });
+  status(tools[tool]);
+  viewport?.setHover(null);
+  viewport?.invalidate();
+}
+
+function chooseBrush(state, switchTool = false, entity) {
+  brushPopover.hidePopover();
+  brush = state ? catalog.state(state) : null;
+  brushEntity = brush ? entity : undefined;
+  if (!brush && brushTools.has(tool)) toggleTool('select');
+  if (brush && switchTool && !brushTools.has(tool)) toggleTool('place');
+  viewportView.patch({ hasBrush: Boolean(brush) });
+  refreshPaletteBrush();
+}
+
+function refreshPaletteBrush() {
+  paletteView.set({ ...paletteView.get(), brush, entity: brushEntity, expanded: brushPopoverTile?.dataset.block });
+}
+
+function brushPropertyOptions(block, state) {
+  return Object.entries(block.properties).filter(([key, values]) => {
+    const current = state.properties?.[key] ?? values[0];
+    return values.some(value => value !== current);
+  });
+}
+
+function resetPalette() {
+  paletteLimit = PALETTE_PAGE_SIZE;
+  renderPalette();
+}
+
+function readBlockFavorites() {
+  try {
+    const names = JSON.parse(localStorage.getItem(FAVORITES_KEY));
+    if (Array.isArray(names)) return new Set(names.filter(name => typeof name === 'string'));
+  } catch (error) {
+    console.warn('Could not read block favorites', error);
+  }
+  return new Set();
+}
+
+function updateSearchHighlight() {
+  if (!viewport) return;
+  const { query, highlight, modId, category, favoritesOnly } = paletteFiltersView.get();
+  const match = highlight && query.trim() ? catalog.searchMatcher(query, category, modId) : null;
+  viewport.setSearchHighlight(match && favoritesOnly ? name => favoriteBlocks.has(name) && match(name) : match);
+}
+
+let paletteScrollRevision = 0;
+
+function renderPalette(resetScroll = true) {
+  if (paletteView.get().catalog !== catalog) brushPopover.hidePopover();
+  updateSearchHighlight();
+  const { query, category, modId, favoritesOnly } = paletteFiltersView.get();
+  const found = catalog.find(query, category, modId);
+  const matches = favoritesOnly ? found.filter(block => favoriteBlocks.has(block.name)) : found;
+  paletteFiltersView.patch({
+    category, favoritesOnly,
+    onQuery: next => { paletteFiltersView.patch({ query: next }); resetPalette(); },
+    onHighlight: next => { paletteFiltersView.patch({ highlight: next }); updateSearchHighlight(); },
+    onCategory: next => { paletteFiltersView.patch({ category: next }); resetPalette(); },
+    onModId: next => { paletteFiltersView.patch({ modId: next }); resetPalette(); },
+    onFavorites: () => { paletteFiltersView.patch({ favoritesOnly: !paletteFiltersView.get().favoritesOnly }); resetPalette(); },
+  });
+  const blocks = matches.slice(0, paletteLimit);
+  if (brushPopoverTile && !blocks.some(block => block.name === brushPopoverTile.dataset.block)) brushPopover.hidePopover();
+  if (resetScroll) paletteScrollRevision++;
+  paletteView.set({
+    blocks, count: matches.length, catalog, preview: modelPreview, brush, entity: brushEntity,
+    expanded: brushPopoverTile?.dataset.block, favorites: favoriteBlocks, scroll: paletteScrollRevision,
+    empty: matches.length ? null : !catalog.blocks.size ? '导入资源包以加载方块' : !favoritesOnly
+      ? '没有匹配的方块' : favoriteBlocks.size ? '没有匹配的收藏方块' : '暂无收藏方块',
+    onChoose: selectPaletteBlock, onFavorite: toggleFavorite, onMore: showMoreBlocks,
+  });
+  requestAnimationFrame(positionBrushPopover);
+}
+
+function showMoreBlocks() {
+  paletteLimit += PALETTE_PAGE_SIZE;
+  renderPalette(false);
+}
+
+function selectPaletteBlock(block, tile, focusField) {
+  if (brush?.name !== block.name) chooseBrush(block.state, true);
+  if (brushPopoverTile === tile) brushPopover.hidePopover();
+  else showBrushPopover(tile, block, focusField);
+}
+
+function toggleFavorite(block, button) {
+  const updated = new Set(favoriteBlocks);
+  if (!updated.delete(block.name)) updated.add(block.name);
+  try { localStorage.setItem(FAVORITES_KEY, JSON.stringify([...updated])); }
+  catch (error) { handleError(new Error('无法保存方块收藏。' + errorMessage(error))); return; }
+  favoriteBlocks = updated;
+  if (!paletteFiltersView.get().favoritesOnly) {
+    paletteView.set({ ...paletteView.get(), favorites: updated });
+    return;
+  }
+  const focused = document.activeElement === button;
+  flushSync(() => renderPalette(false));
+  if (focused && !button.isConnected) paletteFavorites.focus({ preventScroll: true });
+}
+
+function showBrushPopover(tile, block, focusField) {
+  if (!brushPropertyOptions(block, brush).length) return;
+  brushPopoverTile = tile;
+  flushSync(() => {
+    refreshBrushProperties(block);
+    refreshPaletteBrush();
+  });
+  brushPopover.showPopover({ source: tile });
+  positionBrushPopover();
+  if (focusField) brushFields.querySelector('select')?.focus({ preventScroll: true });
+}
+
+function refreshBrushProperties(block) {
+  brushView.set({
+    fields: brushPropertyOptions(block, brush).map(([key, options]) => {
+      const current = brush.properties?.[key] ?? options[0];
+      return { key, current, options: [...new Set([...options, current])] };
+    }),
+    onChange(key, value) {
+      brush = catalog.state({ name: brush.name, properties: { ...brush.properties, [key]: value } });
+      refreshPaletteBrush();
+      refreshBrushProperties(block);
+    },
+  });
+}
+
+function positionBrushPopover() {
+  if (!brushPopoverTile) return;
+  const rect = brushPopoverTile.getBoundingClientRect();
+  const clip = paletteScroll.getBoundingClientRect();
+  if (rect.bottom <= clip.top || rect.top >= clip.bottom) {
+    brushPopover.hidePopover();
+    return;
+  }
+  const gap = 8;
+  const width = brushPopover.offsetWidth;
+  const left = rect.right + width + 2 * gap <= window.innerWidth ? rect.right + gap : rect.left - width - gap;
+  brushPopover.style.left = `${Math.max(gap, left)}px`;
+  brushPopover.style.top = `${Math.max(gap, Math.min(rect.top, window.innerHeight - brushPopover.offsetHeight - gap))}px`;
+}
+
+let inspectedBlock;
+let inspectedSelection = [];
+
+const selectionStateFields = byId('selection-state-fields');
+
+function renderSelectedBlock(selected) {
+  selectionView.set({ selected, properties: catalog.selectionProperties(selected), catalog, preview: modelPreview });
+}
+
+function renderSelectionState(selected, force = false) {
+  if (!force && selected.length === inspectedSelection.length && selected.every((block, i) => block === inspectedSelection[i])) return;
+  inspectedSelection = selected;
+  renderSelectedBlock(selected);
+}
+
+selectionStateFields.addEventListener('change', async ({ target: field }) => {
+  const key = field.name;
+  const value = field.value.trim();
+  if (!value) {
+    renderSelectionState(inspectedSelection, true);
+    return;
+  }
+  try {
+    const selection = inspectedSelection;
+    const resourceCatalog = catalog;
+    const changes = await editScene(scene => scene.setBlocks((function* () {
+      for (const { pos, state } of selection) {
+        const properties = state.properties ?? {};
+        const current = Object.hasOwn(properties, key) ? properties[key] : resourceCatalog.stateProperties(state.name)[key]?.[0];
+        yield current === value ? null : { pos, state: { ...state, properties: { ...properties, [key]: value } } };
+      }
+    })()));
+    if (changes) status(`已修改 ${changes.toLocaleString()} 个方块的状态`);
+    else field.value = value;
+  } catch (error) {
+    renderSelectionState(inspectedSelection, true);
+    handleError(error);
+  }
+});
+
+selectionStateFields.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.isComposing && event.target.matches('input')) {
+    event.preventDefault();
+    event.target.blur();
+  }
+});
+
+const entityForm = byId('block-entity-form');
+function renderBlockEntity(block) {
+  if (inspectedBlock === block) return;
+  const previous = inspectedBlock;
+  inspectedBlock = block;
+  const kind = block && blockEntityKind(block.state.name);
+  if (kind && previous?.state.name === block.state.name && samePoint(previous.pos, block.pos) && previous.blockEntity === block.blockEntity) {
+    const joint = entityForm.elements.namedItem('joint');
+    if (joint && !block.blockEntity && joint.value === defaultJigsaw(previous.state).joint) joint.value = defaultJigsaw(block.state).joint;
+    return;
+  }
+  const fields = kind === 'banner' ? { patterns: block.blockEntity?.patterns ?? [] }
+    : kind === 'chest' ? { lootTable: '', lootTableSeed: '', ...block.blockEntity }
+    : kind ? block.blockEntity ?? defaultJigsaw(block.state) : {};
+  entityView.set({ kind, fields, catalog, revision: entityView.get().revision + 1 });
+}
+
+function updateBlockEntityOptions() {
+  entityOptionsView.set({ patterns: catalog.bannerPatternIds(), lootTables: catalog.chestLootTableIds() });
+}
+
+entityForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const block = inspectedBlock;
+  const entityFields = byId('block-entity-fields');
+  if (!block) return;
+  try {
+    const kind = blockEntityKind(block.state.name);
+    let entity = kind === 'banner'
+      ? { patterns: [...entityFields.children].map(row => ({
+        pattern: row.querySelector('input').value, color: row.querySelector('select').value,
+      })) }
+      : Object.fromEntries([...entityFields.querySelectorAll('input, select')].map(field =>
+        [field.name, field.type === 'number' ? field.valueAsNumber : field.value]));
+    if (kind === 'chest') {
+      if (!entity.lootTableSeed.trim()) delete entity.lootTableSeed;
+      if (!entity.lootTable.trim()) entity = null;
+    }
+    if (build.setBlock({ pos: block.pos, state: block.state, blockEntity: entity })) status('已更新方块实体数据');
+  } catch (error) { handleError(error); }
+});
+
+function updateSceneLimit() {
+  sceneView.patch({ blockLimit: build.blockLimit });
+}
+
+function updateScene(change = {}) {
+  if (!change.selection) {
+    renderProjectTabs();
+    sceneView.patch({
+      count: build.blocks.size, blockLimit: build.blockLimit, bounds: build.bounds,
+      version: minecraftVersionFor(build.dataVersion) ?? '未知版本',
+      edition: activeProject.file?.format === 'mcstructure' ? 'Minecraft Bedrock' : 'Minecraft Java',
+      canUndo: Boolean(build.history.length), canRedo: Boolean(build.future.length),
+    });
+  }
+  const selected = build.selected;
+  sceneView.patch({ selectionCount: build.selection.size, selectionBounds: boundsOf(selected) });
+  renderSelectionState(selected);
+  renderBlockEntity(selected.length === 1 ? selected[0] : null);
+}
+
+function updateProjectionButtons() {
+  if (viewport) viewportView.patch({ projection: viewport.projection });
+}
+
+function frame(preset, projection) {
+  if (preset === undefined) {
+    preset = focusPreset;
+    projection = viewport?.projection;
+  }
+  viewport?.frame(preset, projection);
+  focusPreset = preset;
+  updateProjectionButtons();
+}
+
+function setProjection(projection) {
+  viewport?.setProjection(projection);
+  updateProjectionButtons();
+}
+
+async function saveViewportImage() {
+  if (!viewport) throw new Error('三维视图不可用。');
+  const filename = `${safeFilename(build.name)}-透明渲染`;
+  const { data } = await viewport.capture(1920, { transparent: true });
+  if (await saveFile(decodeBase64(data), filename, 'png')) toast('已导出透明 PNG');
+}
+
+function hover(hit) {
+  const placing = tool === 'place' || tool === 'paste';
+  const region = tool === 'box' || tool === 'fill';
+  const pos = placing ? hit?.place : region ? hit?.cell ?? hit?.place : hit?.cell;
+  const lastPosition = cursorView.get();
+  if (pos ? !lastPosition || !samePoint(lastPosition, pos) : lastPosition) cursorView.set(pos ?? null);
+  if (tool === 'paste' && pos) {
+    const size = build.clipboardSize;
+    const end = pos.map((n, axis) => n + size[axis] - 1);
+    const fits = [pos, end].every(corner => corner.every(n => Math.abs(n) <= MAX_COORDINATE));
+    viewport.setHover(pos, end, fits ? '#3fb27f' : '#e5534b');
+    return;
+  }
+  viewport.setHover(firstCorner ?? pos, pos, tool === 'erase' ? '#e5534b' : '#d9a13b');
+}
+
+function copySelection() {
+  const copied = build.copySelection();
+  sceneView.patch({ hasClipboard: true });
+  viewport?.invalidate();
+  toast(`已复制 ${copied.count.toLocaleString()} 个方块`);
+  return copied;
+}
+
+async function editScene(action) {
+  if (projectBusy) throw new Error('另一个项目文件操作正在进行。');
+  const scene = build;
+  scene.assertIdle();
+  setBusy(true);
+  try { return await action(scene); }
+  finally { setBusy(false); }
+}
+
+async function clickScene(hit, event) {
+  if (build.editing) return;
+  try {
+    if (event.button === 1 || tool === 'pick') {
+      const block = hit?.cell && build.blocks.get(cellKey(hit.cell));
+      if (block) {
+        chooseBrush(block.state, true, block.blockEntity);
+        status(`已吸取 ${brush.name}`);
+      }
+      return;
+    }
+    if (tool === 'select') {
+      const keys = event.shiftKey ? new Set(build.selection) : new Set();
+      if (hit?.cell) {
+        const key = cellKey(hit.cell);
+        if (keys.has(key)) keys.delete(key);
+        else keys.add(key);
+      }
+      build.select(keys);
+      status(keys.size ? `已选中 ${keys.size.toLocaleString()} 个方块` : tools[tool]);
+      return;
+    }
+    if (!hit) return;
+    if (tool === 'paste') {
+      const changes = await editScene(scene => scene.pasteSelection(hit.place));
+      toggleTool('select');
+      status(changes ? `粘贴更新了 ${changes.toLocaleString()} 个方块` : '目标位置已有相同方块');
+      return;
+    }
+    const blockEntity = brushEntity ?? null;
+    if (tool === 'place') build.setBlock({ pos: hit.place, state: brush, blockEntity });
+    if (tool === 'replace' && hit.cell) {
+      const changes = build.selection.has(cellKey(hit.cell))
+        ? await editScene(scene => scene.paintSelection(brush, blockEntity))
+        : build.setBlock({ pos: hit.cell, state: brush, blockEntity });
+      status(changes ? `已替换 ${changes.toLocaleString()} 个方块` : '目标已是当前画笔状态');
+    }
+    if (tool === 'erase' && hit.cell) build.setBlock({ pos: hit.cell, state: null });
+    if (tool === 'box' || tool === 'fill') {
+      const pos = hit.cell ?? hit.place;
+      if (!firstCorner) {
+        firstCorner = pos;
+        status(`起点 (${pos.join(', ')})，点击区域的另一角`);
+        return;
+      }
+      if (tool === 'box') {
+        const count = build.selectBox(firstCorner, pos);
+        status(`已选中 ${count.toLocaleString()} 个方块`);
+      } else {
+        const count = await editScene(scene => scene.fillBox(firstCorner, pos, brush, false, blockEntity));
+        status(`填充更新了 ${count.toLocaleString()} 个方块`);
+      }
+      firstCorner = null;
+      viewport.invalidate();
+    }
+  } catch (error) { handleError(error); }
+}
+
+async function applyHistory(action) {
+  if (!await editScene(scene => scene[action]())) return false;
+  firstCorner = null;
+  viewport?.setHover(null);
+  status(action === 'undo' ? '已撤销' : '已重做');
+  return true;
+}
+
+function updateReplayProgress() {
+  let message = null;
+  if (recording) message = `录制中 · ${recording.steps.length.toLocaleString()} 步`;
+  if (playback) message = `回放 · ${playback.index.toLocaleString()} / ${lastRecording.steps.length.toLocaleString()}`;
+  if (activeReplayExport) {
+    const { status, framesRendered, frameCount } = activeReplayExport.info;
+    message = status === 'saving' ? '正在保存回放视频' : `导出回放 · ${framesRendered.toLocaleString()} / ${frameCount.toLocaleString()}`;
+  }
+  replayProgressView.set(message ? { message, recording: Boolean(recording) } : null);
+}
+
+function replayViewLocked() {
+  return Boolean(playback || activeReplayExport?.info.status === 'rendering');
+}
+
+function updateReplayControls() {
+  const exporting = activeReplayExport?.info.status === 'rendering';
+  replayView.set({
+    recording: Boolean(recording), locked: replayViewLocked(),
+    canRecord: Boolean(viewport && !playback && !activeReplayExport),
+    canReplay: Boolean(viewport && !recording && lastRecording && (!activeReplayExport || exporting)),
+    replayLabel: exporting ? '取消回放导出' : playback ? '停止回放' : '回放操作',
+  });
+  updateReplayProgress();
+}
+
+function startRecording() {
+  build.assertIdle();
+  if (!viewport) throw new Error('三维视图不可用。');
+  if (playback || activeReplayExport) throw new Error('请等回放或导出结束后再录制。');
+  if (!recording) {
+    // Scene edits replace block records. Keep the starting map and reuse its block data.
+    recording = { blocks: new Map(build.blocks), steps: [] };
+    status('已开始录制方块编辑');
+    updateReplayControls();
+  }
+  return { recording: true, initialBlockCount: recording.blocks.size, stepCount: recording.steps.length };
+}
+
+function stopRecording() {
+  build.assertIdle();
+  if (!recording) return { recording: false, stopped: false, stepCount: 0, hasReplay: Boolean(lastRecording) };
+  const stepCount = recording.steps.length;
+  if (stepCount) lastRecording = recording;
+  recording = null;
+  status(stepCount ? `已录制 ${stepCount.toLocaleString()} 步操作` : '这次录制没有方块编辑');
+  updateReplayControls();
+  return { recording: false, stopped: true, stepCount, hasReplay: Boolean(lastRecording) };
+}
+
+function enterReplayView(blocks) {
+  brushPopover.hidePopover();
+  viewport.startReplay(blocks);
+}
+
+function leaveReplayView() {
+  viewport.stopReplay();
+}
+
+function stopPlayback(message) {
+  if (!playback) return;
+  clearInterval(playback.timer);
+  playback = null;
+  try { leaveReplayView(); }
+  finally { updateReplayControls(); }
+  if (message) status(message);
+}
+
+function advancePlayback() {
+  try {
+    if (playback.index === lastRecording.steps.length) {
+      stopPlayback('回放完成');
+      return;
+    }
+    viewport.replayStep(lastRecording.steps[playback.index]);
+    playback.index++;
+    updateReplayProgress();
+  } catch (error) {
+    stopPlayback();
+    handleError(error);
+  }
+}
+
+function togglePlayback() {
+  if (build.editing) return;
+  if (activeReplayExport) {
+    cancelReplayExport('已取消回放导出');
+    return;
+  }
+  if (playback) {
+    stopPlayback('已停止回放');
+    return;
+  }
+  playback = { index: 0, timer: null };
+  try {
+    enterReplayView(lastRecording.blocks);
+    playback.timer = setInterval(advancePlayback, REPLAY_STEP_MS);
+    updateReplayControls();
+    status('正在回放操作，可按 Esc 停止');
+  } catch (error) {
+    stopPlayback();
+    throw error;
+  }
+}
+
+function cancelReplayExport(message) {
+  const job = activeReplayExport;
+  if (job?.info.status !== 'rendering') return;
+  job.controller.abort();
+  job.info.status = 'cancelled';
+  activeReplayExport = null;
+  try { leaveReplayView(); }
+  finally { updateReplayControls(); }
+  if (message) status(message);
+}
+
+async function runReplayExport(job, take, { canvas, draw }, path, overwrite) {
+  const { info, controller: { signal } } = job;
+  try {
+    let video;
+    try {
+      enterReplayView(take.blocks);
+      const { encodeReplayVideo } = await import('./replay-video.ts');
+      signal.throwIfAborted();
+      video = await encodeReplayVideo(canvas, {
+        frameCount: info.frameCount, frameDuration: REPLAY_STEP_MS / 1000, signal,
+        drawFrame: index => {
+          if (index) viewport.replayStep(take.steps[index - 1]);
+          return draw(index * REPLAY_STEP_MS, signal);
+        },
+        onFrame: index => {
+          if (signal.aborted) return;
+          info.framesRendered = index + 1;
+          updateReplayProgress();
+        },
+      });
+    } finally {
+      if (!signal.aborted) leaveReplayView();
+    }
+    signal.throwIfAborted();
+    info.status = 'saving';
+    updateReplayControls();
+    const saved = await saveReplayFile(video, path, overwrite);
+    Object.assign(info, saved, { status: 'completed' });
+    status('已导出回放视频');
+  } catch (error) {
+    if (!signal.aborted) {
+      Object.assign(info, { status: 'failed', error: errorMessage(error) });
+      handleError(error);
+    }
+  } finally {
+    if (activeReplayExport === job) {
+      activeReplayExport = null;
+      updateReplayControls();
+    }
+  }
+}
+
+async function exportReplay({ path, overwrite = false, max_edge }) {
+  if (path !== undefined && (typeof path !== 'string' || !/\.webm$/i.test(path) || !await isAbsolute(path))) {
+    throw new Error('请提供 .webm 文件的绝对路径。');
+  }
+  if (!viewport) throw new Error('三维视图不可用。');
+  if (recording || playback || activeReplayExport) throw new Error('请等录制、回放或导出结束后再导出。');
+  if (!lastRecording) throw new Error('请先完成一段包含方块编辑的录制。');
+  if (typeof overwrite !== 'boolean') throw new Error('overwrite must be a boolean.');
+
+  const take = lastRecording;
+  const capture = viewport.createReplayCapture(max_edge);
+  const exportId = crypto.randomUUID();
+  const frameCount = take.steps.length + 1;
+  const info = {
+    exportId, status: 'rendering', format: 'webm', stepCount: take.steps.length,
+    framesRendered: 0, frameCount, durationMs: frameCount * REPLAY_STEP_MS,
+    width: capture.canvas.width, height: capture.canvas.height,
+  };
+  const job = { info, controller: new AbortController() };
+  activeReplayExport = job;
+  replayExports.set(exportId, info);
+  updateReplayControls();
+  status('正在导出回放视频，可按 Esc 取消');
+  void runReplayExport(job, take, capture, path ?? null, overwrite);
+  return { ...info };
+}
+
+function getReplayExport({ export_id }) {
+  const info = replayExports.get(export_id);
+  if (!info) throw new Error('找不到该回放导出任务。');
+  return { ...info };
+}
+
+function recordSceneChange({ reset, changes }) {
+  if (reset) {
+    cancelReplayExport();
+    recording = lastRecording = null;
+    if (playback) stopPlayback();
+    else updateReplayControls();
+  } else if (recording && changes?.size) {
+    recording.steps.push({ changes });
+    updateReplayProgress();
+  }
+}
+
+async function projectAction(action) {
+  build.assertIdle();
+  if (projectBusy) throw new Error('另一个项目文件操作正在进行。');
+  projectBusy = true;
+  setBusy(true);
+  try { return await action(); }
+  finally {
+    projectBusy = false;
+    setBusy(false);
+  }
+}
+
+async function withFileProgress(title, action) {
+  flushSync(() => fileProgressView.set({ title }));
+  const report = async (name, stage) => {
+    fileProgressView.set({ title, name, stage });
+    if (!fileProgress.matches(':popover-open')) fileProgress.showPopover();
+    if (document.hidden) return;
+    // Give the browser a paint before synchronous IPC or scene preparation.
+    await new Promise(resolve => {
+      const frame = requestAnimationFrame(() => {
+        clearTimeout(timeout);
+        setTimeout(resolve, 0);
+      });
+      const timeout = setTimeout(() => {
+        cancelAnimationFrame(frame);
+        resolve();
+      }, 100);
+    });
+  };
+  setBusy(true);
+  try { return await action(report); }
+  finally {
+    fileProgress.hidePopover();
+    setBusy(false);
+  }
+}
+
+function chooseUnsavedAction(operation, project) {
+  headerMenus.close();
+  flushSync(() => unsavedView.set({ message: `在${operation}前保存「${project.scene.name}」的修改？`, chooseFormat: !project.file?.format }));
+  byId('unsaved-format').value = 'litematic';
+  unsavedDialog.returnValue = 'cancel';
+  openDialog(unsavedDialog);
+  return new Promise(resolve => {
+    unsavedDialog.addEventListener('close', () => resolve(unsavedDialog.returnValue), { once: true });
+  });
+}
+
+async function confirmProjectClose(operation, project) {
+  if (!isProjectDirty(project)) return true;
+  const choice = await chooseUnsavedAction(operation, project);
+  if (choice !== 'save') return choice === 'discard';
+  const format = project.file?.format ? undefined : byId('unsaved-format').value;
+  if (!await saveCurrentProject(format, project)) return false;
+  if (isProjectDirty(project)) throw new Error('保存期间又有修改，请再保存一次。');
+  return true;
+}
+
+async function guardWindowClose() {
+  if (!desktop) {
+    window.addEventListener('beforeunload', event => {
+      if (!projectTabs.some(isProjectDirty)) return;
+      event.preventDefault();
+      event.returnValue = true;
+    });
+    return;
+  }
+  const appWindow = getCurrentWindow();
+  await appWindow.onCloseRequested(async event => {
+    event.preventDefault();
+    if (projectBusy || build.editing) return;
+    try {
+      await projectAction(async () => {
+        const checked = new Map();
+        for (const project of projectTabs) {
+          if (!await confirmProjectClose('关闭窗口', project)) return;
+          checked.set(project, project.scene.revision);
+        }
+        if (projectTabs.some(project => checked.get(project) !== project.scene.revision)) {
+          throw new Error('确认关闭期间有新的修改，请重新关闭窗口。');
+        }
+        await appWindow.destroy();
+      });
+    } catch (error) { handleError(error); }
+  });
+}
+
+function projectInfo(project = activeProject) {
+  const { scene, file } = project;
+  return {
+    name: scene.name, minecraftVersion: minecraftVersionFor(scene.dataVersion),
+    dataVersion: scene.dataVersion, blockCount: scene.blocks.size,
+    path: file?.path ?? null, format: file?.format ?? null, dirty: isProjectDirty(project),
+  };
+}
+
+function createProjectTab(project, file = null, placeholder = false) {
+  const scene = new BuildScene(project, projectClipboard, appSettings.blockLimit);
+  return { scene, file, placeholder, savedRevision: scene.revision };
+}
+
+function filePathKey(path) {
+  return /^(?:[a-z]:[\\/]|\\\\)/i.test(path) ? path.replaceAll('\\', '/').toLowerCase() : path;
+}
+
+function findOpenProject(path, projects = projectTabs) {
+  if (!path) return null;
+  const key = filePathKey(path);
+  return projects.find(project => project.file?.path && filePathKey(project.file.path) === key);
+}
+
+const tabIds = new WeakMap();
+let nextTabId = 0;
+
+function renderProjectTabs() {
+  tabsView.set(projectTabs.map(project => {
+    if (!tabIds.has(project)) tabIds.set(project, nextTabId++);
+    const { name, path, dirty } = projectInfo(project);
+    return {
+      id: tabIds.get(project), active: project === activeProject, dirty,
+      title: path ? fileInfo(path).filename : name,
+      tooltip: path ? `${name}\n${path}` : name,
+      select: () => { if (!projectBusy && !build.editing) activateProject(project); },
+      close: () => closeProjectTab(project).catch(handleError),
+    };
+  }));
+}
+
+// 三个平台的工具栏都是标题行：macOS 保留系统红绿灯，Windows 与 Linux 去掉边框后自绘窗口控制按钮。
+const platform = navigator.userAgentData?.platform ?? navigator.platform;
+const isMac = desktop && /mac/i.test(platform);
+if (isMac) document.documentElement.classList.add('mac');
+
+const appWindow = desktop ? getCurrentWindow() : null;
+
+// 自绘最小化、最大化和关闭（Windows / Linux 无边框窗口）。
+if (desktop && !isMac) {
+  const root = document.documentElement;
+  windowView.patch({ customControls: true });
+  setAction('window-minimize', () => appWindow.minimize());
+  setAction('window-maximize', () => appWindow.toggleMaximize());
+  setAction('window-close', () => appWindow.close());
+  // 最大化 / 还原态同步：图标与气泡文案一起换（与 termii 同）。
+  const syncMaximized = async () => {
+    try {
+      const maximized = await appWindow.isMaximized();
+      root.classList.toggle('maximized', maximized);
+      windowView.patch({ maximized });
+    } catch { /* is-maximized 不可用：保持当前图标即可 */ }
+  };
+  void appWindow.onResized(() => void syncMaximized());
+  void syncMaximized();
+}
+
+// 原生全屏时标题栏拖拽带整体让位，工作区面板顶到窗口上沿。
+if (desktop) {
+  const syncFullscreen = async () => {
+    try { windowView.patch({ fullscreen: await appWindow.isFullscreen() }); }
+    catch { /* is-fullscreen 不可用：保持窗口态。 */ }
+  };
+  void appWindow.onResized(() => void syncFullscreen());
+  void syncFullscreen();
+}
+
+function observeScene() {
+  unobserveScene?.();
+  unobserveScene = build.onChange(change => {
+    recordSceneChange(change);
+    updateScene(change);
+  });
+}
+
+function activateProject(project) {
+  if (project === activeProject) return;
+  cancelReplayExport('切换项目已取消回放导出');
+  stopPlayback();
+  activeProject.recording = recording;
+  activeProject.lastRecording = lastRecording;
+  activeProject = project;
+  build = project.scene;
+  recording = project.recording ?? null;
+  lastRecording = project.lastRecording ?? null;
+  viewport?.setBuild(build);
+  viewport?.frame();
+  observeScene();
+  brushPopover.hidePopover();
+  closeDialog(byId('project-dialog'));
+  headerMenus.close();
+  firstCorner = null;
+  inspectedBlock = undefined;
+  renderProjectTabs();
+  updateScene();
+  updateReplayControls();
+  status(tools[tool]);
+}
+
+function replacePlaceholder() {
+  const { placeholder, scene, file } = activeProject;
+  return projectTabs.length === 1 && placeholder && !file && scene.lastRevision === 1;
+}
+
+function appendProject(project, replace = false) {
+  if (replace || replacePlaceholder()) projectTabs.splice(projectTabs.indexOf(activeProject), 1, project);
+  else projectTabs.push(project);
+  activateProject(project);
+}
+
+function closeProjectTab(project) {
+  return projectAction(async () => {
+    if (!await confirmProjectClose('关闭项目', project)) return;
+    const index = projectTabs.indexOf(project);
+    projectTabs.splice(index, 1);
+    if (project === activeProject) {
+      if (!projectTabs.length) projectTabs.push(createProjectTab(emptyProject(newProjectDataVersion()), null, true));
+      activateProject(projectTabs[Math.min(index, projectTabs.length - 1)]);
+    } else renderProjectTabs();
+  });
+}
+
+function newProjectDataVersion() {
+  return dataVersionFor(appSettings.minecraftVersion) ?? build.dataVersion;
+}
+
+function newProject(name, dataVersion = newProjectDataVersion(), replace = false) {
+  const project = emptyProject(dataVersion);
+  if (name !== undefined) project.name = name;
+  appendProject(createProjectTab(project), replace);
+  status('已新建项目');
+  return projectInfo();
+}
+
+async function readProjectTab(source, report, position = '') {
+  const path = typeof source === 'string' ? source : null;
+  const filename = path === null ? source.name : fileInfo(path).filename;
+  await report(filename, `读取结构${position}`);
+  const file = await (path === null ? readBrowserStructureFile(source) : readStructureFile(path));
+  await report(filename, `载入方块${position}`);
+  return createProjectTab(file.project, { path: file.path, format: file.format });
+}
+
+function openProjectTabs(sources) {
+  return withFileProgress('正在打开项目', async report => {
+    const opened = new Set();
+    const added = [];
+    const failed = [];
+    for (const [index, source] of sources.entries()) {
+      const path = typeof source === 'string' ? source : null;
+      try {
+        const existing = findOpenProject(path) ?? findOpenProject(path, added);
+        if (existing) { opened.add(existing); continue; }
+        const position = sources.length > 1 ? ` · ${index + 1} / ${sources.length}` : '';
+        const project = await readProjectTab(source, report, position);
+        added.push(project);
+        opened.add(project);
+      } catch (error) {
+        failed.push({ file: path ?? source.name, error: errorMessage(error) });
+      }
+    }
+    if (opened.size) {
+      const first = opened.values().next().value;
+      if (first !== activeProject) {
+        await report(first.file.path ? fileInfo(first.file.path).filename : first.scene.name, '构建三维视图');
+      }
+      if (replacePlaceholder()) projectTabs.pop();
+      for (const project of added) projectTabs.push(project);
+      if (first === activeProject) renderProjectTabs();
+      else activateProject(first);
+      status(`已打开 ${opened.size} 个项目${failed.length ? ` · ${failed.length} 个失败` : ''}`);
+    }
+    return { projects: [...opened].map(projectInfo), failed, active: projectInfo() };
+  });
+}
+
+function openEditorProjects(choose) {
+  return projectAction(async () => {
+    const result = await openProjectTabs(await choose());
+    if (result.failed.length) handleError(result.failed.map(({ file, error }) => `${fileInfo(file).filename} · ${error}`).join('\n'));
+    return result.projects.length;
+  });
+}
+
+function openMcpProject({ path, paths, discard_unsaved }) {
+  return projectAction(async () => {
+    if (paths !== undefined) return openProjectTabs(paths);
+    structureFileInfo(path);
+    if (discard_unsaved !== undefined && typeof discard_unsaved !== 'boolean') throw new Error('discard_unsaved must be a boolean.');
+    return withFileProgress('正在打开项目', async report => {
+      const filename = fileInfo(path).filename;
+      const existing = findOpenProject(path);
+      if (existing && (existing !== activeProject || !discard_unsaved)) {
+        if (existing !== activeProject) await report(filename, '构建三维视图');
+        activateProject(existing);
+        return projectInfo();
+      }
+      requireSavedProject(discard_unsaved);
+      const project = await readProjectTab(path, report);
+      await report(filename, '构建三维视图');
+      requireSavedProject(discard_unsaved);
+      appendProject(project, true);
+      status('已打开 .' + project.file.format + ' · ' + build.blocks.size.toLocaleString() + ' 个方块');
+      return projectInfo();
+    });
+  });
+}
+
+function requireUnusedSavePath(path, project) {
+  const owner = findOpenProject(path);
+  if (owner && owner !== project) throw new Error('目标文件已经在另一个项目标签中打开。');
+}
+
+function writeStructure(scene, path, format, overwrite, { preserveOrigin = true } = {}) {
+  return withFileProgress(preserveOrigin ? '正在保存项目' : '正在导出结构', async report => {
+    const filename = path ? fileInfo(path).filename : `${safeFilename(scene.name)}.${format}`;
+    await report(filename, '编码并写入文件');
+    if (!preserveOrigin && !scene.blocks.size) throw new Error('Place blocks in the scene before exporting.');
+    const revision = scene.revision;
+    const snapshot = scene.snapshot();
+    const saved = await saveStructureFile(snapshot, path, format, overwrite, { preserveOrigin });
+    return { saved, revision, blockCount: snapshot.blocks.length };
+  });
+}
+
+async function writeProject(project, path, format, overwrite) {
+  const { saved, revision, blockCount } = await writeStructure(project.scene, path, format, overwrite);
+  project.file = { path: desktop ? saved.path : null, format: saved.format };
+  project.savedRevision = revision;
+  if (project === activeProject) updateScene();
+  else renderProjectTabs();
+  toast('已保存 .' + saved.format);
+  return { ...saved, blockCount };
+}
+
+async function saveCurrentProject(asFormat, project = activeProject) {
+  const format = asFormat ?? project.file?.format;
+  if (!format) {
+    headerMenus.open(byId('export-menu-button'));
+    return null;
+  }
+  headerMenus.close();
+  let path = asFormat ? null : project.file.path;
+  if (desktop && !path) {
+    path = await chooseStructureSavePath(project.scene.name, format);
+    if (!path) return null;
+    requireUnusedSavePath(path, project);
+  }
+  return writeProject(project, path, format, true);
+}
+
+function saveProject(asFormat) {
+  return projectAction(() => saveCurrentProject(asFormat));
+}
+
+function saveMcpProject({ path, format, overwrite }) {
+  return projectAction(() => {
+    const { file } = activeProject;
+    const explicitFile = path === undefined ? null : structureFileInfo(path);
+    if (format !== undefined && !STRUCTURE_FORMATS.includes(format)) throw new Error(`Choose a format from ${STRUCTURE_FORMATS.join(', ')}.`);
+    if (overwrite !== undefined && typeof overwrite !== 'boolean') throw new Error('overwrite must be a boolean.');
+    const selectedFormat = format ?? explicitFile?.format ?? file?.format ?? 'litematic';
+    if (explicitFile && explicitFile.format !== selectedFormat) {
+      throw new Error('The file extension must match the selected structure format.');
+    }
+    const currentPath = file?.format === selectedFormat ? file.path : null;
+    const target = path ?? currentPath;
+    const replace = overwrite ?? (path === undefined && Boolean(target));
+    requireUnusedSavePath(target, activeProject);
+    return writeProject(activeProject, target, selectedFormat, replace);
+  });
+}
+
+function updateCatalog() {
+  const active = [...packs.values()].filter(pack => pack.data).map(pack => pack.data);
+  const version = [...packs.values()].findLast(pack => pack.kind === 'jar' && pack.data?.minecraftVersion)?.data.minecraftVersion ?? null;
+  if (version !== officialVersion) {
+    officialVersion = version;
+    officialLocales = [];
+    officialLanguages = new Map();
+  }
+  catalog = new BlockCatalog(active, appSettings.locale, officialLanguages);
+  modelPreview.setCatalog();
+  chooseBrush(brush && catalog.blocks.has(brush.name) ? brush : null, false, brushEntity);
+  renderSelectionState(build.selected, true);
+  updateBlockEntityOptions();
+  viewport?.setCatalog(catalog);
+  const selectedModId = paletteFiltersView.get().modId;
+  renderModIds();
+  if (paletteFiltersView.get().modId !== selectedModId) resetPalette();
+  else renderPalette(false);
+  renderLanguages();
+  void loadOfficialLanguage();
+}
+
+function renderModIds() {
+  const selected = paletteFiltersView.get().modId;
+  const ids = catalog.namespaces;
+  const modId = ids.includes(selected) ? selected : '';
+  paletteFiltersView.patch({ modIds: ids, modId });
+}
+
+function renderLanguages() {
+  const { locale } = appSettings;
+  const preferred = [DEFAULT_LOCALE, ENGLISH_LOCALE];
+  const others = [...new Set([...officialLocales, ...catalog.languages.keys(), locale])]
+    .filter(code => !preferred.includes(code))
+    .map(code => ({ value: code, text: localeName(code) }))
+    .sort((a, b) => a.text.localeCompare(b.text));
+  const options = [...preferred.map(code => ({ value: code, text: localeName(code) })), ...others];
+  languageView.set({ locale, options, busy: languageRequests.has(`${officialVersion}/${locale}`) });
+
+}
+
+function updateNames() {
+  catalog.setLocale(appSettings.locale);
+  renderSelectedBlock(inspectedSelection);
+  renderPalette(false);
+  renderLanguages();
+}
+
+async function loadOfficialLanguage() {
+  if (!desktop || !officialVersion) return;
+  const version = officialVersion;
+  const code = appSettings.locale;
+  if (officialLanguages.has(code)) return;
+  const key = `${version}/${code}`;
+  if (languageRequests.has(key)) return;
+  languageRequests.add(key);
+  languageView.patch({ busy: true });
+  try {
+    const result = await minecraftTranslations(version, code);
+    if (version !== officialVersion) return;
+    if (result.locales.length) officialLocales = result.locales;
+    if (!result.unavailable) officialLanguages.set(code, new Map(Object.entries(result.labels)));
+    if (code === appSettings.locale) updateNames();
+    else renderLanguages();
+  } catch (error) {
+    console.warn('Minecraft translations unavailable', error);
+  } finally {
+    languageRequests.delete(key);
+    languageView.patch({ busy: languageRequests.has(`${officialVersion}/${appSettings.locale}`) });
+  }
+}
+
+function renderPacks() {
+  packsView.patch({ packs: [...packs.values()].reverse(), busy: packBusy, onOrder: savePackOrder, onReload: reloadPack, onRemove: removePack });
+}
+
+function removePack(pack) {
+  return packAction(async () => {
+    await packsOnDisk.remove(pack.id);
+    packs.delete(pack.id);
+    updateCatalog();
+    status(`已移除 ${pack.name}`);
+  });
+}
+
+let packToast = null;
+
+function showPackProgress(progress) {
+  packProgressView.set(progress ? { ...progress } : null);
+  // 右下角的持续任务通知与面板内进度同步，主窗口被遮挡时也能看到进展。
+  if (progress) {
+    packToast ??= runningTask('正在处理资源包');
+    packToast.update({ stage: progress.stage, name: progress.name || '资源包', ratio: progress.total ? (progress.completed + (progress.files ? progress.processed / progress.files : 0)) / progress.total : null });
+  } else {
+    packToast?.close();
+    packToast = null;
+  }
+}
+
+async function loadPack(pack, total, completed) {
+  const progress = { total, completed, name: pack.name };
+  showPackProgress({ ...progress, stage: '读取文件' });
+  try {
+    pack.data = await loadArchive(await packsOnDisk.read(pack.id), ({ stage, processed, total: files }) => {
+      showPackProgress({ ...progress, stage: stage === 'unpack' ? '解压资源' : '索引文件', processed, files });
+    });
+    delete pack.error;
+  } catch (error) {
+    pack.error = errorMessage(error);
+  }
+}
+
+function packAction(action, { refreshList = renderPacks, propagateError = false } = {}) {
+  const pending = packQueue.then(() => runPackAction(action, refreshList, propagateError));
+  packQueue = pending.catch(error => {
+    if (!propagateError) handleError(error);
+  });
+  return pending;
+}
+
+async function runPackAction(action, refreshList, propagateError) {
+  packBusy = true;
+  setBusy(true);
+  packsView.patch({ error: '' });
+  renderPacks();
+  try { return await action(); }
+  catch (error) {
+    if (propagateError) throw error;
+    packsView.patch({ error: errorMessage(error) });
+    if (!byId('pack-dialog').open) handleError(error);
+  } finally {
+    packBusy = false;
+    setBusy(false);
+    showPackProgress(null);
+    refreshList();
+  }
+}
+
+function reloadPack(id) {
+  return packAction(async () => {
+    const pack = packs.get(id);
+    if (!pack) return;
+    await loadPack(pack, 1, 0);
+    if (pack.error) {
+      status(`重新加载 ${pack.name} 失败`);
+      return;
+    }
+    showPackProgress({ total: 1, completed: 1, name: pack.name, stage: '更新方块库' });
+    updateCatalog();
+    status(`已重新加载 ${pack.name}`);
+  }, { refreshList: () => {
+    flushSync(renderPacks);
+    if (byId('pack-dialog').open) {
+      packList.querySelector(`[data-pack-id="${CSS.escape(id)}"] .pack-reload`)?.focus({ preventScroll: true });
+    }
+  } });
+}
+
+function savePackOrder(displayOrder, movedId) {
+  return packAction(async () => {
+    if (displayOrder.length !== packs.size || displayOrder.some(id => !packs.has(id))) return;
+    const ids = [...displayOrder].reverse();
+    await packsOnDisk.setOrder(ids);
+    packs = new Map(ids.map(id => [id, packs.get(id)]));
+    updateCatalog();
+    status(`已调整 ${packs.get(movedId).name} 的加载顺序`);
+  }, { refreshList: () => {
+    flushSync(renderPacks);
+    if (byId('pack-dialog').open) {
+      packList.querySelector(`[data-pack-id="${CSS.escape(movedId)}"] .pack-handle`)?.focus({ preventScroll: true });
+    }
+  } });
+}
+
+async function importPack(path, total, completed, name) {
+  showPackProgress({ total, completed, name, stage: '添加资源包' });
+  const pack = await packsOnDisk.import(path);
+  packs.set(pack.id, pack);
+  await loadPack(pack, total, completed);
+  if (pack.error) throw new Error(pack.error);
+  return pack;
+}
+
+async function importPacks(paths) {
+  if (!paths.length) return [];
+  const failures = [];
+  const total = paths.length;
+  const imported = [];
+  const previousPackCount = packs.size;
+  for (const [completed, path] of paths.entries()) {
+    const filename = typeof path === 'string' ? fileInfo(path).filename : path.name;
+    try {
+      imported.push(await importPack(path, total, completed, filename));
+    } catch (error) {
+      failures.push(`${filename} · ${errorMessage(error)}`);
+    }
+  }
+  if (packs.size !== previousPackCount) {
+    showPackProgress({ total, completed: total, stage: '更新方块库' });
+    try {
+      await packsOnDisk.setOrder([...packs.keys()]);
+    } catch (error) {
+      failures.push('保存资源包顺序失败。' + errorMessage(error));
+    }
+    if (imported.length) updateCatalog();
+  }
+  status(`已加载 ${imported.length} / ${total} 个资源包`);
+  if (failures.length) throw new Error(failures.join('\n'));
+  return imported;
+}
+
+function requireMcpPackImport() {
+  if (mcpAccess !== 'read_write' || !allowMcpPackImport) {
+    throw new Error('Resource pack import is disabled. Enable it in the editor’s MCP settings.');
+  }
+}
+
+function importMcpResourcePack({ path }) {
+  requireMcpPackImport();
+  if (typeof path !== 'string' || !path.trim() || path.includes('\0')) {
+    throw new Error('Provide an absolute resource pack path.');
+  }
+  return packAction(async () => {
+    requireMcpPackImport();
+    showPackProgress({ total: 1, name: fileInfo(path).filename, stage: '读取文件' });
+    requireMcpPackImport();
+    const [{ id, name, kind, data }] = await importPacks([path]);
+    return { id, name, kind, blockStateCount: data.states.size };
+  }, { propagateError: true });
+}
+
+async function loadPacks() {
+  if (!desktop) return;
+  await packAction(async () => {
+    showPackProgress({ stage: '查找资源包' });
+    for (const pack of await packsOnDisk.list()) packs.set(pack.id, pack);
+    renderPacks();
+    let completed = 0;
+    for (const pack of packs.values()) {
+      await loadPack(pack, packs.size, completed++);
+    }
+    if (packs.size) showPackProgress({ total: packs.size, completed, stage: '更新方块库' });
+    updateCatalog();
+    const failed = [...packs.values()].filter(pack => pack.error).length;
+    if (failed) status(`${failed} 个资源包未能加载`);
+  });
+}
+
+function readAppSettings() {
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(APP_SETTINGS_KEY)); }
+  catch { /* Invalid saved preferences fall back to their defaults. */ }
+  const locale = normalizeLocale(saved?.locale) ?? normalizeLocale(localStorage.getItem(LOCALE_KEY)) ?? DEFAULT_LOCALE;
+  const blockLimit = Number.isSafeInteger(saved?.blockLimit) && saved.blockLimit >= 0 ? saved.blockLimit : DEFAULT_BLOCK_LIMIT;
+  const minecraftVersion = dataVersionFor(saved?.minecraftVersion) === undefined ? '' : saved.minecraftVersion;
+  return { locale, blockLimit, minecraftVersion };
+}
+
+function saveAppSettings(next) {
+  localStorage.setItem(APP_SETTINGS_KEY, JSON.stringify(next));
+  const previous = appSettings;
+  appSettings = next;
+  if (next.blockLimit !== previous.blockLimit) {
+    for (const { scene } of projectTabs) scene.blockLimit = next.blockLimit;
+    updateSceneLimit();
+  }
+  if (next.locale !== previous.locale) {
+    updateNames();
+    void loadOfficialLanguage();
+  }
+}
+
+/** 编辑器设置改动即时生效；保存失败时提示并把面板刷新回真实值。 */
+function commitAppSettings(patch) {
+  try {
+    saveAppSettings({ ...appSettings, ...patch });
+    status('已应用设置');
+  } catch (error) {
+    handleError(error);
+  } finally { editorSettingsView.set({ ...appSettings }); }
+}
+
+function projectSettings() {
+  const version = minecraftVersionFor(build.dataVersion);
+  flushSync(() => projectDialogView.set({ name: build.name, version, dataVersion: build.dataVersion, revision: (projectDialogView.get()?.revision ?? 0) + 1 }));
+  openDialog(byId('project-dialog'));
+}
+
+async function openDroppedFiles(files) {
+  const archives = [];
+  const structures = [];
+  const unsupported = [];
+  for (const file of files) {
+    const { filename, extension } = fileInfo(desktop ? file : file.name);
+    if (STRUCTURE_FORMATS.includes(extension)) structures.push(file);
+    else if (desktop && PACK_ARCHIVE_FORMATS.includes(extension)) archives.push(file);
+    else unsupported.push(filename);
+  }
+  if (archives.length) await packAction(() => importPacks(archives));
+  if (structures.length && await openEditorProjects(() => structures)) {
+    closeDialog(byId('pack-dialog'));
+    closeDialog(byId('project-dialog'));
+  }
+  if (unsupported.length) {
+    const formats = desktop ? '支持 ZIP、JAR、NBT 和 Litematic。' : '桌面应用可打开 MCStructure 和导入资源包。';
+    handleError(new Error(`无法处理 ${unsupported.join('、')}。${formats}`));
+  }
+}
+
+async function registerFileDrop() {
+  const hint = byId('file-drop-hint');
+  const formats = STRUCTURE_FORMATS.map(format => '.' + format).join(' / ');
+  byId('file-drop-formats').textContent = desktop ? '.zip / .jar · ' + formats : formats;
+  let queue = Promise.resolve();
+  const drop = files => {
+    hint.hidePopover();
+    if (files.length) queue = queue.then(() => openDroppedFiles(files)).catch(handleError);
+  };
+  if (desktop) {
+    await getCurrentWindow().onDragDropEvent(({ payload }) => {
+      if (payload.type === 'enter') hint.showPopover();
+      if (payload.type === 'leave') hint.hidePopover();
+      if (payload.type === 'drop') drop(payload.paths);
+    });
+    return;
+  }
+  window.addEventListener('dragover', event => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    hint.showPopover();
+  });
+  window.addEventListener('dragleave', event => {
+    if (!event.relatedTarget) hint.hidePopover();
+  });
+  window.addEventListener('drop', event => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    drop([...event.dataTransfer.files]);
+  });
+}
+
+brushPopover.addEventListener('beforetoggle', event => {
+  if (event.newState !== 'closed') return;
+  brushPopoverTile = undefined;
+  refreshPaletteBrush();
+});
+byId('close-brush-popover').addEventListener('click', () => brushPopover.hidePopover());
+paletteScroll.addEventListener('scroll', positionBrushPopover);
+window.addEventListener('resize', positionBrushPopover);
+
+byId('work-layer').addEventListener('change', event => {
+  const input = event.target;
+  if (!input.checkValidity() || !Number.isInteger(input.valueAsNumber)) {
+    input.value = viewport?.layer ?? 0;
+    handleError(new Error('工作层需要整数 Y 坐标。'));
+    return;
+  }
+  viewport?.setLayer(input.valueAsNumber);
+});
+setAction('project-update', (name, version) => {
+  build.setMetadata(name, dataVersionFor(version) ?? Number(version));
+  closeDialog(byId('project-dialog'));
+});
+editorSettingsView.set({ ...appSettings });
+setAction('editor-settings', commitAppSettings);
+function showPreferences(category = preferencesView.get().category) {
+  openDialog(byId('app-settings-dialog'));
+  preferencesView.patch({ category, open: true, revision: (preferencesView.get().revision ?? 0) + 1 });
+}
+bindDialogs();
+
+setAction('project-new', () => projectAction(() => newProject()));
+setAction('project-open', () => openEditorProjects(chooseStructureFiles));
+setAction('project-save', () => saveProject());
+setAction('project-close', () => closeProjectTab(activeProject));
+setAction('project-settings', projectSettings);
+setAction('app-settings', category => showPreferences(category));
+setAction('scene-settings', projectSettings);
+setAction('search-blocks', () => paletteSearch.focus());
+setAction('export', format => saveProject(format));
+setAction('paste-selection', () => toggleTool('paste'));
+document.addEventListener('click', event => {
+  if (brushPopoverTile && !brushPopover.contains(event.target) && !brushPopoverTile.contains(event.target)) {
+    brushPopover.hidePopover();
+  }
+});
+setAction('undo', () => applyHistory('undo'));
+setAction('redo', () => applyHistory('redo'));
+setAction('record-edits', () => recording ? stopRecording() : startRecording());
+setAction('replay-edits', togglePlayback);
+setAction('copy-selection', copySelection);
+setAction('frame', () => frame());
+setAction('export-image', saveViewportImage);
+setAction('select-all', () => { toggleTool('select'); build.select(build.blocks.keys()); });
+setAction('delete-selection', async () => { if (await editScene(scene => scene.removeSelection())) status('已删除选区'); });
+setAction('pack-manager', () => { renderPacks(); openDialog(byId('pack-dialog')); });
+setAction('pack-import', type => packAction(async () => {
+  await importPacks(await packsOnDisk.choose(type));
+}));
+setAction('help', () => showPreferences('shortcuts'));
+setAction('block-language', locale => commitAppSettings({ locale }));
+setAction('transform', transform => editScene(scene => scene.transform(transform)));
+setAction('tool', toggleTool);
+setAction('preset', preset => { viewport?.rotateToPreset(preset); focusPreset = preset; });
+setAction('projection', setProjection);
+setAction('axis-view', view => frame(view, viewport?.projection));
+setAction('grid-toggle', () => viewportView.patch({ grid: viewport?.toggleGrid() ?? false }));
+
+function renderMcp() {
+  const online = Boolean(mcp.url && !mcp.error);
+  const accessMode = mcpAccessModes[mcpAccess];
+  const stateLabel = online ? accessMode.label : mcp.error ? '不可用' : '启动中';
+  const description = mcp.error || (online ? 'MCP 服务正在监听本机连接。' : '正在启动 MCP 服务…');
+  const state = online && mcpAccess === 'disabled' ? 'offline' : mcp.error ? 'unreachable' : online ? 'online' : 'connecting';
+  mcpView.patch({
+    url: mcp.url, port: mcp.port, limits: mcp.limits, access: mcpAccess, accessNote: accessMode.note,
+    online, state, description, statusLabel: `MCP ${stateLabel}`, allowPackImport: allowMcpPackImport, busy: mcpSettingsBusy,
+  });
+}
+
+function receiveMcpStatus(current) {
+  mcp = current;
+  mcpAccess = current.access ?? mcpAccess;
+  allowMcpPackImport = current.allowPackImport ?? allowMcpPackImport;
+}
+
+async function applyMcpSettings(update) {
+  if (mcpSettingsBusy) return;
+  const previousPort = mcp.port;
+  mcpSettingsBusy = true;
+  mcpView.patch({ feedback: null, revision: mcpView.get().revision + 1 });
+  renderMcp();
+  let feedback;
+  try {
+    if (desktop) receiveMcpStatus(await configureMcp(update));
+    else {
+      if (update.access !== undefined) {
+        localStorage.setItem(MCP_ACCESS_KEY, update.access);
+        mcpAccess = update.access;
+      }
+      allowMcpPackImport = mcpAccess === 'read_write' && (update.allowPackImport ?? allowMcpPackImport);
+    }
+    if (update.port !== undefined) feedback = { message: previousPort === mcp.port ? '端口已应用。' : '端口已切换，请用新地址重新连接 MCP 客户端。' };
+    if (update.limits !== undefined) feedback = { message: 'MCP 调用限制已应用。' };
+  } catch (error) {
+    feedback = { message: errorMessage(error), error: true };
+  } finally {
+    mcpSettingsBusy = false;
+    mcpView.patch({ feedback });
+    renderMcp();
+  }
+}
+
+setAction('mcp-settings', applyMcpSettings);
+setAction('mcp-statusbar', () => showPreferences('mcp'));
+
+const menuShortcuts = {
+  n: 'project-new', o: 'project-open', s: 'project-save', w: 'project-close', ',': 'app-settings',
+  'shift+e': 'export-menu-button', 'shift+s': 'export-menu-button', 'shift+m': 'mcp-statusbar', 'shift+p': 'pack-manager',
+};
+const clipboardShortcuts = { c: 'copy-selection', v: 'paste-selection' };
+
+document.addEventListener('keydown', event => {
+  if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]')) return;
+  const editing = event.target.isContentEditable || event.target.matches?.('input, select, textarea');
+  const key = event.key.toLowerCase();
+  if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+    const chord = event.shiftKey ? 'shift+' + key : key;
+    if (Object.hasOwn(menuShortcuts, chord)) {
+      const command = menuShortcuts[chord];
+      event.preventDefault();
+      if (!event.repeat) {
+        if (command !== 'export-menu-button') headerMenus.close(true);
+        if (command === 'export-menu-button') byId(command).click();
+        else actionsView.get()[command]?.();
+      }
+      return;
+    }
+    if (replayViewLocked()) return;
+    if (!editing && Object.hasOwn(clipboardShortcuts, chord)) {
+      const scene = sceneView.get();
+      if ((chord === 'c' ? !scene.selectionCount : !viewport || !scene.hasClipboard) || (chord === 'c' && window.getSelection()?.isCollapsed === false)) return;
+      event.preventDefault();
+      headerMenus.close(true);
+      if (!event.repeat) actionsView.get()[clipboardShortcuts[chord]]?.();
+    } else if ((!editing || event.target.matches?.('#selection-state-fields select')) && ['z', 'shift+z', 'y'].includes(chord)) {
+      event.preventDefault();
+      headerMenus.close(true);
+      if (chord === 'z' ? sceneView.get().canUndo : sceneView.get().canRedo) actionsView.get()[chord === 'z' ? 'undo' : 'redo']?.();
+    } else if (!editing && chord === 'a') {
+      event.preventDefault();
+      headerMenus.close(true);
+      actionsView.get()['select-all']?.();
+    }
+    return;
+  }
+  if (key === 'f1' && !event.altKey) {
+    event.preventDefault();
+    headerMenus.close(true);
+    if (!event.repeat) actionsView.get()['help']?.();
+    return;
+  }
+  if (key === 'escape' && !event.altKey && !event.repeat) {
+    if (headerMenus.close(true)) {
+      event.preventDefault();
+    } else if (replayViewLocked()) {
+      event.preventDefault();
+      togglePlayback();
+    } else if (brushPopover.matches(':popover-open')) {
+      event.preventDefault();
+      brushPopover.hidePopover();
+    } else if (tool === 'paste') {
+      toggleTool('select');
+    } else if (!editing && !build.editing) {
+      firstCorner = null;
+      build.select([]);
+      status(tools[tool]);
+    }
+    return;
+  }
+  if (replayViewLocked() || editing || event.altKey) return;
+  const shortcut = { v: 'select', p: 'place', r: 'replace', e: 'erase', b: 'box', g: 'fill', i: 'pick' };
+  if (Object.hasOwn(shortcut, key) || ['f', 'delete', '/'].includes(key)) headerMenus.close(true);
+  if (shortcut[key]) toggleTool(shortcut[key]);
+  if (key === 'f') frame();
+  if (key === 'delete' && !build.editing && build.selection.size) actionsView.get()['delete-selection']?.();
+  if (key === '/') { event.preventDefault(); actionsView.get()['search-blocks']?.(); }
+});
+
+let compassOrientation;
+try {
+  viewport = new Viewport(byId('viewport'), build, catalog, {
+    click: clickScene,
+    hover,
+    fps: rate => {
+      const label = `${rate} FPS`;
+      fpsView.set(label);
+    },
+    orientation: quaternion => {
+      if (compassOrientation?.equals(quaternion)) return;
+      compassOrientation = quaternion.clone();
+      drawCompass(compass, quaternion, compassEndpoints);
+    },
+  });
+  viewportView.patch({ ready: true });
+} catch (error) {
+  viewportView.patch({ error: `无法启动 WebGL 2。${errorMessage(error)}` });
+  console.error(error);
+}
+applyAppearance();
+subscribeAppearance(() => viewport?.setTheme());
+observeScene();
+renderProjectTabs();
+updateReplayControls();
+updateScene();
+renderPalette();
+renderLanguages();
+renderPacks();
+renderMcp();
+
+// 首帧界面已排版完成，撤掉加载层（字体就位后再揭幕，避免字重跳动）。
+revealWhenReady();
+
+await guardWindowClose().catch(handleError);
+const restoringPacks = loadPacks();
+await registerFileDrop().catch(handleError);
+await restoringPacks;
+if (desktop) {
+  try {
+    const editor = {
+      projectInfo,
+      openProjects: () => projectTabs.map(project => ({ ...projectInfo(project), active: project === activeProject })),
+      access: () => mcpAccess,
+      importResourcePack: importMcpResourcePack,
+      editScene,
+      applyHistory,
+      copySelection,
+      startRecording,
+      stopRecording,
+      exportReplay,
+      getReplayExport,
+      newProject: ({ name, minecraft_version, data_version, discard_unsaved }) => projectAction(() => {
+        requireSavedProject(discard_unsaved);
+        const dataVersion = minecraft_version === undefined ? data_version : dataVersionFor(minecraft_version);
+        if (minecraft_version !== undefined && dataVersion === undefined) {
+          throw new Error('Choose a supported Minecraft Java release, e.g. 1.21.1.');
+        }
+        return newProject(name, dataVersion, true);
+      }),
+      openProject: openMcpProject,
+      saveProject: saveMcpProject,
+      exportStructure: (scene, format) => projectAction(async () => {
+        const { saved } = await writeStructure(scene, null, format, false, { preserveOrigin: false });
+        return saved;
+      }),
+      cameraInfo: () => viewport?.cameraInfo() ?? null,
+      setCamera: (position, target, projection) => {
+        if (!viewport) throw new Error('The viewport is unavailable.');
+        viewport.setCamera(position, target, projection);
+        focusPreset = DEFAULT_CAMERA_PRESET;
+        updateProjectionButtons();
+      },
+      setProjection: projection => {
+        if (!viewport) throw new Error('The viewport is unavailable.');
+        setProjection(projection);
+      },
+      frame: (preset, projection) => {
+        if (!viewport) throw new Error('The viewport is unavailable.');
+        frame(preset, projection);
+      },
+      capture: (width, options, maxEdge) => {
+        if (!viewport) throw new Error('The viewport is unavailable.');
+        return viewport.capture(width, options, maxEdge);
+      },
+      renderBlockStates: (states, followCamera) => {
+        if (!viewport) throw new Error('The viewport is unavailable.');
+        return modelPreview.renderBlockStates(catalog, states, viewport.blockPreviewCamera(followCamera));
+      },
+      packs: () => [...packs.values()].map(({ id, name, kind, data }) => ({ id, name, kind, loaded: Boolean(data) })),
+      catalog: () => catalog,
+      status,
+    };
+    receiveMcpStatus(await connectMcp(editorMcp(() => build, editor)));
+    if (mcp.error) mcp.error = `MCP 启动失败。${mcp.error}`;
+  } catch (error) { mcp = { url: '', error: errorMessage(error) }; }
+  renderMcp();
+}

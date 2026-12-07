@@ -1,8 +1,8 @@
 // Procedural tool calling: the procedure language, the ledger of parts, and what the build steps lay.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BimModel, anchorsOf, modelOf, partOf, restoreModel, serializeModel } from '../src/bim/model.js';
-import { OPS, applyStep, planStep } from '../src/bim/ops/index.js';
+import { BimModel, anchorsOf, modelOf, partOf, restoreModel, serializeModel } from '../src/bim/model.ts';
+import { OPS, applyStep, planStep } from '../src/bim/ops/index.ts';
 import { blockAt, build, catalog, plan, rowsOf, sceneOf } from './bim-catalog.mjs';
 
 const fill = (id, from, to, material, extra = {}) => ({ op: 'fill', ...(id ? { id } : {}), from, to, material, ...extra });

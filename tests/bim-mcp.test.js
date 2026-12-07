@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { editorMcp } from '../src/editor-mcp.js';
+import { editorMcp } from '../src/editor/editor-mcp.ts';
 import { blockAt, catalog, sceneOf } from './bim-catalog.mjs';
 
 const house = {

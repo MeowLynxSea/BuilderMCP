@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildGeometry } from '../src/model-geometry.js';
-import { BlockCatalog } from '../src/resource-pack.js';
-import { cellKey } from '../src/scene.js';
+import { buildGeometry } from '../src/rendering/model-geometry.ts';
+import { BlockCatalog } from '../src/packs/resource-pack.ts';
+import { cellKey } from '../src/core/scene.ts';
 
 const water = 'minecraft:water';
 const lava = 'minecraft:lava';

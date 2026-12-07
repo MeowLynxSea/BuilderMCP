@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three';
-import { CHUNK_SIZE, mergeChunkMesh } from '../src/chunk-mesh.js';
-import { Viewport } from '../src/viewport.js';
+import { CHUNK_SIZE, mergeChunkMesh } from '../src/rendering/chunk-mesh.ts';
+import { Viewport } from '../src/rendering/viewport.ts';
 
 function quad() {
   const geometry = new THREE.PlaneGeometry(1, 1).translate(0.5, 0.5, 1);

@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compileField, emitShapes } from '../src/bim/surface.js';
-import { SHAPES } from '../src/bim/shapes.js';
-import { evaluate } from '../src/bim/expression.js';
-import { anchorValue } from '../src/bim/model.js';
-import { expand, OPS, catalog } from '../src/bim/ops/index.js';
-import { fillPolygon } from '../src/bim/ops/common.js';
-import { createResolver } from '../src/bim/resolve.js';
+import { compileField, emitShapes } from '../src/bim/surface.ts';
+import { SHAPES } from '../src/bim/shapes.ts';
+import { evaluate } from '../src/bim/expression.ts';
+import { anchorValue } from '../src/bim/model.ts';
+import { expand, OPS, catalog } from '../src/bim/ops/index.ts';
+import { fillPolygon } from '../src/bim/ops/common.ts';
+import { createResolver } from '../src/bim/resolve.ts';
 import { blockAt, build, plan, sceneOf, statesOf } from './bim-catalog.mjs';
-import { stateKey } from '../src/scene.js';
+import { stateKey } from '../src/core/scene.ts';
 
 const describe = compiled => [...emitShapes(compiled)].map(({ pos, shape }) => [pos.join(','), SHAPES[shape]].map(part => typeof part === 'string' ? part : [part.kind, part.half, part.facing, part.shape].filter(Boolean).join('/')).join(':'));
 

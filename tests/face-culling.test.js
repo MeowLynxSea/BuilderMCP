@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildGeometry, faceNeighbors, modelOcclusion } from '../src/model-geometry.js';
-import { BlockCatalog } from '../src/resource-pack.js';
-import { cellKey } from '../src/scene.js';
-import { Viewport } from '../src/viewport.js';
+import { buildGeometry, faceNeighbors, modelOcclusion } from '../src/rendering/model-geometry.ts';
+import { BlockCatalog } from '../src/packs/resource-pack.ts';
+import { cellKey } from '../src/core/scene.ts';
+import { Viewport } from '../src/rendering/viewport.ts';
 
 const directionNames = ['down', 'up', 'north', 'south', 'west', 'east'];
 const sprite = 'test:block/panel';
