@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { ChangeEvent, FocusEvent, KeyboardEvent } from 'react';
 import { desktop } from '../editor/desktop.ts';
 import { actionsView, mcpView } from '../editor/editor-view.ts';
+import { mcpPrompt } from '../editor/mcp-prompt.ts';
 import mcpLimitSettings from '../mcp-limits.json';
 import { toast } from '../ui/ui.ts';
 import { Icon } from './Icon.tsx';
@@ -21,6 +22,7 @@ export function McpSettings({ hidden }: { hidden: boolean }) {
   const [limits, setLimits] = useState<Record<string, string>>({});
   const [localFeedback, setLocalFeedback] = useState<{ revision: number; error: boolean; message: string } | null>(null);
   const [copied, setCopied] = useState<number | null>(null);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
   const feedback = localFeedback?.revision === mcp.revision ? localFeedback : mcp.feedback;
   const description = copied === mcp.revision ? '已复制连接地址。' : mcp.description;
 
@@ -59,6 +61,14 @@ export function McpSettings({ hidden }: { hidden: boolean }) {
     } catch (error) { toast(String(error), true); }
   }
 
+  async function copyPrompt() {
+    try {
+      await navigator.clipboard.writeText(mcpPrompt(mcp.url));
+      setCopiedPrompt(true);
+      window.setTimeout(() => setCopiedPrompt(false), 2000);
+    } catch (error) { toast(String(error), true); }
+  }
+
   return <div className="st-inner" id="settings-mcp" role="tabpanel" data-panel="mcp" hidden={hidden}>
             <p className="notice" id="mcp-panel-status">{description}</p>
             <div className="field">
@@ -67,6 +77,10 @@ export function McpSettings({ hidden }: { hidden: boolean }) {
                 <input className="input mono" id="mcp-address" value={mcp.url} readOnly aria-label="Streamable HTTP 地址" />
                 <button className="btn" id="copy-mcp" disabled={!mcp.online} onClick={copyAddress}><Icon name="copy" />复制地址</button>
               </div>
+            </div>
+            <div className="field">
+              <button className="btn" id="copy-mcp-prompt" type="button" onClick={copyPrompt}><Icon name="copy" />{copiedPrompt ? '已复制提示词' : '复制提示词'}</button>
+              <span className="hint">把这段提示词发给 AI 助手，它会自己把 MCP 客户端配置好。</span>
             </div>
             <form id="mcp-port-form" className="field" hidden={!desktop} onSubmit={event => event.preventDefault()}>
               <label htmlFor="mcp-port">本机端口</label>

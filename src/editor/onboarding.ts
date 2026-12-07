@@ -20,6 +20,8 @@ export interface TourStep {
   items?: string[];
   /** 快捷键标签，渲染成键帽。 */
   keys?: string[];
+  /** 这一步是提示词卡片：展示可复制的 MCP 配置提示词。 */
+  prompt?: boolean;
 }
 
 export const TOUR_STEPS: TourStep[] = [
@@ -45,6 +47,18 @@ export const TOUR_STEPS: TourStep[] = [
     target: '.library',
     placement: 'right',
     items: ['按 / 快速聚焦搜索框', '勾选「高亮」可以在场景里定位同名方块'],
+  },
+  {
+    id: 'jar',
+    title: '找到原版 Jar',
+    body: '方块库默认是空的。导入原版客户端 Jar，就能带上全部原版方块、模型和材质。',
+    target: '#pack-manager',
+    placement: 'right',
+    items: [
+      '打开 PCL 或 HMCL，进游戏安装目录',
+      '进 versions 文件夹，进对应版本的目录，选那个 .jar',
+      '也可以直接选模组的 .jar，模组自带的方块会一起进来',
+    ],
   },
   {
     id: 'tools',
@@ -84,9 +98,16 @@ export const TOUR_STEPS: TourStep[] = [
     placement: 'top',
   },
   {
+    id: 'prompt',
+    title: '复制提示词给 AI 助手',
+    body: '不想自己改配置？复制下面这段提示词发给助手，它会自己把 MCP 接上。',
+    placement: 'center',
+    prompt: true,
+  },
+  {
     id: 'tools-menu',
-    title: '资源包与快捷键',
-    body: '工具菜单里可以导入资源包，给方块库补上模组方块；也能随时调出完整的快捷键表。画布右下角的问号按钮同样能打开它。',
+    title: '更多入口',
+    body: '工具菜单里可以打开 MCP 设置、管理资源包、录制与回放操作；画布右下角的问号按钮随时调出完整快捷键表。',
     target: '#tools-menu-button',
     placement: 'bottom',
     keys: ['F1'],

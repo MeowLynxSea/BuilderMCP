@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
-import { actionsView, onboardingView } from '../editor/editor-view.ts';
+import { actionsView, mcpView, onboardingView } from '../editor/editor-view.ts';
+import { mcpPrompt } from '../editor/mcp-prompt.ts';
 import { TOUR_STEPS } from '../editor/onboarding.ts';
 import type { TourPlacement } from '../editor/onboarding.ts';
 import { Icon } from './Icon.tsx';
@@ -94,12 +95,15 @@ function placeCard(anchor: Rect, card: { width: number; height: number }, placem
 export function Onboarding() {
   const { open, step } = onboardingView.useValue();
   const actions = actionsView.useValue();
+  const mcp = mcpView.useValue();
   const rootRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<{ spot: Rect | null; card: Rect } | null>(null);
+  const [copied, setCopied] = useState(false);
   const index = Math.min(Math.max(step, 0), TOUR_STEPS.length - 1);
   const current = TOUR_STEPS[index];
   const last = TOUR_STEPS.length - 1;
+  const prompt = current.prompt ? mcpPrompt(mcp.url) : '';
 
   useLayoutEffect(() => {
     if (!open) { setLayout(null); return; }
@@ -131,10 +135,19 @@ export function Onboarding() {
 
   function go(next: number) {
     onboardingView.patch({ step: Math.min(Math.max(next, 0), last) });
+    setCopied(false);
   }
 
   function close() {
     actions['onboarding-finish']?.();
+  }
+
+  async function copyPrompt() {
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch (error) { /* 剪贴板不可用时保持原样，不打断引导。 */ }
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -159,6 +172,10 @@ export function Onboarding() {
         <p className="tour-body">{current.body}</p>
         {current.items && <ul className="tour-list">{current.items.map(item => <li key={item}>{item}</li>)}</ul>}
         {current.keys && <div className="tour-keys">{current.keys.map(key => <kbd className="key" key={key}>{key}</kbd>)}</div>}
+        {current.prompt && <div className="tour-prompt">
+          <pre className="tour-prompt-text">{prompt}</pre>
+          <button type="button" className="btn" onClick={copyPrompt}><Icon name="copy" />{copied ? '已复制' : '复制提示词'}</button>
+        </div>}
         <div className="tour-dots">
           {TOUR_STEPS.map((entry, dot) => <button type="button" key={entry.id} className={`tour-dot${dot === index ? ' active' : ''}`}
             onClick={() => go(dot)} aria-label={`第 ${dot + 1} 步：${entry.title}`} aria-current={dot === index}></button>)}
