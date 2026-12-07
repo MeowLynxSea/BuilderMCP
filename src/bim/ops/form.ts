@@ -7,7 +7,7 @@ import { clamp, lerp, sampleCurve } from '../math.ts';
 import { FULL, SLAB_BOTTOM } from '../shapes.ts';
 import { compileField, emitShapes } from '../surface.ts';
 import { picker } from '../materials.ts';
-import { boxOfPoints, boxOver, cell, compiled, coordinate, count, direction, extentOf, footprint, HORIZONTAL, planAt, pointBounds, positive, railMaterial, unionBox } from './common.ts';
+import { boxOfPoints, boxOver, cell, compiled, coordinate, count, direction, extentOf, footprint, HORIZONTAL, MATERIAL_DESCRIPTION, planAt, pointBounds, positive, railMaterial, unionBox } from './common.ts';
 import type { Compiled, CompiledOptions } from './common.ts';
 import type { BlockState, EmittedShape, Step, StepArgs, SurfaceField } from '../types.ts';
 
@@ -21,7 +21,7 @@ type Picker = (x: number, y: number, z: number) => BlockState;
 type PlanDistance = (px: number, pz: number) => number;
 
 const LEVEL = { type: 'scalar', description: 'Y of the lowest row. "@level:NAME" refers to a named level.' };
-const MATERIAL = { type: 'material', description: 'Block ID, state object, list of them, or a { block: weight } mix.' };
+const MATERIAL = { type: 'material', description: MATERIAL_DESCRIPTION };
 const DETAIL = { type: '2|4|6', default: '4', description: 'Samples per block edge for the surface compiler. 6 is smoother and slower.' };
 const THICKNESS = { type: 'scalar', default: 1, description: 'Thickness of the shell in blocks, measured across the surface.' };
 const detailOf = (args: StepArgs) => Number(args.detail ?? 4);

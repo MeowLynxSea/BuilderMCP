@@ -4,11 +4,11 @@
 import { fbm2, noise2 } from '../math.ts';
 import { classify, isFullCube, picker } from '../materials.ts';
 import { createResolver } from '../resolve.ts';
-import { boxOf, boxOfPoints, cell, cellsOf, coordinate, count, expand, fraction, integerOf, matches, namesOf, plan, planOnly, positive, shown } from './common.ts';
+import { boxOf, boxOfPoints, cell, cellsOf, coordinate, count, expand, fraction, integerOf, matches, MATERIAL_DESCRIPTION, namesOf, plan, planOnly, positive, shown } from './common.ts';
 import type { ArgSpec, BlockState, Box, Step } from '../types.ts';
 
 const LEVEL: ArgSpec = { type: 'scalar', description: 'Y. "@level:NAME" refers to a named level.' };
-const MATERIAL: ArgSpec = { type: 'material', description: 'Block ID, state object, list of them, or a { block: weight } mix.' };
+const MATERIAL: ArgSpec = { type: 'material', description: MATERIAL_DESCRIPTION };
 const NAME = /^[A-Za-z0-9_-]+$/;
 const FACES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 const SEE_THROUGH = /glass|leaves|ice$|tinted|resin|cactus/;
@@ -75,10 +75,10 @@ const terrain: Step = {
     height: { type: 'string', raw: true, description: 'Expression for the surface Y in x, z, u, v and y, before the noise: "= y + 4 * v * v".' },
     noise: { type: 'any', description: 'Relief around it: { amplitude, scale, octaves }. true for amplitude 6 over 24 cells with 4 octaves.' },
     thickness: { type: 'integer', default: 6, description: 'Rows of ground written under the surface. Nothing below them is touched.' },
-    layers: { type: 'any', description: '{ surface, filler, deep, filler_depth }. Defaults: grass_block over 3 rows of dirt over stone.' },
-    cliff: { type: 'material', description: 'Takes the place of the surface where the ground steps by two blocks or more.' },
+    layers: { type: 'any', description: '{ surface, filler, deep, filler_depth }. Defaults: grass_block over 3 rows of dirt over stone. Each layer takes a material or a mix; a mix is drawn per cell, so a mixed ground comes out speckled.' },
+    cliff: { type: 'material', description: 'Takes the place of the surface where the ground steps by two blocks or more. A mix is drawn per cell, so a mixed cliff comes out speckled.' },
     water: { type: 'scalar', description: 'Sea level Y: the top row of the water. Air up to here becomes water, and ground level with it or just above takes the beach material.' },
-    beach: { type: 'material', description: 'Surface material under and beside water. Default sand.' },
+    beach: { type: 'material', description: 'Surface material under and beside water. Default sand. A mix is drawn per cell, so a mixed shore comes out speckled.' },
     clear: { type: 'boolean', default: false, description: 'Also remove whatever stands above the surface, up to the highest point of the ground.' },
     seed: { type: 'integer', description: 'Seed of the noise. Default: the call’s seed.' },
   },

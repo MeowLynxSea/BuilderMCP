@@ -4,7 +4,7 @@
 import { SLAB_BOTTOM, SLAB_TOP, stairId, WALL_POST } from '../shapes.ts';
 import { OPPOSITE } from '../math.ts';
 import { picker } from '../materials.ts';
-import { boxOver, cell, coordinate, count, direction, fillPolygon, footprint, HORIZONTAL, lineRuns, nameOfVector, planAt, planOnly, railMaterial, shown, wallRun, type WallCell } from './common.ts';
+import { boxOver, cell, coordinate, count, direction, fillPolygon, footprint, HORIZONTAL, lineRuns, MATERIAL_DESCRIPTION, nameOfVector, planAt, planOnly, railMaterial, shown, wallRun, type WallCell } from './common.ts';
 import type { BlockState, Box, Ctx, Emit, Facing, Refs, StateSpec, Step, StepArgs } from '../types.ts';
 
 /** One block state chosen per cell: what a material mix resolves to. */
@@ -84,7 +84,7 @@ interface ColonnadeArch {
 }
 
 const LEVEL = { type: 'scalar', description: 'Y of the lowest row. "@level:NAME" refers to a named level.' };
-const MATERIAL = { type: 'material', description: 'Block ID, state object, list of them, or a { block: weight } mix.' };
+const MATERIAL = { type: 'material', description: MATERIAL_DESCRIPTION };
 const OPENINGS = { type: 'any', description: 'A number places a door at that distance from the wall start. An object is { at, width, height, sill, arch, kind, frame, glass, door, facing }.' };
 const OPENING_FIELDS = ['at', 'width', 'height', 'sill', 'arch', 'kind', 'frame', 'glass', 'door', 'facing', 'side'];
 const ARCHES = ['flat', 'round', 'pointed', 'corbel'];
@@ -451,8 +451,8 @@ const floor: Step = {
     y: { ...LEVEL, required: true, description: 'Y of the walking surface.' },
     thickness: { type: 'integer', default: 1, description: 'Rows, counted downward from y.' },
     material: { ...MATERIAL, required: true },
-    fill: { type: 'material', description: 'Material of the rows below the surface.' },
-    pattern: { type: 'plain|checker|stripes|planks|grid|border', default: 'plain', description: 'checker and stripes alternate material and accent; planks picks from the material mix per plank; grid draws accent lines every spacing cells; border rings the edge with accent.' },
+    fill: { type: 'material', description: 'Material of the rows below the surface. A mix is drawn per cell, so those rows come out speckled.' },
+    pattern: { type: 'plain|checker|stripes|planks|grid|border', default: 'plain', description: 'checker and stripes alternate material and accent; planks picks from the material mix per plank, which groups a mix into planks instead of one block per cell; grid draws accent lines every spacing cells; border rings the edge with accent.' },
     accent: MATERIAL,
     axis: { type: 'x|z', default: 'x', description: 'Direction stripes or planks run.' },
     spacing: { type: 'integer', default: 4, description: 'Grid line spacing or plank length.' },

@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { editorMcp } from '../src/editor/editor-mcp.ts';
+import specification from '../src/mcp-tools.json' with { type: 'json' };
 import { blockAt, catalog, sceneOf } from './bim-catalog.mjs';
+
+test('the tools warn that a weighted material mix is drawn per cell', () => {
+  const description = name => specification.tools.find(tool => tool.name === name).description;
+  assert.match(description('build'), /mix is drawn per cell/);
+  assert.match(description('build'), /speckled/);
+  assert.match(description('list_build_steps'), /speckled/);
+});
 
 test('default budgets allow repeated build writes above 300,000 and ASCII views above 12,000 cells', async () => {
   const scene = sceneOf();
@@ -47,7 +55,12 @@ test('the BIM tools publish the step library, build a procedure as one change, a
   assert.ok(loops.syntax.repeat.includes('round'));
   const walls = await call('list_build_steps', { section: 'steps.walls' });
   assert.deepEqual(walls.steps.map(step => step.op), ['wall', 'walls']);
-  assert.deepEqual((({ op, args }) => ({ op, material: args.material }))(await call('list_build_steps', { op: 'fill' })), { op: 'fill', material: { type: 'material', required: true, description: 'Block ID, state object, list of them, or a { block: weight } mix.' } });
+  const fill = await call('list_build_steps', { op: 'fill' });
+  assert.deepEqual([fill.op, fill.args.material.type, fill.args.material.required], ['fill', 'material', true]);
+  // A mix is drawn per cell, so the library warns that a mixed surface comes out speckled.
+  assert.match(fill.args.material.description, /mix is drawn per cell/);
+  assert.match(fill.args.material.description, /speckled/);
+  assert.match((await call('list_build_steps', { section: 'materials' })).syntax.materials, /mix is drawn per cell.*speckled/);
   await assert.rejects(call('list_build_steps', { op: 'flor' }), /There is no build step "flor"\. Steps: levels, grid, terrain/);
   await assert.rejects(call('list_build_steps', { section: 'steps.nowhere' }), /There is no section "steps.nowhere"/);
   await assert.rejects(call('list_build_steps', { section: 'steps.walls', op: 'wall' }), /not both/);

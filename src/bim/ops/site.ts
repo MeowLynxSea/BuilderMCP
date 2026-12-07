@@ -17,7 +17,7 @@ const gradeSite: Step = {
     to: { type: 'plan', required: true, description: 'Opposite inclusive corner [x, z] or [x, y, z]. Can be a part reference such as @floor.max.' },
     y: { type: 'integer', required: true, description: 'Y of the top block after grading. Everything above this row in the footprint is cut.' },
     base: { type: 'integer', description: 'Lowest row to fill in empty columns. By default empty columns receive just the surface row. Existing columns fill from their highest block at or below y.' },
-    material: { type: 'material', default: 'dirt', description: 'Material used only for new fill. Existing blocks at or below the target are kept.' },
+    material: { type: 'material', default: 'dirt', description: 'Material used only for new fill. Existing blocks at or below the target are kept. A mix is drawn per cell, so a mixed fill comes out speckled.' },
   },
   plan(args, ctx) {
     const [ax, az] = plan(args.from, 'grade_site.from');
@@ -132,7 +132,7 @@ const importHeightmap: Step = {
     scale: { type: 'scalar', default: 1, description: 'Positive vertical multiplier (e.g. meters to blocks).' },
     thickness: { type: 'integer', default: 6, description: 'Number of blocks per column including the surface, unless base is given.' },
     base: { type: 'integer', description: 'Fixed lowest written Y, inclusive, instead of thickness. Must not be above any sampled surface.' },
-    layers: { type: 'any', description: '{ surface, filler, deep, filler_depth }. Defaults: grass_block over 3 dirt rows over stone.' },
+    layers: { type: 'any', description: '{ surface, filler, deep, filler_depth }. Defaults: grass_block over 3 dirt rows over stone. Each layer takes a material or a mix; a mix is drawn per cell, so a mixed ground comes out speckled.' },
   },
   plan(args, ctx) {
     const sources = [args.heights, args.dem, args.contours].filter(source => source !== undefined);

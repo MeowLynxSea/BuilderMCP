@@ -12,6 +12,12 @@ const HORIZONTAL: Record<Facing, [number, number]> = { north: [0, -1], east: [1,
 const NAME_OF: Record<string, string> = { '0,-1': 'north', '1,0': 'east', '0,1': 'south', '-1,0': 'west' };
 const ALIASES: Record<string, Facing> = { n: 'north', e: 'east', s: 'south', w: 'west' };
 export const shown = (value: unknown): string => JSON.stringify(value);
+
+/**
+ * How a material argument is described to MCP clients. A mix is drawn per cell,
+ * so the warning belongs here: a surface of mixed blocks comes out speckled.
+ */
+export const MATERIAL_DESCRIPTION = 'Block ID, state object, list of them, or a { block: weight } mix. A mix is drawn per cell, so a surface of mixed blocks comes out speckled and blotchy, not clean: give one block for a plain surface, and keep a mix for accents or for blocks that are clearly different from each other.';
 const TEMPLATE = /^\{\{([^{}]+)\}\}$/;
 // Digits, brackets and operators only, as in "0 * 40 + 20" once its templates are filled in.
 const ARITHMETIC = /^[\d\s.+\-*/%^()]*[\d)]$/;
