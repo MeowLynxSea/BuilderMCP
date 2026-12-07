@@ -106,7 +106,7 @@ export function syntax(): Record<string, string> {
     id: 'Names the step a part: letters, digits, "_" and "-". A repeated step needs a variable in its id, as "floor_{{i}}". Parts can be counted from, rebuilt with only, and removed with edit_model.',
     expressions: 'A string that starts with "=" or "@", or that is left with only arithmetic once its {{ … }} are filled in, is worked out: + - * / % ^, parentheses, min, max, abs, round, floor, ceil, sqrt, sign, clamp, sin, cos, atan2, hypot and pi, loop variables, "@part.anchor", "@level:NAME" and "@grid:LABEL". "{{ expression }}" inside other text puts its value in place.',
     anchors: 'Every part has min, max, size, center, mid, top_center, min_xz, max_xz and center_xz as points, bottom_y and top_y, and width, height and depth as numbers. A point gives a component as center_x or top_center_z. Some steps add their own, such as walls.door, the cell a door stands on; build lists them with the part.',
-    materials: 'A material is a block ID such as "oak_planks", a state object { name, properties }, a list of them, or a { block: weight } mix. Steps that shape a surface take a family: oak_planks provides oak_stairs and oak_slab as well.',
+    materials: 'A material is a block ID such as "oak_planks", a state string such as "dark_oak_leaves[persistent=true]", a state object { name, properties }, a list of them, or a { block: weight } mix. Property values are strings. Steps that shape a surface take a family: oak_planks provides oak_stairs and oak_slab as well.',
     datums: 'levels names storeys, for "@level:L2 + 1". grid names axes: x axes are numbered 1, 2… and z axes lettered A, B… unless labelled. Both last for the session and can be counted from in any later procedure.',
   };
 }

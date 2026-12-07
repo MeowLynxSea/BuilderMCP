@@ -4,7 +4,7 @@
 // material. Everything is checked against the block catalog while planning.
 
 import { FULL, SHAPES, SLAB_BOTTOM, SLAB_TOP } from './shapes.ts';
-import { stateKey } from '../core/scene.ts';
+import { stateKey, stateOf, validateStateProperties } from '../core/scene.ts';
 import type { BlockState, Catalog, Family, Materials, MixEntry, ShapeStates, StateSpec } from './types.ts';
 
 const WOODS = 'oak|spruce|birch|jungle|acacia|dark_oak|mangrove|cherry|pale_oak|bamboo|crimson|warped';
@@ -72,26 +72,15 @@ export function createMaterials(catalog: Catalog): Materials {
     const options = optionsOf(name);
     return !options || PROPERTY_SIGNATURE[kind].every(key => options[key]);
   };
-  const base = (input: string, label: string) => {
-    const name = withNamespace(input);
-    if (!known(name)) throw new Error(`Unknown block "${name}" for ${label}. Search for it with search_palette.`);
-    return catalog.state(name);
-  };
-  const exact = (input: StateSpec, label: string) => {
-    const name = withNamespace(input.name);
-    if (!known(name)) throw new Error(`Unknown block "${name}" for ${label}. Search for it with search_palette.`);
-    const options = optionsOf(name);
-    for (const [key, value] of Object.entries(input.properties ?? {})) {
-      const allowed = options?.[key];
-      if (options && (!allowed || !allowed.includes(value))) {
-        throw new Error(`Block ${name} has no state ${key}=${value} for ${label}. Allowed: ${Object.keys(options).map(property => `${property}=${(options[property] ?? []).join('/')}`).join(', ')}.`);
-      }
-    }
-    return catalog.state({ name, properties: input.properties });
+  const exact = (input: string | StateSpec, label: string) => {
+    const state = stateOf(input);
+    if (!known(state.name)) throw new Error(`Unknown block "${state.name}" for ${label}. Search for it with search_palette.`);
+    validateStateProperties(state, optionsOf(state.name), label);
+    return catalog.state(state);
   };
 
   function resolve(spec: unknown, label = 'material'): MixEntry[] {
-    const single = (input: string | StateSpec) => (typeof input === 'string' ? base(input, label) : exact(input, label));
+    const single = (input: string | StateSpec) => exact(input, label);
     if (typeof spec === 'string') return [{ state: single(spec), weight: 1 }];
     if (spec && typeof (spec as { name?: unknown }).name === 'string') {
       return [{ state: single(spec as StateSpec), weight: 1 }];
@@ -103,14 +92,14 @@ export function createMaterials(catalog: Catalog): Materials {
     } else if (spec && typeof spec === 'object') {
       const entries = Object.entries(spec);
       if (entries.length && entries.every(([, weight]) => typeof weight === 'number' && weight > 0)) {
-        return entries.map(([name, weight]) => ({ state: base(name, label), weight: weight as number }));
+        return entries.map(([name, weight]) => ({ state: exact(name, label), weight: weight as number }));
       }
     }
     throw new Error(`${label} must be a block ID, a state object, a list of them, or a { block: weight } map.`);
   }
 
   function family(input: string | StateSpec): Family {
-    const name = typeof input === 'string' ? input : input.name;
+    const { name } = stateOf(input);
     let result = families.get(name);
     if (result) return result;
     const id = withNamespace(name);
@@ -140,7 +129,7 @@ export function createMaterials(catalog: Catalog): Materials {
       return allowed === undefined || allowed.includes(value);
     })) });
     const states: (BlockState | null)[] = [];
-    states[FULL] = base(fam.base, 'material');
+    states[FULL] = exact(fam.base, 'material');
     states[SLAB_BOTTOM] = fam.slab ? pick(fam.slab, { type: 'bottom' }) : states[FULL];
     states[SLAB_TOP] = fam.slab ? pick(fam.slab, { type: 'top' }) : states[FULL];
     for (const [index, shape] of SHAPES.entries()) {
@@ -150,12 +139,9 @@ export function createMaterials(catalog: Catalog): Materials {
     return { family: fam, states, slab: Boolean(fam.slab), stairs: Boolean(fam.stairs), wall: Boolean(fam.wall) };
   }
 
-  /** A state with whichever of the given properties the block has, for details such as persistent leaves or a log's axis. */
   function detail(input: string | StateSpec, properties?: Record<string, string>, label = 'material'): BlockState {
-    const name = withNamespace(typeof input === 'string' ? input : input.name);
-    if (!known(name)) throw new Error(`Unknown block "${name}" for ${label}. Search for it with search_palette.`);
-    const options = optionsOf(name);
-    return catalog.state({ name, properties: Object.fromEntries(Object.entries(properties ?? {}).filter(([key, value]) => !options || options[key]?.includes(value))) });
+    const state = stateOf(input);
+    return exact({ name: state.name, properties: { ...properties, ...state.properties } }, label);
   }
 
   function relational(state: BlockState | null): boolean {

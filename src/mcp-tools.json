@@ -6,7 +6,7 @@
     "discard": { "type": "boolean", "default": false, "description": "Allow replacing the scene if it contains unsaved edits." },
     "size": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "integer", "minimum": 1, "maximum": 1000000 }, "description": "Width, height and depth in blocks." },
     "state": { "anyOf": [
-      { "type": "string", "description": "Block resource ID, e.g. minecraft:stone_bricks." },
+      { "type": "string", "description": "Block resource ID, optionally with properties, e.g. minecraft:dark_oak_leaves[persistent=true]." },
       { "type": "object", "required": ["name"], "additionalProperties": false, "properties": {
         "name": { "type": "string" }, "properties": { "type": "object", "additionalProperties": { "type": "string" } }
       } }

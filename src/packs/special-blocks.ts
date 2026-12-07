@@ -51,6 +51,9 @@ export function specialBlockProperties(name: string): Record<string, string[]> {
   if (path === 'light') return { level: [...rotations].reverse(), waterlogged: ['false', 'true'] };
   if (path === 'barrier') return { waterlogged: ['false', 'true'] };
   if (path === 'jigsaw') return { orientation: JIGSAW_ORIENTATIONS };
+  if (/^(oak|spruce|birch|jungle|acacia|dark_oak|mangrove|cherry|pale_oak|azalea|flowering_azalea)_leaves$/.test(path)) {
+    return { distance: ['7', '1', '2', '3', '4', '5', '6'], persistent: ['false', 'true'], waterlogged: ['false', 'true'] };
+  }
   return {};
 }
 

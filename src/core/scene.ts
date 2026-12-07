@@ -64,7 +64,16 @@ export const cellKey = ([x, y, z]: readonly number[]) => `${x},${y},${z}`;
 export const samePoint = (a: readonly number[], b: readonly number[]) => a.every((n, i) => n === b[i]);
 
 export function stateOf(input: unknown): BlockState {
-  if (typeof input === 'string') input = { name: input };
+  if (typeof input === 'string') {
+    if (input.includes('[') || input.includes(']')) {
+      const match = /^([^\[\]]+)\[([^\[\]]+)\]$/.exec(input);
+      const entries = match?.[2].split(',').map(pair => pair.split('=').map(part => part.trim()));
+      if (!entries || entries.some(pair => pair.length !== 2 || !pair[0] || !pair[1]) || new Set(entries.map(([key]) => key)).size !== entries.length) {
+        throw new Error(`无效的方块状态：${input}。使用 block_id[key=value] 或 { name, properties }。`);
+      }
+      input = { name: match![1], properties: Object.fromEntries(entries) };
+    } else input = { name: input };
+  }
   if (!input || typeof input !== 'object' || !('name' in input) || typeof input.name !== 'string') throw new Error('方块需要一个资源 ID。');
   const name = input.name.includes(':') ? input.name : `minecraft:${input.name}`;
   if (!resourceId.test(name) || name.length > 256) throw new Error(`无效的方块 ID：${name}`);
@@ -79,6 +88,16 @@ export function stateOf(input: unknown): BlockState {
     }
   }
   return entries.length ? { name, properties: Object.fromEntries<string>(entries) } : { name };
+}
+
+export function validateStateProperties(state: BlockState, options: Record<string, string[]> | null | undefined, label: string): void {
+  if (!options) return;
+  for (const [key, value] of Object.entries(state.properties ?? {})) {
+    if (Object.hasOwn(options, key) && options[key].includes(value)) continue;
+    const allowed = Object.entries(options).map(([property, values]) => `${property}=${values.join('/')}`).join(', ');
+    const hint = allowed ? `Allowed: ${allowed}.` : 'The loaded catalog lists no state properties for this block.';
+    throw new Error(`Block ${state.name} has no state ${key}=${value} for ${label}. ${hint} See search_palette.`);
+  }
 }
 
 // One key for a state however its properties are ordered, as a planned state and the placed one may differ in that.

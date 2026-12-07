@@ -4,11 +4,50 @@ import { strToU8, zipSync } from 'fflate';
 import { BlockCatalog, loadArchive } from '../src/packs/resource-pack.ts';
 import { buildGeometry } from '../src/rendering/model-geometry.ts';
 import { BuildScene, emptyProject } from '../src/core/scene.ts';
+import { editorMcp } from '../src/editor/editor-mcp.ts';
 import { textureFrameAt, textureTimeline } from '../src/rendering/texture-animation.ts';
 
 function archive(entries) {
   return zipSync(Object.fromEntries(Object.entries(entries).map(([path, value]) => [path, strToU8(typeof value === 'string' ? value : JSON.stringify(value))])));
 }
+
+test('MCP validates leaf states even when the resource pack does not model them', async () => {
+  const definition = { variants: { '': { model: 'minecraft:block/dark_oak_leaves' } } };
+  const pack = await loadArchive(archive({
+    'assets/minecraft/blockstates/dark_oak_leaves.json': definition,
+    'assets/minecraft/blockstates/dark_oak_log.json': { variants: { 'axis=y': { model: 'minecraft:block/dark_oak_log' } } },
+    'assets/example/blockstates/canopy.json': definition,
+  }));
+  const catalog = new BlockCatalog([pack]);
+  const scene = new BuildScene(emptyProject());
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  const palette = (await call('search_palette', { query: 'dark_oak_leaves' })).items[0];
+  assert.deepEqual(palette.properties.persistent, ['false', 'true']);
+  assert.equal(palette.state.properties.distance, '7');
+
+  const leaves = 'minecraft:dark_oak_leaves';
+  const pos = [0, 0, 0];
+  await call('set_blocks', { blocks: [{ pos, state: `${leaves}[persistent=true,distance=3]` }] });
+  await call('fill_box', { from: [1, 0, 0], to: [1, 0, 0], state: { name: leaves, properties: { persistent: 'true' } } });
+  const fill = material => call('build', { procedure: { steps: [{ op: 'fill', from: [2, 0, 0], to: [2, 0, 0], material }] } });
+  await fill(`${leaves}[persistent=true]`);
+  const tree = canopy => call('build', { procedure: { steps: [{ op: 'tree', kind: 'dark_oak', at: [10, 0], y: 1, leaves: canopy }] } });
+  await tree();
+  const written = (await call('list_blocks', { limit: 100 })).items.filter(block => block.state.name === leaves);
+  assert.ok(written.length > 3);
+  assert.ok(written.every(block => block.state.properties.persistent === 'true'));
+  assert.equal(scene.blocks.get('0,0,0').state.properties.distance, '3');
+
+  const revision = scene.revision;
+  const invalid = `${leaves}[persistent=maybe]`;
+  const error = /has no state persistent=maybe.*persistent=false\/true/;
+  await assert.rejects(call('set_blocks', { blocks: [{ pos, state: invalid }] }), error);
+  await assert.rejects(call('fill_box', { from: pos, to: pos, state: invalid }), error);
+  await assert.rejects(fill(invalid), error);
+  await assert.rejects(tree('example:canopy'), /tree leaves.*catalog lists no state properties/);
+  await assert.rejects(fill(`${leaves}[persistent=true,persistent=false]`), /block_id\[key=value\]/);
+  assert.equal(scene.revision, revision);
+});
 
 test('the missing block is available to render without populating the empty project or catalog', async () => {
   const catalog = new BlockCatalog();

@@ -1,4 +1,4 @@
-import { boundsOf, boxBetween, inBox, point, stateKey } from '../core/scene.ts';
+import { boundsOf, boxBetween, inBox, point, stateKey, stateOf, validateStateProperties } from '../core/scene.ts';
 import type { BuildScene, Position } from '../core/scene.ts';
 import { blockEntityOf } from '../core/block-entities.ts';
 import { analyze } from '../bim/analyze.ts';
@@ -88,6 +88,12 @@ function page(items: unknown[], offset = 0, limit: number | undefined, maximum: 
   return { total: items.length, offset, items: items.slice(offset, offset + limit), nextOffset: offset + limit < items.length ? offset + limit : null };
 }
 
+function placementState(catalog: BlockCatalog, input: unknown, label: string) {
+  const state = stateOf(input);
+  if (catalog.blocks?.has(state.name)) validateStateProperties(state, catalog.stateProperties(state.name), label);
+  return catalog.state(state);
+}
+
 export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
   const handlers: Record<string, McpHandler> = {
     get_scene: (_, scene) => ({
@@ -134,12 +140,12 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
     set_blocks: async ({ blocks }, scene, { setBlocks }) => {
       if (!Array.isArray(blocks) || blocks.length > setBlocks) throw new Error(`Provide a blocks array with up to ${setBlocks.toLocaleString('en-US')} entries.`);
       const catalog = editor.catalog();
-      const changes = await scene.setBlocks(blocks, state => catalog.state(state));
+      const changes = await scene.setBlocks(blocks, state => placementState(catalog, state, 'set_blocks'));
       return { changes, blockCount: scene.blocks.size };
     },
     fill_box: async ({ from, to, state, hollow = false }, scene, { fillVolume }) => {
       if (typeof hollow !== 'boolean') throw new Error('hollow must be a boolean.');
-      return { changes: await scene.fillBox(from, to, editor.catalog().state(state), hollow, undefined, fillVolume), blockCount: scene.blocks.size };
+      return { changes: await scene.fillBox(from, to, placementState(editor.catalog(), state, 'fill_box'), hollow, undefined, fillVolume), blockCount: scene.blocks.size };
     },
     remove_box: async ({ from, to }, scene) => ({ changes: await scene.removeBox(from, to), blockCount: scene.blocks.size }),
     select_box: ({ from, to }, scene) => ({ count: scene.selectBox(from, to), bounds: boundsOf(scene.selected) }),
