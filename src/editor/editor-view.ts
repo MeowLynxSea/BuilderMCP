@@ -206,6 +206,8 @@ export interface ViewportView {
   hasBrush: boolean;
   projection: string;
   grid: boolean;
+  hasSitePlan: boolean;
+  sitePlan: boolean;
   ready: boolean;
   error: string;
 }
@@ -311,7 +313,7 @@ export const sceneView = viewState<SceneView>({
 export const selectionView = viewState<SelectionView>({ selected: [], properties: [] });
 export const entityView = viewState<EntityView>({ revision: 0 });
 export const entityOptionsView = viewState<EntityOptionsView>({ patterns: [], lootTables: [] });
-export const viewportView = viewState<ViewportView>({ tool: 'select', hasBrush: false, projection: 'perspective', grid: true, ready: false, error: '' });
+export const viewportView = viewState<ViewportView>({ tool: 'select', hasBrush: false, projection: 'perspective', grid: true, hasSitePlan: false, sitePlan: false, ready: false, error: '' });
 export const replayView = viewState<ReplayView>({ recording: false, locked: false, canRecord: false, canReplay: false, replayLabel: '回放操作' });
 export const statusView = viewState<StatusView>({ message: '就绪', busy: false });
 export const cursorView = viewState<Position | null>(null);

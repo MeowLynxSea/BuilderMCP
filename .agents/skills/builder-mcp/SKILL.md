@@ -25,6 +25,8 @@ description: 用方块工坊的 Builder MCP 搭建、编辑、检查或导出 Mi
 
 ## 程序化搭建
 
+- 大型工程可用 `site_plan` 管理总图。`{}` 默认列表，用 `offset`、`limit` 分页。`{"action":"get","id":"road"}` 查单区，`add` / `update` 传完整的 `region`，`remove` 传 `id`，`set` 传 `{ "plan": { "regions": [...] } }` 整体替换，`clear` 清除。区域用 `id`、`from`、`to`、`rule` 定义，可选 `shape`（`box`、`cylinder`、`ellipsoid`）。`reserve` 只允许 `allow_parts` 中的 `build` 步骤 ID，`keep_clear` 保留净空，`preserve` 保护方块，`guide` 仅供参考。覆盖层由编辑器工具栏控制。
+
 - 整座建筑用 `build` 一次提交多步，不要逐块摆放。`list_build_steps {}` 只返回目录，按目录里的 id 逐节读取，如 `{"section":"procedure"}` 读程序语法、`{"section":"steps.walls"}` 读墙的步骤；也可传 `{"op":"walls"}` 查单个步骤的参数。程序是 `{"procedure":{"steps":[…]}}`，每步形如 `{"op":"walls","id":"shell",…}`；`repeat` 循环、`templates` 模板和 `@part.anchor` 引用的写法见 `procedure` 节。先用 `{"procedure":…,"dry_run":true}` 看清将写入的内容。
 - 用 `levels` 和 `grid` 命名标高与轴线，后续步骤从它们起算，如 `"y": "@level:ground + 1"`、`"@grid:B"`。楼板铺在标高处，墙从楼板的上一行砌起，门窗才会落在正确的行上。后面的步骤若把门覆盖，`build` 会报错并提示调整。
 - 给之后要重建或引用的步骤加 `id`。`get_model {}` 列出部件、完好程度和包围盒，`{"part":"shell"}` 读取它的锚点，如 `min`、`center`、`top_y` 和门所在的 `door`。改动方案后，用相同的步骤加 `{"only":["shell"]}` 只重建该部件；`edit_model {"action":"remove","parts":["shell"]}` 拆除部件并还原它占据之前的方块。

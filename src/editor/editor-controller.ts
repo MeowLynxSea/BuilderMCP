@@ -27,6 +27,8 @@ import { ModelPreview } from '../rendering/model-preview.ts';
 import { BlockCatalog, loadArchive } from '../packs/resource-pack.ts';
 import type { ResourcePack } from '../packs/resource-pack.ts';
 import { BuildScene, boundsOf, cellKey, DEFAULT_BLOCK_LIMIT, emptyProject, MAX_COORDINATE, samePoint } from '../core/scene.ts';
+import { sitePlanOf } from '../bim/site-plan.ts';
+import type { SitePlan } from '../bim/site-plan.ts';
 import type { Block, BlockEntity, BlockState, Clipboard, Position, Project, SceneChange } from '../core/scene.ts';
 import type { BlockEntry } from '../core/blocks.ts';
 import { DEFAULT_CAMERA_PRESET, drawCompass, Viewport } from '../rendering/viewport.ts';
@@ -478,6 +480,11 @@ function updateScene(change: SceneChange = {}) {
   sceneView.patch({ selectionCount: build.selection.size, selectionBounds: boundsOf(selected) });
   renderSelectionState(selected);
   renderBlockEntity(selected.length === 1 ? selected[0] : null);
+}
+
+function updateSitePlanOverlay(plan: SitePlan | undefined) {
+  viewport?.setSitePlan(plan);
+  viewportView.patch({ hasSitePlan: Boolean(plan), sitePlan: Boolean(plan && viewport?.sitePlanVisible) });
 }
 
 function updateProjectionButtons() {
@@ -991,6 +998,7 @@ function activateProject(project: ProjectTab) {
   recording = project.recording ?? null;
   lastRecording = project.lastRecording ?? null;
   viewport?.setBuild(build);
+  updateSitePlanOverlay(sitePlanOf(build));
   viewport?.frame();
   observeScene();
   brushPopover.hidePopover();
@@ -1625,6 +1633,7 @@ setAction('preset', preset => { viewport?.rotateToPreset(preset); focusPreset = 
 setAction('projection', setProjection);
 setAction('axis-view', view => frame(view, viewport?.projection));
 setAction('grid-toggle', () => viewportView.patch({ grid: viewport?.toggleGrid() ?? false }));
+setAction('site-plan-toggle', () => viewportView.patch({ sitePlan: viewport?.toggleSitePlan() ?? false }));
 
 function renderMcp() {
   const online = Boolean(mcp.url && !mcp.error);
@@ -1844,6 +1853,7 @@ if (desktop) {
         if (!viewport) throw new Error('The viewport is unavailable.');
         return modelPreview.renderBlockStates(catalog, states, viewport.blockPreviewCamera(followCamera));
       },
+      setSitePlan: updateSitePlanOverlay,
       packs: () => [...packs.values()].map(({ id, name, kind, data }) => ({ id, name, kind, loaded: Boolean(data) })),
       catalog: () => catalog,
       status,

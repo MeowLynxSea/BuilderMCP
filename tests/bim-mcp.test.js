@@ -11,6 +11,38 @@ test('the tools warn that a weighted material mix is drawn per cell', () => {
   assert.match(description('list_build_steps'), /speckled/);
 });
 
+test('site plans reserve future space, support geometric regions and can be cleared', async () => {
+  const scene = sceneOf();
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {}, setSitePlan() {} });
+  await call('site_plan', { action: 'set', plan: { regions: [
+    { id: 'road', from: [0, 64, 0], to: [2, 66, 2], rule: 'reserve', allow_parts: ['road'], shape: 'box' },
+    { id: 'tower', from: [5, 64, 5], to: [9, 72, 9], rule: 'keep_clear', shape: 'ellipsoid' },
+  ] } });
+  assert.equal((await call('site_plan', { action: 'list', limit: 1 })).nextOffset, 1);
+  assert.equal((await call('site_plan', { action: 'get', id: 'tower' })).region.shape, 'ellipsoid');
+  const guide = { id: 'guide', from: [10, 60, 10], to: [12, 64, 12], rule: 'guide' };
+  assert.equal((await call('site_plan', { action: 'add', region: guide })).total, 3);
+  await assert.rejects(call('site_plan', { action: 'add', region: guide }), /unique name/);
+  const updated = await call('site_plan', { action: 'update', region: { ...guide, shape: 'cylinder' } });
+  assert.equal(updated.region.shape, 'cylinder');
+  assert.deepEqual((await call('site_plan', {})).regions.map(region => region.id), ['road', 'tower', 'guide']);
+  assert.equal((await call('site_plan', { action: 'remove', id: 'guide' })).total, 2);
+  await assert.rejects(call('site_plan', { action: 'get', id: 'guide' }), /no site plan region/);
+  await assert.rejects(call('build', { procedure: [{ op: 'fill', id: 'house', from: [0, 64, 0], to: [0, 64, 0], material: 'stone' }], dry_run: true }), /space plan conflict/);
+  const road = await call('build', { procedure: [{ op: 'fill', id: 'road', from: [0, 64, 0], to: [0, 64, 0], material: 'stone' }], dry_run: true });
+  assert.equal(road.space.ok, true);
+  const tower = await call('site_plan', { action: 'get', id: 'tower' });
+  const fill = { op: 'fill', from: [7, 68, 7], to: [7, 68, 7], material: 'stone' };
+  await assert.rejects(call('build', { procedure: [fill] }), /space plan conflict/);
+  await call('site_plan', { action: 'update', region: { ...tower.region, rule: 'guide' } });
+  assert.equal((await call('build', { procedure: [fill] })).changes, 1);
+  const cleared = await call('site_plan', { action: 'clear' });
+  assert.deepEqual([cleared.regions, cleared.total], [[], 0]);
+  for (const action of ['show', 'hide']) {
+    await assert.rejects(call('site_plan', { action }), /site_plan action must be/);
+  }
+});
+
 test('default budgets allow repeated build writes above 300,000 and ASCII views above 12,000 cells', async () => {
   const scene = sceneOf();
   const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });

@@ -39,6 +39,26 @@
       "inputSchema": { "type": "object", "additionalProperties": false }
     },
     {
+      "name": "site_plan", "description": "Manages an optional project site plan of geometric volumes, not blocks. list pages through regions, get reads one by id, add creates one region, update replaces one region by its id, remove deletes one region, set replaces the plan and clear removes it. Shapes: box, vertical cylinder, ellipsoid. Rules: guide (visual only), reserve (only named build part ids may enter), keep_clear (reject placement), preserve (reject changes to existing blocks). Use the editor's overlay toggle to control display.",
+      "annotations": { "openWorldHint": false },
+      "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
+        "action": { "enum": ["list", "get", "add", "update", "remove", "set", "clear"], "description": "Defaults to list, or set when plan is supplied." },
+        "id": { "type": "string", "description": "Region id for get or remove." },
+        "offset": { "type": "integer", "minimum": 0, "default": 0 },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 512, "default": 50 },
+        "region": { "type": "object", "description": "Full region for add or update.", "required": ["id", "from", "to", "rule"], "additionalProperties": false, "properties": {
+          "id": { "type": "string" }, "from": { "$ref": "#/$defs/cell" }, "to": { "$ref": "#/$defs/cell" },
+          "rule": { "enum": ["guide", "reserve", "keep_clear", "preserve"] },
+          "shape": { "enum": ["box", "cylinder", "ellipsoid"], "default": "box" },
+          "allow_parts": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+          "note": { "type": "string", "maxLength": 200 }
+        } },
+        "plan": { "type": "object", "required": ["regions"], "additionalProperties": false, "properties": {
+          "regions": { "type": "array", "minItems": 1, "maxItems": 512, "items": { "$ref": "#/properties/region" } }
+        } }
+      } }
+    },
+    {
       "name": "new_project", "description": "Start a new empty project in the editor. Returns its name, the Minecraft Java release if known, DataVersion and block count.",
       "annotations": { "destructiveHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {

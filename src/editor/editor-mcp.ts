@@ -5,6 +5,8 @@ import { analyze } from '../bim/analyze.ts';
 import { modelOf, restoreModel, serializeModel } from '../bim/model.ts';
 import type { Model } from '../bim/types.ts';
 import { planProcedure } from '../bim/procedure.ts';
+import { clearSitePlan, replaceSitePlan, sitePlanOf } from '../bim/site-plan.ts';
+import type { SitePlan } from '../bim/site-plan.ts';
 import { random } from '../bim/math.ts';
 import { OPS, catalog as stepCatalog, section as buildSection, sections as buildSections } from '../bim/ops/index.ts';
 import type { BlockCatalog } from '../packs/resource-pack.ts';
@@ -64,6 +66,7 @@ export interface EditorApi {
   frame(preset: any, projection: any): void;
   capture(width: number, options: any, maxEdge: number): Promise<any>;
   renderBlockStates(states: any[], followCamera: boolean): any;
+  setSitePlan(plan: SitePlan | undefined): void;
   packs(): any[];
   catalog(): BlockCatalog;
   status(message: string): void;
@@ -77,6 +80,7 @@ const partIds = (model: Model) => [...model.parts.keys()];
 const nameParts = (ids: string[]) => ids.map(id => `"${id}"`).join(', ');
 
 const readOnlyTools = new Set(specification.tools.filter(tool => tool.annotations.readOnlyHint).map(tool => tool.name));
+const sitePlanAction = (args: McpArgs) => args.action ?? (args.plan === undefined ? 'list' : 'set');
 
 function pageLimit(offset: number, limit: number | undefined, maximum: number) {
   if (limit === undefined) limit = Math.min(50, maximum);
@@ -98,10 +102,56 @@ function placementState(catalog: BlockCatalog, input: unknown, label: string) {
 export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
   const handlers: Record<string, McpHandler> = {
     get_scene: (_, scene) => ({
+      sitePlan: sitePlanOf(scene) ? { total: sitePlanOf(scene)!.regions.length } : null,
       ...editor.projectInfo(), blockLimit: scene.blockLimit, language: editor.catalog().locale, bounds: scene.bounds,
       selection: { count: scene.selection.size, bounds: boundsOf(scene.selected) },
       camera: editor.cameraInfo(), resourcePacks: editor.packs(), openProjects: editor.openProjects(),
     }),
+    site_plan: (args, scene) => {
+      const action = sitePlanAction(args);
+      const current = sitePlanOf(scene)?.regions ?? [];
+      if (action === 'list') {
+        const offset = args.offset ?? 0;
+        const limit = pageLimit(offset, args.limit, 512);
+        return { action, total: current.length, offset, regions: current.slice(offset, offset + limit), nextOffset: offset + limit < current.length ? offset + limit : null };
+      }
+      if (action === 'get') {
+        if (typeof args.id !== 'string') throw new Error('get requires a region id.');
+        const region = current.find(({ id }) => id === args.id);
+        if (!region) throw new Error(`There is no site plan region "${args.id}".`);
+        return { action, region };
+      }
+      if (action === 'add' || action === 'update') {
+        if (!args.region || typeof args.region !== 'object') throw new Error(`${action} requires a region object.`);
+        const index = action === 'add' ? current.length : current.findIndex(({ id }) => id === args.region.id);
+        if (index < 0) throw new Error(`There is no site plan region "${args.region.id}".`);
+        const regions = [...current];
+        regions[index] = args.region;
+        const plan = replaceSitePlan(scene, { regions });
+        editor.setSitePlan(plan);
+        return { action, region: plan.regions[index], total: plan.regions.length };
+      }
+      if (action === 'remove') {
+        if (typeof args.id !== 'string') throw new Error('remove requires a region id.');
+        if (!current.some(({ id }) => id === args.id)) throw new Error(`There is no site plan region "${args.id}".`);
+        const regions = current.filter(({ id }) => id !== args.id);
+        if (regions.length) replaceSitePlan(scene, { regions });
+        else clearSitePlan(scene);
+        editor.setSitePlan(sitePlanOf(scene));
+        return { action, removed: args.id, total: regions.length };
+      }
+      if (action === 'set') {
+        const plan = replaceSitePlan(scene, args.plan);
+        editor.setSitePlan(plan);
+        return { action, total: plan.regions.length, regions: plan.regions };
+      }
+      if (action === 'clear') {
+        clearSitePlan(scene);
+        editor.setSitePlan(undefined);
+        return { action, regions: [], total: 0 };
+      }
+      throw new Error('site_plan action must be list, get, add, update, remove, set or clear.');
+    },
     new_project: args => editor.newProject(args),
     open_project: (args, _, { openPaths }) => {
       const { path, paths } = args;
@@ -231,7 +281,7 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
         if (new Set(supportPoints.map(pos => pos.join(','))).size !== supportPoints.length) throw new Error('support_points must be unique.');
       }
       const model = modelOf(scene);
-      const plan = planProcedure(procedure, { model, scene, catalog: editor.catalog(), limits: { steps: buildSteps, blocks: buildBlocks }, only, dryRun: dry_run, supportPoints } as Parameters<typeof planProcedure>[1]);
+      const plan = planProcedure(procedure, { model, scene, catalog: editor.catalog(), limits: { steps: buildSteps, blocks: buildBlocks }, only, dryRun: dry_run, supportPoints, sitePlan: sitePlanOf(scene) } as Parameters<typeof planProcedure>[1]);
       if (dry_run) return { ...plan.summary(), blockCount: scene.blocks.size };
       const catalog = editor.catalog();
       const changes = await scene.setBlocks(plan.entries.map(([x, y, z, state]) => ({ pos: [x, y, z] as Position, state })), state => catalog.state(state));
@@ -294,7 +344,7 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
     if (!readOnlyTools.has(name)) scene.assertIdle();
     const bounds = limits as McpLimits;
     const run = () => handlers[name](args, scene, bounds);
-    if (['set_blocks', 'fill_box', 'remove_box', 'paste_selection', 'transform_selection', 'mirror_selection', 'array_selection', 'scatter_on_surface', 'build', 'edit_model'].includes(name)) {
+    if (['set_blocks', 'fill_box', 'remove_box', 'paste_selection', 'transform_selection', 'mirror_selection', 'array_selection', 'scatter_on_surface', 'build', 'edit_model'].includes(name) || (name === 'site_plan' && !['list', 'get'].includes(sitePlanAction(args)))) {
       const revision = scene.revision;
       const result = await (editor.editScene ? editor.editScene(run) : run());
       // A dry run, or an edit of the ledger alone, leaves the scene as it is and says nothing.

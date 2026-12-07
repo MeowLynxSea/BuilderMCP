@@ -13,6 +13,8 @@ import { STEP, resolveRelations } from './resolve.ts';
 import { isAir, isGroundSupport, stateKey } from '../core/scene.ts';
 import { applyStep, expand, planStep, stepOf } from './ops/index.ts';
 import type { BimModel } from './model.ts';
+import { spaceCheck } from './site-plan.ts';
+import type { SitePlan } from './site-plan.ts';
 import type { BuildScene } from '../core/scene.ts';
 import type { Anchors, BlockState, Box, Catalog, Ctx, DatumModel, Model, Refs, Variables, View } from './types.ts';
 
@@ -186,7 +188,7 @@ function terrainReport(
   return { replaced, replacedExamples, contacts, supported, unsupported: contacts - supported, maxGap, noSupportWithinDepth, scanDepth: SUPPORT_SCAN_DEPTH, gapExamples };
 }
 
-export function planProcedure(procedure: unknown, { model, scene, catalog, limits = {}, only, dryRun = false, supportPoints }: {
+export function planProcedure(procedure: unknown, { model, scene, catalog, limits = {}, only, dryRun = false, supportPoints, sitePlan }: {
   model: ProcedureModel;
   scene: BuildScene;
   catalog: Catalog;
@@ -194,6 +196,7 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
   only?: string[];
   dryRun?: boolean;
   supportPoints?: number[][];
+  sitePlan?: SitePlan;
 }) {
   const document = (Array.isArray(procedure) ? { steps: procedure } : procedure) as RawDocument | null;
   if (!document || typeof document !== 'object' || !Array.isArray(document.steps) || !document.steps.length) throw new Error('A procedure needs steps, an array with at least one step.');
@@ -211,6 +214,7 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
   const working: DatumModel = { levels: new Map(model.levels), axes: new Map(model.axes) };
   const planned = new Map<string, { anchors: Anchors }>();
   const overlay = new Map<string, BlockState | null>();
+  const space = sitePlan && spaceCheck(sitePlan, scene);
   let gradingBase = new Map<string, BlockState | null>();
   const gradeWrites = new Set<string>();
   const terrainWrites = dryRun ? new Map<string, BlockState | null>() : undefined;
@@ -297,7 +301,10 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
         if (grade && id !== undefined) gradingBase = model.restoresFor([id]);
         const plan = planStep(one.op, argumentsOf(one), ctx, variables);
         for (const [key, state] of gradingBase) if (!overlay.has(key)) {
+          const [x, y, z] = key.split(',').map(Number);
+          space?.check(x, y, z, key, state, `${tag} grading restore`, id);
           overlay.set(key, state);
+          last.set(key, id);
           gradeWrites.add(key);
           terrainWrites?.set(key, state);
         }
@@ -307,6 +314,7 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
           put(x, y, z, state) {
             if (++puts > blockLimit) throw new Error(`the procedure writes more than ${blockLimit.toLocaleString('en-US')} blocks. Split it into several calls.`);
             const key = `${x},${y},${z}`;
+            space?.check(x, y, z, key, state, tag, id);
             touched.add(key);
             overlay.set(key, state);
             if (grade) gradeWrites.add(key);
@@ -350,7 +358,11 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
     // Only a relational cell, or one beside a relational cell or over a wall, can settle differently.
     if (relational(overlay.get(key)) || relational(view.get(x, y - 1, z)) || Object.values(STEP).some(([dx, dz]) => relational(view.get(x + dx, y, z + dz)))) seeds.push([x, y, z]);
   }
-  for (const [x, y, z, state] of resolveRelations(view, seeds)) overlay.set(`${x},${y},${z}`, state);
+  for (const [x, y, z, state] of resolveRelations(view, seeds)) {
+    const key = `${x},${y},${z}`;
+    if (stateKey(state) !== stateKey(view.get(x, y, z)!)) space?.check(x, y, z, key, state, 'block connections', last.get(key));
+    overlay.set(key, state);
+  }
 
   // Keep excavation claims and the earlier blocks a named grading step cut through.
   for (const part of parts) for (const [key, state] of part.cells) {
@@ -364,9 +376,16 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
   for (const [key, state] of new Map([...restores, ...overlay])) {
     const current = scene.blocks.get(key)?.state ?? null;
     if ((current ? stateKey(current) : null) === (state ? stateKey(state) : null)) continue;
-    entries.push([...key.split(',').map(Number), state] as [number, number, number, BlockState | null]);
+    const [x, y, z] = key.split(',').map(Number);
+    if (space && !overlay.has(key)) space.check(x, y, z, key, state, 'part restore', model.claims.get(key)?.at(-1));
+    entries.push([x, y, z, state]);
   }
   entries.sort((left, right) => left[1] - right[1] || left[2] - right[2] || left[0] - right[0]);
+  const spaceReport = space?.report();
+  if (spaceReport && !spaceReport.ok) {
+    const first = spaceReport.examples[0];
+    throw new Error(`space plan conflict in ${spaceReport.conflictCount} cells; region "${first?.region}" (${first?.rule}) at [${first?.pos.join(', ')}] during ${first?.operation} by ${first?.step}.`);
+  }
   const terrain = construction && terrainWrites && terrainReport(construction, overlay, key => {
     if (terrainWrites.has(key)) return terrainWrites.get(key)!;
     if (restores.has(key)) return restores.get(key)!;
@@ -381,6 +400,7 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
       return {
         dryRun,
         ...(terrain && { terrain }),
+        ...(sitePlan && { space: spaceReport ?? { ok: true, conflictCount: 0, regions: [], examples: [] } }),
         steps,
         parts: parts.map(part => ({ id: part.id, op: part.op, blocks: part.cells.size, box: part.box ? [part.box.min, part.box.max] : null, ...(Object.keys(part.refs).length ? { refs: part.refs } : {}) })),
         changes: entries.length,

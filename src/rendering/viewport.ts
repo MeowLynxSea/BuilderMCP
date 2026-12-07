@@ -13,6 +13,7 @@ import { createTexturePlayer } from './texture-animation.ts';
 import type { DecodedTexture, TexturePlayer } from './texture-animation.ts';
 import type { ModelPart, RenderCatalog } from './types.ts';
 import type { BlockCatalog } from '../packs/resource-pack.ts';
+import type { SitePlan } from '../bim/site-plan.ts';
 
 const Y_UP = new THREE.Vector3(0, 1, 0);
 const ZERO = new THREE.Vector3();
@@ -199,6 +200,8 @@ export class Viewport {
   canvas: HTMLCanvasElement;
   controls: OrbitControls;
   grid: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+  sitePlanGroup = new THREE.Group();
+  sitePlanVisible = true;
   group: THREE.Group;
   hoverOutline: THREE.LineSegments<THREE.EdgesGeometry, THREE.LineBasicMaterial>;
   selectionOutline: THREE.LineSegments<THREE.EdgesGeometry, THREE.LineBasicMaterial>;
@@ -278,7 +281,8 @@ export class Viewport {
     this.group = new THREE.Group();
     this.hoverOutline = outline('#ff9f0a');
     this.selectionOutline = outline('#4c8dff');
-    this.world.add(this.grid, this.group, this.hoverOutline, this.selectionOutline);
+    this.sitePlanGroup.renderOrder = 2;
+    this.world.add(this.grid, this.group, this.sitePlanGroup, this.hoverOutline, this.selectionOutline);
     this.textureArrays = new BlockTextureArrays(this.renderer);
 
     let pinchScale: number | null = null;
@@ -1039,6 +1043,46 @@ export class Viewport {
     this.grid.visible = !this.grid.visible;
     this.invalidate();
     return this.grid.visible;
+  }
+
+  setSitePlan(plan: SitePlan | undefined) {
+    for (const child of [...this.sitePlanGroup.children]) {
+      child.traverse(object => {
+        if (object instanceof THREE.Mesh || object instanceof THREE.LineSegments) {
+          object.geometry.dispose();
+          if (Array.isArray(object.material)) object.material.forEach(material => material.dispose());
+          else object.material.dispose();
+        }
+      });
+      this.sitePlanGroup.remove(child);
+    }
+    if (plan) for (const region of plan.regions) {
+      const [x0, y0, z0] = region.from;
+      const [x1, y1, z1] = region.to;
+      const size = [x1 - x0 + 1, y1 - y0 + 1, z1 - z0 + 1];
+      const geometry = region.shape === 'cylinder'
+        ? new THREE.CylinderGeometry(0.5, 0.5, 1, 32)
+        : region.shape === 'ellipsoid' ? new THREE.SphereGeometry(0.5, 24, 12) : new THREE.BoxGeometry(1, 1, 1);
+      const color = region.rule === 'reserve' ? 0x3fb27f : region.rule === 'keep_clear' ? 0xe5534b : region.rule === 'preserve' ? 0xd9a13b : 0x4c8dff;
+      const material = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.08, depthWrite: false });
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.position.set((x0 + x1 + 1) / 2, (y0 + y1 + 1) / 2, (z0 + z1 + 1) / 2);
+      mesh.scale.set(size[0], size[1], size[2]);
+      if (region.shape === 'cylinder') mesh.scale.set(size[0], size[1], size[2]);
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geometry), new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.75, depthWrite: false }));
+      edges.position.copy(mesh.position);
+      edges.scale.copy(mesh.scale);
+      this.sitePlanGroup.add(mesh, edges);
+    }
+    this.sitePlanGroup.visible = this.sitePlanVisible && Boolean(plan);
+    this.invalidate();
+  }
+
+  toggleSitePlan() {
+    this.sitePlanVisible = !this.sitePlanVisible;
+    this.sitePlanGroup.visible = this.sitePlanVisible;
+    this.invalidate();
+    return this.sitePlanVisible;
   }
 
   updateMarkers() {
