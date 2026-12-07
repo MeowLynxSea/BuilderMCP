@@ -77,9 +77,14 @@ const nameParts = (ids: string[]) => ids.map(id => `"${id}"`).join(', ');
 
 const readOnlyTools = new Set(specification.tools.filter(tool => tool.annotations.readOnlyHint).map(tool => tool.name));
 
-function page(items: unknown[], offset = 0, limit: number | undefined, maximum: number) {
-  limit = limit === undefined ? Math.min(50, maximum) : limit;
+function pageLimit(offset: number, limit: number | undefined, maximum: number) {
+  if (limit === undefined) limit = Math.min(50, maximum);
   if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > maximum) throw new Error(`offset must be non-negative and limit must be 1–${maximum}.`);
+  return limit;
+}
+
+function page(items: unknown[], offset = 0, limit: number | undefined, maximum: number) {
+  limit = pageLimit(offset, limit, maximum);
   return { total: items.length, offset, items: items.slice(offset, offset + limit), nextOffset: offset + limit < items.length ? offset + limit : null };
 }
 
@@ -99,9 +104,22 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
     },
     save_project: args => editor.saveProject(args),
     import_resource_pack: args => editor.importResourcePack(args),
-    list_blocks: ({ from, to, offset, limit }, scene, { listBlocks }) => {
-      const bounds = from === undefined && to === undefined ? null : boxBetween(point(from), point(to));
-      const blocks = [...scene.blocks.values()].filter(({ pos }) => !bounds || inBox(pos, bounds));
+    list_blocks: ({ from, to, offset = 0, limit }, scene, { listBlocks }) => {
+      limit = pageLimit(offset, limit, listBlocks);
+      if (from === undefined && to === undefined) {
+        const total = scene.blocks.size;
+        const items = [];
+        if (offset < total) for (const block of scene.blocks.orderedValues(offset)) {
+          items.push(block);
+          if (items.length === limit) break;
+        }
+        return { total, offset, items, nextOffset: offset + limit < total ? offset + limit : null };
+      }
+      const bounds = boxBetween(point(from), point(to));
+      const blocks = [];
+      for (const key of scene.blocks.keysInBox(bounds)) {
+        for (const block of scene.blocks.sectionValues(key)) if (inBox(block.pos, bounds)) blocks.push(block);
+      }
       blocks.sort((a, b) => a.pos[1] - b.pos[1] || a.pos[2] - b.pos[2] || a.pos[0] - b.pos[0]);
       return page(blocks, offset, limit, listBlocks);
     },

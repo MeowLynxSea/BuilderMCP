@@ -56,7 +56,7 @@ interface ProjectTab {
 
 /** A recorded run of block edits. */
 interface Recording {
-  blocks: Map<string, Block>;
+  blocks: BuildScene['blocks'];
   steps: SceneChange[];
 }
 
@@ -633,8 +633,7 @@ function startRecording() {
   if (!viewport) throw new Error('三维视图不可用。');
   if (playback || activeReplayExport) throw new Error('请等回放或导出结束后再录制。');
   if (!recording) {
-    // Scene edits replace block records. Keep the starting map and reuse its block data.
-    recording = { blocks: new Map(build.blocks), steps: [] };
+    recording = { blocks: build.blocks.copy(), steps: [] };
     status('已开始录制方块编辑');
     updateReplayControls();
   }
@@ -652,7 +651,7 @@ function stopRecording() {
   return { recording: false, stopped: true, stepCount, hasReplay: Boolean(lastRecording) };
 }
 
-function enterReplayView(blocks: Map<string, Block>) {
+function enterReplayView(blocks: BuildScene['blocks']) {
   brushPopover.hidePopover();
   viewport!.startReplay(blocks);
 }
@@ -793,14 +792,14 @@ function getReplayExport({ export_id }: { export_id: string }) {
   return { ...info };
 }
 
-function recordSceneChange({ reset, changes }: SceneChange) {
+function recordSceneChange({ reset, changes, sections }: SceneChange) {
   if (reset) {
     cancelReplayExport();
     recording = lastRecording = null;
     if (playback) stopPlayback();
     else updateReplayControls();
-  } else if (recording && changes?.size) {
-    recording.steps.push({ changes });
+  } else if (recording && (changes?.size || sections?.size)) {
+    recording.steps.push({ changes, sections });
     updateReplayProgress();
   }
 }

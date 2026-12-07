@@ -3,7 +3,6 @@
 // elevations drawn in ASCII, and checks a builder would make by eye: whether a
 // room is closed, whether the build hangs together, whether there is room to walk.
 
-import { boundsOf } from '../core/scene.ts';
 import type { BuildScene } from '../core/scene.ts';
 import type { BlockState, Box, Model } from './types.ts';
 
@@ -87,7 +86,7 @@ export function analyze(scene: BuildScene, query: unknown, { limits = {}, model 
   const name = (state: BlockState): string => state.name.replace(/^minecraft:/, '');
   const lines: string[] = [];
 
-  let box = boundsOf(scene.blocks.values()) as Box;
+  let box = scene.bounds as Box;
   if (q.part !== undefined) {
     const part = model?.parts.get(String(q.part));
     if (!part?.box) fail(`analyze: there is no part "${q.part}" with blocks. model(action: "list") names the parts.`);

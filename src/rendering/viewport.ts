@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { boxBetween, boundsOf, cellKey, MAX_COORDINATE } from '../core/scene.ts';
-import type { Block, BlockChanges, Box, BuildScene, SceneChange } from '../core/scene.ts';
+import type { Block, BlockState, Box, BuildScene, SceneChange } from '../core/scene.ts';
+import { BlockStore, CHUNK_SIZE, chunkIndex, chunkKey, chunkOrigin } from '../core/block-store.ts';
 import { applyTexture, buildGeometry, connectedModelFaces, faceNeighbors, materialKey, modelOcclusion, tintFor } from './model-geometry.ts';
 import type { MaterialSpec } from './model-geometry.ts';
 import { connectFaces } from './connected-textures.ts';
 import type { ConnectedPatch, ConnectedTexture } from './connected-textures.ts';
-import { BlockTextureArrays, CHUNK_SIZE, mergeChunkMesh } from './chunk-mesh.ts';
+import { BlockTextureArrays, mergeChunkMesh } from './chunk-mesh.ts';
 import type { ChunkMergeEntry, TextureLayer, TexturePage } from './chunk-mesh.ts';
 import { createTexturePlayer } from './texture-animation.ts';
 import type { DecodedTexture, TexturePlayer } from './texture-animation.ts';
@@ -26,8 +27,8 @@ const MIN_CAMERA_DISTANCE = 0.75;
 const MAX_CAMERA_DISTANCE = 4_000_000;
 const CLICK_TOLERANCE = 5;
 const FPS_SAMPLE_MS = 500;
-const chunkIndex = (n: number) => Math.floor(n / CHUNK_SIZE);
-const chunkKey = (x: number, y: number, z: number) => [chunkIndex(x), chunkIndex(y), chunkIndex(z)].join(',');
+const TILE_REGION_SIZE = CHUNK_SIZE * 8;
+const ALL_FACES = (1 << faceNeighbors.length) - 1;
 
 /** Whether a camera draws orthographically. */
 function isOrthographic(camera: THREE.Camera): camera is THREE.OrthographicCamera {
@@ -199,9 +200,13 @@ export class Viewport {
   searchOutline: THREE.LineSegments<THREE.InstancedBufferGeometry, THREE.ShaderMaterial> | null = null;
   searchMatch: ((name: string) => boolean) | null = null;
   searchHighlightDirty = false;
-  chunks = new Map<string, Map<string, Block>>();
+  chunks: BlockStore;
   views = new Map<string, THREE.Group>();
   models = new Map<string, (MaterialSpec & { geometry: THREE.BufferGeometry })[]>();
+  cubeParts = new WeakMap<BlockState, ModelPart | null>();
+  tileRegions = new Map<string, { views: Set<THREE.Group>; group: THREE.Group; bounds: THREE.Box3 }>();
+  dirtyTileRegions = new Set<string>();
+  tiledMaterials = new Map<TextureSource, THREE.MeshBasicMaterial>();
   modelSurfaces = new Map<string | undefined, ModelSurfaces>();
   chunkUpdates = new Set<string>();
   pendingEdits: Generator<void, void, unknown>[] = [];
@@ -230,6 +235,7 @@ export class Viewport {
   constructor(host: HTMLElement, build: BuildScene, catalog: BlockCatalog, callbacks: ViewportCallbacks) {
     this.host = host;
     this.build = build;
+    this.chunks = build.blocks;
     this.catalog = catalog;
     this.callbacks = callbacks;
     this.world = new THREE.Scene();
@@ -289,7 +295,7 @@ export class Viewport {
       if (!start || start.id !== event.pointerId) return;
       this.pointerStart = null;
       if (start.button === event.button && Math.hypot(event.clientX - start.x, event.clientY - start.y) <= CLICK_TOLERANCE) {
-        if (!this.pendingEdits.length && !this.chunkUpdates.size) this.callbacks.click?.(this.pick(event.clientX, event.clientY), event);
+        if (!this.pendingEdits.length && !this.chunkUpdates.size && !this.dirtyTileRegions.size) this.callbacks.click?.(this.pick(event.clientX, event.clientY), event);
       }
     });
     this.canvas.addEventListener('pointercancel', () => { this.pointerStart = null; });
@@ -335,14 +341,14 @@ export class Viewport {
     if (this.nextFrame) return;
     this.nextFrame = requestAnimationFrame(now => {
       this.nextFrame = null;
-      if (this.pendingEdits.length || this.chunkUpdates.size) {
+      if (this.pendingEdits.length || this.chunkUpdates.size || this.dirtyTileRegions.size) {
         this.processChunkUpdates();
         this.viewDirty = true;
       }
       const changed = this.advanceTextures(now);
       if (this.viewDirty) {
         this.viewDirty = false;
-        if (this.samplePointer && !this.dragging && !this.pendingEdits.length && !this.chunkUpdates.size) {
+        if (this.samplePointer && !this.dragging && !this.pendingEdits.length && !this.chunkUpdates.size && !this.dirtyTileRegions.size) {
           this.callbacks.hover?.(this.pick(...this.samplePointer));
         }
         this.render();
@@ -350,7 +356,7 @@ export class Viewport {
         this.renderer.render(this.world, this.camera);
       }
       if (this.callbacks.fps) this.#sampleFps(now);
-      if (this.animatedTextures.size || this.pendingEdits.length || this.chunkUpdates.size || this.callbacks.fps) this.requestFrame();
+      if (this.animatedTextures.size || this.pendingEdits.length || this.chunkUpdates.size || this.dirtyTileRegions.size || this.callbacks.fps) this.requestFrame();
     });
   }
 
@@ -416,41 +422,49 @@ export class Viewport {
     for (const material of this.materials.values()) material.dispose();
     for (const { texture } of this.textures.values()) texture.dispose();
     this.textureArrays.dispose();
+    for (const material of this.tiledMaterials.values()) material.dispose();
+    this.tiledMaterials.clear();
+    this.cubeParts = new WeakMap();
     this.models.clear();
     this.modelSurfaces.clear();
     this.materials.clear();
     this.textures.clear();
-    for (const key of this.chunks.keys()) this.chunkUpdates.add(key);
+    for (const key of this.chunks.sectionKeys()) this.chunkUpdates.add(key);
     this.invalidate();
   }
 
-  sceneChanged({ reset, changes }: SceneChange) {
+  sceneChanged(change: SceneChange) {
     if (this.replaying) return;
-    if (reset) {
+    if (change.reset) {
       this.rebuild();
       return;
     }
-    if (changes) {
-      if (changes.size) this.pendingEdits.push(this.indexChanges(changes, this.chunkUpdates));
+    this.chunks = this.build.blocks;
+    if (change.changes?.size || change.sections?.size) {
+      this.pendingEdits.push(this.indexChanges(change, this.chunkUpdates));
       this.searchHighlightDirty = true;
     }
     this.updateSelection();
   }
 
-  *indexChanges(changes: BlockChanges, dirty: Set<string>): Generator<void, void, unknown> {
-    // Connected panes can also change whether a neighboring cell covers a face.
+  *indexChanges({ changes, sections }: SceneChange, dirty: Set<string>): Generator<void, void, unknown> {
+    if (sections) for (const key of sections.keys()) {
+      const [x, y, z] = chunkOrigin(key);
+      for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+        const neighbor = chunkKey(x + dx * CHUNK_SIZE, y + dy * CHUNK_SIZE, z + dz * CHUNK_SIZE);
+        if (this.chunks.hasSection(neighbor) || this.views.has(neighbor)) dirty.add(neighbor);
+      }
+      yield;
+    }
     const reach = this.catalog.connectedSheets.size ? 2 : 1;
-    for (const [key, change] of changes) {
+    if (changes) for (const change of changes.values()) {
       const [x, y, z] = (change.before ?? change.after)!.pos;
-      const chunk = chunkKey(x, y, z);
-      const block = change.after;
-      if (block) {
-        if (!this.chunks.has(chunk)) this.chunks.set(chunk, new Map());
-        this.chunks.get(chunk)!.set(key, block);
-      } else this.chunks.get(chunk)?.delete(key);
       for (let cx = chunkIndex(x - reach); cx <= chunkIndex(x + reach); cx++) {
         for (let cy = chunkIndex(y - reach); cy <= chunkIndex(y + reach); cy++) {
-          for (let cz = chunkIndex(z - reach); cz <= chunkIndex(z + reach); cz++) dirty.add(`${cx},${cy},${cz}`);
+          for (let cz = chunkIndex(z - reach); cz <= chunkIndex(z + reach); cz++) {
+            const key = `${cx},${cy},${cz}`;
+            if (this.chunks.hasSection(key) || this.views.has(key)) dirty.add(key);
+          }
         }
       }
       yield;
@@ -468,22 +482,26 @@ export class Viewport {
       this.rebuildChunk(key);
       if (performance.now() >= deadline) break;
     }
+    for (const key of this.dirtyTileRegions) {
+      this.updateTileRegion(key);
+      if (performance.now() >= deadline) break;
+    }
   }
 
-  startReplay(blocks: Map<string, Block>) {
+  startReplay(blocks: BlockStore) {
     this.replaying = true;
     this.host.inert = true;
     this.controls.enabled = false;
     this.dragging = false;
     this.pointerStart = this.samplePointer = null;
     this.hoverOutline.visible = false;
-    this.rebuild(blocks);
+    this.rebuild(blocks.copy());
   }
 
-  replayStep({ changes }: SceneChange) {
-    const dirty = new Set<string>();
-    for (const _ of this.indexChanges(changes!, dirty)) { /* Walk the changes to fill the dirty set. */ }
-    for (const key of dirty) this.rebuildChunk(key);
+  replayStep(change: SceneChange) {
+    if (change.sections) this.chunks.replaceSections(change.sections);
+    if (change.changes) for (const { before, after } of change.changes.values()) this.chunks.write((after ?? before)!.pos, after);
+    this.pendingEdits.push(this.indexChanges(change, this.chunkUpdates));
     this.invalidate();
   }
 
@@ -498,6 +516,9 @@ export class Viewport {
     for (const view of this.views.values()) this.disposeView(view);
     this.views.clear();
     this.chunkUpdates.clear();
+    for (const region of this.tileRegions.values()) this.disposeTileBatch(region.group);
+    this.tileRegions.clear();
+    this.dirtyTileRegions.clear();
     for (const source of this.textures.values()) source.waitingChunks?.clear();
   }
 
@@ -508,21 +529,55 @@ export class Viewport {
         if (--source.users === 0) this.animatedTextures.delete(source);
       }
       if (mesh.userData.ownsGeometry) mesh.geometry.dispose();
-      mesh.dispose();
+      if (mesh.isInstancedMesh) mesh.dispose();
     }
-    this.group.remove(view);
+    const regionKey = view.userData.tileRegion as string | undefined;
+    if (regionKey !== undefined) {
+      this.tileRegions.get(regionKey)!.views.delete(view);
+      this.dirtyTileRegions.add(regionKey);
+    } else this.group.remove(view);
   }
 
-  rebuild(blocks: Map<string, Block> = this.build.blocks) {
+  disposeTileBatch(group: THREE.Group) {
+    this.group.remove(group);
+    for (const mesh of group.children as THREE.InstancedMesh[]) mesh.dispose();
+    group.clear();
+  }
+
+  updateTileRegion(key: string) {
+    this.dirtyTileRegions.delete(key);
+    const region = this.tileRegions.get(key)!;
+    this.disposeTileBatch(region.group);
+    if (!region.views.size) {
+      this.tileRegions.delete(key);
+      return;
+    }
+    const batches = new Map<string, { mesh: THREE.Mesh; positions: THREE.Vector3[] }>();
+    region.bounds.makeEmpty();
+    for (const view of region.views) {
+      region.bounds.union(view.userData.bounds);
+      for (const mesh of view.children as THREE.Mesh<THREE.BufferGeometry, THREE.Material>[]) {
+        const id = `${mesh.geometry.id},${mesh.material.id}`;
+        let batch = batches.get(id);
+        if (!batch) batches.set(id, batch = { mesh, positions: [] });
+        batch.positions.push(view.position);
+      }
+    }
+    const matrix = new THREE.Matrix4();
+    for (const { mesh, positions } of batches.values()) {
+      const batch = new THREE.InstancedMesh(mesh.geometry, mesh.material, positions.length);
+      positions.forEach((position, index) => batch.setMatrixAt(index, matrix.makeTranslation(position.x, position.y, position.z)));
+      batch.computeBoundingSphere();
+      region.group.add(batch);
+    }
+    this.group.add(region.group);
+  }
+
+  rebuild(blocks = this.build.blocks) {
     this.clearViews();
     this.pendingEdits.length = 0;
-    this.chunks.clear();
-    for (const [key, block] of blocks) {
-      const chunk = chunkKey(block.pos[0], block.pos[1], block.pos[2]);
-      if (!this.chunks.has(chunk)) this.chunks.set(chunk, new Map());
-      this.chunks.get(chunk)!.set(key, block);
-    }
-    for (const key of this.chunks.keys()) this.rebuildChunk(key);
+    this.chunks = blocks;
+    for (const key of blocks.sectionKeys()) this.chunkUpdates.add(key);
     this.searchHighlightDirty = true;
     this.updateSelection();
   }
@@ -536,12 +591,95 @@ export class Viewport {
     return this.modelSurfaces.get(part.key) ?? null;
   }
 
+  uniformCube(state: BlockState, key: string) {
+    let part = this.cubeParts.get(state);
+    if (part === undefined) {
+      part = this.catalog.uniformPart(state);
+      const element = part?.model?.elements[0];
+      const surfaces = part && this.surfacesFor(part);
+      if (!element || part!.model!.elements.length !== 1 || element.rotation ||
+        !Array.isArray(element.from) || !element.from.every(n => n === 0) ||
+        !Array.isArray(element.to) || !element.to.every(n => n === 16) ||
+        !Object.values(element.faces ?? {}).every(face => face?.uv === undefined || Array.isArray(face.uv) && face.uv.join(',') === '0,0,16,16') ||
+        !surfaces || surfaces.connected.length || surfaces.cullMask !== ALL_FACES || surfaces.hasUnculledFaces ||
+        !surfaces.occluders.some(({ mask }) => mask === ALL_FACES)) part = null;
+      this.cubeParts.set(state, part);
+    }
+    if (!part) return null;
+    for (const { textures } of this.surfacesFor(part)!.occluders) for (const texture of textures) {
+      if (!this.catalog.textures.has(texture)) continue;
+      const source = this.textureSource(texture);
+      source.waitingChunks?.add(key);
+      if (!source.opaque) return null;
+    }
+    return part;
+  }
+
+  uniformView(key: string, origin: number[], part: ModelPart, { state, min, max }: NonNullable<ReturnType<BlockStore['cuboid']>>) {
+    let hidden = 0;
+    for (const { offset, bit } of faceNeighbors) {
+      const axis = offset.findIndex(Boolean);
+      const positive = offset[axis] > 0;
+      const plane = positive ? max[axis] : min[axis];
+      if (plane !== origin[axis] + (positive ? CHUNK_SIZE : 0)) continue;
+      const neighbor = chunkKey(origin[0] + offset[0] * CHUNK_SIZE, origin[1] + offset[1] * CHUNK_SIZE, origin[2] + offset[2] * CHUNK_SIZE);
+      if (!this.chunks.hasSection(neighbor)) continue;
+      const other = this.chunks.cuboid(neighbor);
+      if (!other) return undefined;
+      if ((positive ? other.min : other.max)[axis] !== plane) continue;
+      if (min.some((n, i) => i !== axis && (other.max[i] <= n || max[i] <= other.min[i]))) continue;
+      if (min.some((n, i) => i !== axis && (n < other.min[i] || max[i] > other.max[i])) || !this.uniformCube(other.state, key)) return undefined;
+      hidden |= bit;
+    }
+    if (hidden === ALL_FACES) return null;
+    const size = max.map((n, axis) => n - min[axis]);
+    const id = `tiled|${state.name}|${part.key}|${hidden}|${size.join(',')}`;
+    let batches = this.models.get(id);
+    if (!batches) {
+      const patches = new Map<number, false>();
+      faceNeighbors.forEach(({ bit }, index) => { if (hidden & bit) patches.set(index, false); });
+      batches = buildGeometry(this.catalog, part, tintFor(state.name), false, patches, size);
+      this.models.set(id, batches);
+    }
+    const view = new THREE.Group();
+    view.position.fromArray(min);
+    view.userData.tiled = true;
+    for (const batch of batches) {
+      const source = this.textureSource(batch.texture);
+      if (!source.image) { source.waitingChunks?.add(key); continue; }
+      let material = this.tiledMaterials.get(source);
+      if (!material) {
+        material = this.material(batch, source).clone();
+        material.onBeforeCompile = shader => {
+          shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>',
+            'diffuseColor *= textureGrad(map, fract(vMapUv), dFdx(vMapUv), dFdy(vMapUv));');
+        };
+        this.tiledMaterials.set(source, material);
+      }
+      const mesh = new THREE.Mesh(batch.geometry, material);
+      mesh.userData.tiled = { min, max };
+      mesh.userData.textureSources = [source];
+      view.add(mesh);
+    }
+    return view;
+  }
+
   rebuildChunk(key: string) {
     this.chunkUpdates.delete(key);
     const old = this.views.get(key);
     if (old) { this.disposeView(old); this.views.delete(key); }
-    const blocks = this.chunks.get(key);
-    if (!blocks?.size) { this.chunks.delete(key); return; }
+    const section = this.chunks.section(key);
+    if (!section) return;
+    const origin = chunkOrigin(key);
+    const cuboid = this.chunks.cuboid(key, origin);
+    const cube = cuboid && this.uniformCube(cuboid.state, key);
+    if (cube && cuboid) {
+      const view = this.uniformView(key, origin, cube, cuboid);
+      if (view !== undefined) {
+        if (view) this.attachView(key, view, origin, false);
+        return;
+      }
+    }
     const batches = new Map<string, {
       part: ModelPart;
       tint: THREE.Color;
@@ -550,26 +688,27 @@ export class Viewport {
       surfaces: ModelSurfaces | null;
       cells: number[][];
     }>();
-    const origin = key.split(',').map(cell => Number(cell) * CHUNK_SIZE);
     const [minX, minY, minZ] = origin;
     const blockAt = (x: number, y: number, z: number) => {
       const sameChunk = x >= minX && x < minX + CHUNK_SIZE && y >= minY && y < minY + CHUNK_SIZE && z >= minZ && z < minZ + CHUNK_SIZE;
-      return (sameChunk ? blocks : this.chunks.get(chunkKey(x, y, z)))?.get(`${x},${y},${z}`);
+      return this.chunks.at(x, y, z, sameChunk ? section : undefined);
     };
-    const blockParts = new Map<Block, ModelPart[]>();
+    const blockParts = new Map<string, ModelPart[]>();
     const partsFor = (block: Block) => {
-      const cached = blockParts.get(block);
+      const id = cellKey(block.pos);
+      const cached = blockParts.get(id);
       if (cached) return cached;
       const { state, pos, blockEntity } = block;
       const parts = this.catalog.parts(state, pos, blockEntity, blockAt);
-      blockParts.set(block, parts);
+      blockParts.set(id, parts);
       return parts;
     };
     const partMasks = new Map<string | undefined, number>();
-    const blockMasks = new Map<Block, number>();
+    const blockMasks = new Map<string, number>();
     const opaqueFaces = (block: Block | undefined) => {
       if (!block) return 0;
-      const cached = blockMasks.get(block);
+      const id = cellKey(block.pos);
+      const cached = blockMasks.get(id);
       if (cached !== undefined) return cached;
       let mask = 0;
       for (const part of partsFor(block)) {
@@ -591,10 +730,10 @@ export class Viewport {
         }
         mask |= partMask;
       }
-      blockMasks.set(block, mask);
+      blockMasks.set(id, mask);
       return mask;
     };
-    for (const block of blocks.values()) {
+    for (const block of this.chunks.sectionValues(key, Boolean(cube && section.size === CHUNK_SIZE ** 3))) {
       const { pos, state } = block;
       const [x, y, z] = pos;
       let checked = 0;
@@ -677,6 +816,10 @@ export class Viewport {
       view.add(mergeChunkMesh(entries, page.material, origin));
       for (const { geometry, ownsGeometry } of entries) if (ownsGeometry) geometry.dispose();
     }
+    this.attachView(key, view, origin, hasMarkers);
+  }
+
+  attachView(key: string, view: THREE.Group, origin: number[], hasMarkers: boolean) {
     if (view.children.length) {
       for (const mesh of view.children as THREE.InstancedMesh[]) {
         for (const source of mesh.userData.textureSources as TextureSource[]) {
@@ -685,13 +828,20 @@ export class Viewport {
         }
       }
       this.views.set(key, view);
-      this.group.add(view);
+      if (view.userData.tiled) {
+        const regionKey = origin.map(n => Math.floor(n / TILE_REGION_SIZE)).join(',');
+        let region = this.tileRegions.get(regionKey);
+        if (!region) this.tileRegions.set(regionKey, region = { views: new Set(), group: new THREE.Group(), bounds: new THREE.Box3() });
+        region.views.add(view);
+        view.userData.tileRegion = regionKey;
+        this.dirtyTileRegions.add(regionKey);
+      } else this.group.add(view);
       view.updateMatrixWorld(true);
       view.userData.bounds = new THREE.Box3().setFromObject(view);
       if (hasMarkers) {
         // The billboard can rotate anywhere inside its block cell.
         view.userData.bounds.expandByPoint(new THREE.Vector3(...origin));
-        view.userData.bounds.expandByPoint(new THREE.Vector3(minX + CHUNK_SIZE, minY + CHUNK_SIZE, minZ + CHUNK_SIZE));
+        view.userData.bounds.expandByPoint(new THREE.Vector3(...origin.map(n => n + CHUNK_SIZE)));
       }
     }
   }
@@ -739,11 +889,9 @@ export class Viewport {
   async finishChunkUpdates() {
     while (true) {
       const loading = [...this.textures.values()].filter(source => source.waitingChunks?.size);
-      if (!loading.length && !this.pendingEdits.length && !this.chunkUpdates.size) return;
+      if (!loading.length && !this.pendingEdits.length && !this.chunkUpdates.size && !this.dirtyTileRegions.size) return;
       if (loading.length) await Promise.all(loading.map(source => source.ready));
-      if (this.replaying) {
-        for (const key of this.chunkUpdates) this.rebuildChunk(key);
-      } else if (this.pendingEdits.length || this.chunkUpdates.size) {
+      if (this.pendingEdits.length || this.chunkUpdates.size || this.dirtyTileRegions.size) {
         await new Promise(resolve => setTimeout(resolve, 0));
         this.processChunkUpdates();
         this.invalidate();
@@ -866,10 +1014,13 @@ export class Viewport {
     const { ray } = this.raycaster;
     const point = new THREE.Vector3();
     const candidates: { view: THREE.Group; distance: number }[] = [];
-    for (const view of this.views.values()) {
+    const collect = (view: THREE.Group) => {
       const bounds = view.userData.bounds as THREE.Box3;
-      if (!ray.intersectBox(bounds, point)) continue;
-      candidates.push({ view, distance: bounds.containsPoint(ray.origin) ? 0 : ray.origin.distanceToSquared(point) });
+      if (ray.intersectBox(bounds, point)) candidates.push({ view, distance: bounds.containsPoint(ray.origin) ? 0 : ray.origin.distanceToSquared(point) });
+    };
+    for (const view of this.group.children) if (view.userData.bounds) collect(view as THREE.Group);
+    for (const region of this.tileRegions.values()) {
+      if (ray.intersectsBox(region.bounds)) for (const view of region.views) collect(view);
     }
     candidates.sort((a, b) => a.distance - b.distance);
     let hit: THREE.Intersection | undefined;
@@ -881,7 +1032,8 @@ export class Viewport {
     if (hit) {
       const { cells, cellOrigin, faceCells } = hit.object.userData as { cells?: number[][]; cellOrigin?: number[]; faceCells?: Uint16Array };
       const local = faceCells?.[hit.faceIndex!];
-      const cell = cells ? cells[hit.instanceId!] : [
+      const tiled = hit.object.userData.tiled as { min: number[]; max: number[] } | undefined;
+      const cell = tiled ? hit.point.toArray().map((n, axis) => Math.min(tiled.max[axis] - 1, Math.max(tiled.min[axis], Math.floor(n)))) : cells ? cells[hit.instanceId!] : [
         cellOrigin![0] + local! % CHUNK_SIZE,
         cellOrigin![1] + Math.floor(local! / CHUNK_SIZE ** 2),
         cellOrigin![2] + Math.floor(local! / CHUNK_SIZE) % CHUNK_SIZE,

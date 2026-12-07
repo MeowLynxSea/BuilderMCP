@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 
-export const CHUNK_SIZE = 16;
+import { CHUNK_SIZE } from '../core/block-store.ts';
+export { CHUNK_SIZE } from '../core/block-store.ts';
 const MAX_ARRAY_BYTES = 4 * 1024 * 1024;
 
 /** One page of a texture array: the layers it holds and the material that draws them. */

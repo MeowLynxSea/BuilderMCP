@@ -368,7 +368,7 @@ function buildFluidGeometry({ type, heights, angle, faces: fluidFaces, sprites }
   return finishBatches(batches);
 }
 
-export function buildGeometry(catalog: TextureCatalog, part: ModelPart, tint: THREE.Color | (THREE.Color | null)[] = white, flatLight = false, patches?: Map<number, ConnectedPatch | false>) {
+export function buildGeometry(catalog: TextureCatalog, part: ModelPart, tint: THREE.Color | (THREE.Color | null)[] = white, flatLight = false, patches?: Map<number, ConnectedPatch | false>, tileScale?: number[]) {
   if (part.fluid) return buildFluidGeometry(part.fluid, flatLight);
   const model = part.model!;
   const { uvlock } = part;
@@ -401,6 +401,13 @@ export function buildGeometry(catalog: TextureCatalog, part: ModelPart, tint: TH
       const faceTint = tinted ? (Array.isArray(tint) ? tint[face.tintindex!] ?? white : tint) : white;
       const color = faceTint.clone().multiplyScalar(light);
       const uvs = faceUvs(face, direction, from!, to!, uvTransforms[direction]);
+      const uvScale = [1, 1];
+      if (tileScale) {
+        for (let axis = 0; axis < 2; axis++) {
+          const edge = vertices.findIndex((_, i) => uvs[i][axis] !== uvs[0][axis] && uvs[i][1 - axis] === uvs[0][1 - axis]);
+          if (edge > 0) uvScale[axis] = tileScale[vertices[edge].toArray().findIndex((n, i) => n !== vertices[0].getComponent(i))];
+        }
+      }
       vertices.forEach((vertex, index) => {
         let [u, v] = uvs[index];
         u /= 16;
@@ -411,8 +418,9 @@ export function buildGeometry(catalog: TextureCatalog, part: ModelPart, tint: TH
           u = (tile % sheet.size + u) / sheet.size + (0.5 - u) / sheet.width;
           v = (Math.floor(tile / sheet.size) + v) / sheet.size + (0.5 - v) / sheet.height;
         }
+        if (tileScale) vertex.multiply(new THREE.Vector3(...tileScale));
         batch.position.push(vertex.x, vertex.y, vertex.z);
-        batch.uv.push(u, 1 - v);
+        batch.uv.push(u * uvScale[0], (1 - v) * uvScale[1]);
         batch.color.push(color.r, color.g, color.b);
       });
       batch.indices.push(start, start + 1, start + 2, start, start + 2, start + 3);

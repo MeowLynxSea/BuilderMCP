@@ -643,6 +643,15 @@ export class BlockCatalog {
     return this.#fluidShapes.get(key)!;
   }
 
+  uniformPart(state: BlockState) {
+    if (this.hasFluidTextures && this.#fluidOf(state)) return null;
+    const definition = this.states.get(state.name);
+    if (definition && (partsOf(definition).length || variantsOf(definition).some(([, choice]) => Array.isArray(choice) && choice.length > 1))) return null;
+    const [part, extra] = this.parts(state, [0, 0, 0]);
+    if (!part || extra || part.fluid || part.marker || part.x || part.y || part.z) return null;
+    return part;
+  }
+
   parts(state: BlockState, pos: Position, entity?: BlockEntity, blockAt?: BlockAt): ModelPart[] {
     const fluid = this.hasFluidTextures ? this.#fluidOf(state) : null;
     const sprites = fluid && this.#fluidSprites.get(fluid.type);

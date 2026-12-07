@@ -4,7 +4,7 @@
   "requestMiB": { "label": "HTTP 请求体上限（MiB）", "default": 32, "min": 1, "max": 128 },
   "pendingRequests": { "label": "同时等待的请求上限", "default": 64, "min": 1, "max": 256 },
   "setBlocks": { "label": "单批写入的条目上限", "default": 100000, "min": 1, "max": 1000000, "schema": ["set_blocks", "blocks", "maxItems"] },
-  "fillVolume": { "label": "单次填充的体积上限（格）", "default": 4000000, "min": 1, "max": 16000000 },
+  "fillVolume": { "label": "单次填充的体积上限（格）", "default": 100000000, "min": 1, "max": 100000000 },
   "openPaths": { "label": "单批打开的文件上限", "default": 64, "min": 1, "max": 256, "schema": ["open_project", "paths", "maxItems"] },
   "renderStates": { "label": "单次预览的方块状态上限", "default": 64, "min": 1, "max": 256, "schema": ["render_block_states", "states", "maxItems"] },
   "listBlocks": { "label": "方块列表每页上限", "default": 5000, "min": 1, "max": 20000, "schema": ["list_blocks", "limit", "maximum"] },

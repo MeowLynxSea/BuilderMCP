@@ -9,7 +9,7 @@ import { evaluate } from './expression.ts';
 import { createMaterials } from './materials.ts';
 import { anchorsOf, partOf, anchorValue } from './model.ts';
 import { STEP, resolveRelations } from './resolve.ts';
-import { boundsOf, stateKey } from '../core/scene.ts';
+import { stateKey } from '../core/scene.ts';
 import { applyStep, expand, planStep, stepOf } from './ops/index.ts';
 import type { BimModel } from './model.ts';
 import type { BuildScene } from '../core/scene.ts';
@@ -156,7 +156,7 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
   const working: DatumModel = { levels: new Map(model.levels), axes: new Map(model.axes) };
   const planned = new Map<string, { anchors: Anchors }>();
   const overlay = new Map<string, BlockState | null>();
-  const sceneBounds = scene.blocks.size ? boundsOf(scene.blocks.values()) : null;
+  const sceneBounds = scene.bounds;
   const view: View = {
     bounds: sceneBounds,
     get: (x, y, z) => {

@@ -28,7 +28,7 @@ test('merged chunk meshes keep texture layers and local cell coordinates for pic
   camera.position.set(-9.5, 1.5, 10);
   const view = {
     canvas: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 200 }) },
-    camera, raycaster: new THREE.Raycaster(), views: new Map([['-1,0,0', group]]),
+    camera, raycaster: new THREE.Raycaster(), group: { children: [group] }, tileRegions: new Map(),
     updateMarkers() {}, markers: new Set(),
   };
   assert.deepEqual(Viewport.prototype.pick.call(view, 100, 100), { cell: [-10, 1, 2], place: [-10, 1, 3] });

@@ -54,6 +54,33 @@ test('bulk MCP edits yield without exposing partial results and undo as one chan
   assert.equal(scene.blocks.get('0,0,0').state.name, 'minecraft:stone');
 });
 
+test('a hundred million cells can be filled and edited without expanding uniform sections', async () => {
+  const scene = new BuildScene(emptyProject());
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => ({ state: stateOf }), status() {} });
+  const from = [-16, -16, -16];
+  const to = [383, 383, 608];
+  assert.deepEqual(await call('fill_box', { from, to, state: 'stone' }), { changes: 100_000_000, blockCount: 100_000_000 });
+  assert.deepEqual(scene.bounds, { min: from, max: to, size: [400, 400, 625] });
+  assert.equal(scene.blocks.sectionCount, 25_000);
+  assert.equal(scene.blocks.cuboid('-1,-1,-1').state.name, 'minecraft:stone');
+  const lastPage = await call('list_blocks', { offset: 99_999_999, limit: 1 });
+  assert.equal(lastPage.total, 100_000_000);
+  assert.deepEqual(lastPage.items[0].pos, to);
+  assert.equal(lastPage.nextOffset, null);
+  const snapshot = scene.blocks.copy();
+  const edited = [382, 383, 608];
+  assert.equal(await scene.setBlock({ pos: edited, state: null }), 1);
+  assert.equal(scene.blocks.get(edited.join(',')), undefined);
+  assert.equal(snapshot.get(edited.join(',')).state.name, 'minecraft:stone');
+  const page = await call('list_blocks', { from: edited, to });
+  assert.equal(page.total, 1);
+  assert.deepEqual(page.items[0].pos, to);
+  assert.equal(await scene.undo(), true);
+  assert.equal(scene.blocks.size, 100_000_000);
+  assert.equal(await scene.removeBox(from, to), 100_000_000);
+  assert.equal(scene.bounds, null);
+});
+
 test('MCP applies custom limits to each request and uses larger limits by default', async () => {
   const scene = new BuildScene(emptyProject());
   const call = editorMcp(() => scene, {

@@ -1,3 +1,4 @@
+import { BuildScene, emptyProject } from '../src/core/scene.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildGeometry, faceNeighbors, modelOcclusion } from '../src/rendering/model-geometry.ts';
@@ -56,22 +57,20 @@ test('only closed opaque candidates spanning a whole cell boundary can hide a ne
 test('removing a block at a chunk boundary rebuilds both sides after updating the cell', () => {
   const block = { pos: [-1, 5, 5], state: { name: 'test:panel' } };
   const key = cellKey(block.pos);
-  const previous = new Map([[key, block]]);
-  const chunks = new Map([['-1,0,0', previous]]);
+  const build = new BuildScene({ ...emptyProject(), blocks: [block, { ...block, pos: [0, 5, 5] }] });
   const rebuilt = [];
   const view = Object.create(Viewport.prototype);
   Object.assign(view, {
-    catalog, chunks, pendingEdits: [], chunkUpdates: new Set(),
+    build, catalog, chunks: build.blocks, views: new Map([['-1,0,0', {}]]), pendingEdits: [], chunkUpdates: new Set(), dirtyTileRegions: new Set(),
     updateSelection() {},
     rebuildChunk(chunk) {
-      assert.equal(previous.has(key), false);
+      assert.equal(this.chunks.has(key), false);
       rebuilt.push(chunk);
       this.chunkUpdates.delete(chunk);
     },
   });
-
-  view.sceneChanged({ changes: new Map([[key, { before: block, after: null }]]), side: 'after' });
-  assert.equal(previous.has(key), true);
+  build.onChange(change => view.sceneChanged(change));
+  build.setBlock({ pos: block.pos, state: null });
   assert.deepEqual(rebuilt, []);
   view.processChunkUpdates();
   assert.deepEqual(rebuilt, ['-1,0,0', '0,0,0']);

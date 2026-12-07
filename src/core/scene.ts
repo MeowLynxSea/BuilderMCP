@@ -1,5 +1,7 @@
 import { dataVersionFor } from './minecraft-versions.ts';
 import { blockEntityOf, sameBlockEntity } from './block-entities.ts';
+import { BlockStore } from './block-store.ts';
+import type { SectionChanges } from './block-store.ts';
 
 export type BlockEntity =
   | { patterns: Array<{ pattern: string; color: string }> }
@@ -17,11 +19,13 @@ export interface Clipboard { selection: { blocks: Block[]; size: Position } | nu
 export interface Box { min: Position; max: Position; size: Position }
 interface Transform { origin?: unknown; size?: unknown; rotation?: number }
 export type BlockChanges = Map<string, { before: Block | null; after: Block | null }>;
-export interface SceneChange { reset?: boolean; selection?: boolean; changes?: BlockChanges; side?: 'before' | 'after' }
+export interface SceneChange { reset?: boolean; selection?: boolean; changes?: BlockChanges; sections?: SectionChanges; side?: 'before' | 'after' }
 type Updates = Map<string, Block | null>;
 type MetadataChange = { before: ProjectMetadata; after: ProjectMetadata };
 interface HistoryEntry {
   updates: Updates;
+  sections?: SectionChanges;
+  weight?: number;
   metadata?: MetadataChange;
   beforeSelection: Set<string>;
   afterSelection: Set<string>;
@@ -35,7 +39,7 @@ export const DEFAULT_DATA_VERSION = dataVersionFor('1.21.1')!;
 export const JAVA_STRUCTURE_FORMATS = ['nbt', 'litematic'] as const;
 export const DEFAULT_BLOCK_LIMIT = 2 ** 31;
 export const MAX_COORDINATE = 1_000_000;
-const MAX_FILL_VOLUME = 2_000_000;
+const MAX_FILL_VOLUME = 100_000_000;
 const MAX_HISTORY_CHANGES = 500_000;
 const STAGED_EDIT_SIZE = 16_384;
 const resourceId = /^[a-z0-9_.-]+:[a-z0-9_./-]+$/;
@@ -162,7 +166,7 @@ export class BuildScene {
   declare name: string;
   declare dataVersion: number;
   #editing = false;
-  blocks = new Map<string, Block>();
+  blocks = new BlockStore();
   selection = new Set<string>();
   listeners = new Set<(change: SceneChange) => void>();
   history: HistoryEntry[] = [];
@@ -214,11 +218,11 @@ export class BuildScene {
     this.assertIdle();
     if (version !== 1 || !Array.isArray(blocks)) throw new Error('项目格式不受支持。');
     const metadata = projectMetadata(name, dataVersion);
-    const loaded = new Map<string, Block>();
+    const loaded = new BlockStore();
     for (const input of blocks) {
       const pos = [...point(input?.pos)];
       const state = stateOf(input?.state);
-      if (!isAir(state.name)) loaded.set(cellKey(pos), placedBlock(pos, state, blockEntityOf(state, input.blockEntity)));
+      if (!isAir(state.name)) loaded.write(pos, placedBlock(pos, state, blockEntityOf(state, input.blockEntity)));
     }
     this.blocks = loaded;
     Object.assign(this, metadata);
@@ -233,7 +237,7 @@ export class BuildScene {
     return { version: 1, name: this.name, dataVersion: this.dataVersion, blocks: [...this.blocks.values()] };
   }
 
-  get bounds() { return boundsOf(this.blocks.values()); }
+  get bounds() { return this.blocks.bounds; }
   get selected() { return [...this.selection].map((key) => this.blocks.get(key)).filter((block) => block !== undefined); }
   get clipboardSize() { return this.#clipboard.selection?.size.slice() ?? null; }
 
@@ -253,7 +257,9 @@ export class BuildScene {
   selectBox(a: unknown, b: unknown) {
     const box = boxBetween(point(a), point(b));
     const keys = [];
-    for (const [key, { pos }] of this.blocks) if (inBox(pos, box)) keys.push(key);
+    for (const key of this.blocks.keysInBox(box)) {
+      for (const { pos } of this.blocks.sectionValues(key)) if (inBox(pos, box)) keys.push(cellKey(pos));
+    }
     return this.select(keys);
   }
 
@@ -341,6 +347,7 @@ export class BuildScene {
     const interior = size.reduce((n, edge) => n * Math.max(0, edge - 2), 1);
     if (volume > maxVolume) throw new Error(`填充区域超过 ${maxVolume.toLocaleString()} 格。`);
     this.#checkBlockCount(volume - (hollow ? interior : 0));
+    if (volume > MAX_HISTORY_CHANGES) return yield* this.#editSections({ min, max }, state, blockEntity, entity === undefined, hollow);
 
     const updates: Updates = new Map();
     if (hollow && interior) {
@@ -365,16 +372,51 @@ export class BuildScene {
   removeBox(a: unknown, b: unknown) { return this.#edit(this.#removeBox(a, b)); }
 
   *#removeBox(a: unknown, b: unknown): Generator<void, number, unknown> {
+    const box = boxBetween(point(a), point(b));
+    if (box.size.reduce((volume, edge) => volume * edge, 1) > MAX_HISTORY_CHANGES) return yield* this.#editSections(box);
     const updates: Updates = new Map();
-    yield* this.#clearBox(boxBetween(point(a), point(b)), updates);
+    yield* this.#clearBox(box, updates);
     return yield* this.#apply(updates, this.selection);
   }
 
   *#clearBox(box: Pick<Box, 'min' | 'max'>, updates: Updates): Generator<void, void, unknown> {
-    for (const [key, { pos }] of this.blocks) {
-      if (inBox(pos, box)) updates.set(key, null);
+    for (const key of this.blocks.keysInBox(box)) {
+      for (const { pos } of this.blocks.sectionValues(key)) {
+        if (inBox(pos, box)) updates.set(cellKey(pos), null);
+        yield;
+      }
+    }
+  }
+
+  *#editSections(box: Pick<Box, 'min' | 'max'>, state?: BlockState, entity?: BlockEntity, preserveEntity = false, hollow = false) {
+    const sections = new Map<string, ReturnType<BlockStore['section']>>();
+    const inverse = new Map<string, ReturnType<BlockStore['section']>>();
+    const beforeCount = this.blocks.size;
+    let afterCount = beforeCount;
+    let changes = 0;
+    for (const key of this.blocks.keysInBox(box, Boolean(state))) {
+      const { section, changed } = this.blocks.editSection(key, box, state, entity, preserveEntity, hollow, sameBlockEntity);
+      if (changed) {
+        sections.set(key, section);
+        inverse.set(key, this.blocks.section(key));
+        afterCount += (section?.size ?? 0) - this.blocks.sectionSize(key);
+        changes += changed;
+      }
       yield;
     }
+    if (!changes) return 0;
+    this.#checkBlockCount(afterCount);
+    const beforeRevision = this.revision;
+    const beforeSelection = this.selection;
+    this.revision = ++this.lastRevision;
+    this.future = [];
+    this.blocks.replaceSections(sections);
+    this.selection = new Set([...beforeSelection].filter(key => this.blocks.has(key)));
+    if (changes > MAX_HISTORY_CHANGES) this.history = [];
+    else this.#pushHistory({ updates: new Map(), sections: inverse, weight: changes, beforeRevision, afterRevision: this.revision,
+      beforeSelection, afterSelection: this.selection, beforeCount, afterCount });
+    this.notify({ sections, side: 'after' });
+    return changes;
   }
 
   removeSelection() { return this.#edit(this.#removeSelection()); }
@@ -483,41 +525,40 @@ export class BuildScene {
     return inverse;
   }
 
-  *#stage(updates: Updates): Generator<void, Map<string, Block>, unknown> {
-    const blocks = new Map<string, Block>();
-    for (const [key, block] of this.blocks) {
-      const next = updates.get(key);
-      if (next !== null) blocks.set(key, next ?? block);
-      yield;
-    }
+  *#stage(updates: Updates) {
+    const blocks = this.blocks.copy();
     for (const [key, block] of updates) {
-      if (block && !this.blocks.has(key)) blocks.set(key, block);
+      const before = this.blocks.get(key);
+      blocks.write((block ?? before)!.pos, block);
       yield;
     }
     return blocks;
   }
 
-  #commit(updates: Updates, inverse: Updates | null, selection: Iterable<string>, afterCount: number, staged?: Map<string, Block>, metadata?: MetadataChange) {
+  #pushHistory(entry: HistoryEntry) {
+    this.history.push(entry);
+    let kept = 0;
+    for (let i = this.history.length - 1; i >= 0; i--) {
+      kept += this.history[i].weight ?? this.history[i].updates.size;
+      if (i < this.history.length - 60 || kept > MAX_HISTORY_CHANGES) {
+        this.history.splice(0, i + 1);
+        break;
+      }
+    }
+  }
+
+  #commit(updates: Updates, inverse: Updates | null, selection: Iterable<string>, afterCount: number, staged?: BlockStore, metadata?: MetadataChange) {
     const revision = ++this.lastRevision;
     const afterSelection = new Set(selection);
     this.future = [];
     if (inverse) {
-      this.history.push({
+      this.#pushHistory({
         updates: inverse, metadata,
         beforeSelection: this.selection, afterSelection,
         beforeRevision: this.revision, afterRevision: revision,
         beforeCount: this.blocks.size, afterCount,
       });
-      let kept = 0;
-      for (let i = this.history.length - 1; i >= 0; i--) {
-        kept += this.history[i].updates.size;
-        if (i < this.history.length - 60 || kept > MAX_HISTORY_CHANGES) {
-          this.history.splice(0, i + 1);
-          break;
-        }
-      }
     } else {
-      // Older edits cannot be undone across an edit that wasn't recorded.
       this.history = [];
     }
     const changes: BlockChanges = new Map();
@@ -525,12 +566,9 @@ export class BuildScene {
     this.#restore(changes, afterSelection, revision, staged, metadata?.after);
   }
 
-  #restore(changes: BlockChanges, keys: Iterable<string>, revision: number, staged?: Map<string, Block>, metadata?: ProjectMetadata) {
+  #restore(changes: BlockChanges, keys: Iterable<string>, revision: number, staged?: BlockStore, metadata?: ProjectMetadata) {
     if (staged) this.blocks = staged;
-    else for (const [key, change] of changes) {
-      if (change.after) this.blocks.set(key, change.after);
-      else this.blocks.delete(key);
-    }
+    else for (const { before, after } of changes.values()) this.blocks.write((after ?? before)!.pos, after);
     if (metadata) Object.assign(this, metadata);
     this.revision = revision;
     const selection = new Set<string>();
@@ -549,6 +587,17 @@ export class BuildScene {
     if (!entry) return false;
     const count = entry[`${side}Count`];
     this.#checkBlockCount(count);
+    if (entry.sections) {
+      const sections = entry.sections;
+      entry.sections = new Map([...sections.keys()].map(key => [key, this.blocks.section(key)]));
+      this.blocks.replaceSections(sections);
+      from.pop();
+      to.push(entry);
+      this.selection = entry[`${side}Selection`];
+      this.revision = entry[`${side}Revision`];
+      this.notify({ sections, side: 'after' });
+      return true;
+    }
     const { updates: inverse } = entry;
     const changes: BlockChanges = new Map();
     const nextInverse: Updates = new Map();
