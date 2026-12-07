@@ -1,0 +1,70 @@
+# 程序化搭建（build）
+
+整座建筑用 `build` 一次提交多步，**不要逐块摆放**。所有步骤先整体演算、检查通过，再一次写入场景，作为**一次撤销**。演算中途出错，场景原样不动。
+
+## 程序长什么样
+
+```json
+{
+  "seed": 7,
+  "templates": {
+    "bay": {
+      "params": ["x"],
+      "steps": [ { "op": "fill", "from": ["= x", 0, 0], "to": ["= x + 3", 3, 4], "material": "stone_bricks" } ]
+    }
+  },
+  "steps": [
+    { "op": "levels", "levels": { "GF": 64, "L2": "= @level:GF + 4" } },
+    { "op": "floor", "id": "ground", "from": [0, 0], "to": [12, 12], "y": "@level:GF", "material": "cobblestone" },
+    { "op": "walls", "id": "shell", "from": [0, 0], "to": [12, 12], "y": "= @level:GF + 1", "height": 4, "material": "stone_bricks" },
+    { "op": "roof", "id": "top", "from": [0, 0], "to": [12, 12], "y": "= @level:GF + 5", "kind": "gable", "material": "oak_planks" }
+  ]
+}
+```
+
+也可以直接给步骤数组 `[{…},{…}]`。步骤形如 `{ "op": "walls", "id": "shell", … }`，或 `{ "use": "bay", "args": { "x": 3 } }` 调模板。
+
+**变量怎么引用**：循环变量和模板参数是**普通名字**，只能出现在表达式里。表达式要写 `= x` 或 `{{x}}` 这种形式；光写 `"x"` 会被当成字符串。同理 `@` 开头只用于 `@level:`、`@grid:`、`@part.` 这三类引用，不能拿来引变量。
+
+## 标高与轴线（datums）
+
+- `levels` 命名标高：`{ "op": "levels", "levels": { "GF": 64, "L2": "= @level:GF + 4" } }`。后面用 `"y": "@level:L2"` 取用。
+- `grid` 命名轴线：`{ "op": "grid", "x": [ { "label": "A", "at": 0 }, { "label": "B", "at": 12 } ] }`，用 `"@grid:B"` 取坐标。x 轴默认按数字 1、2… 编号，z 轴按字母 A、B… 编号；直接给坐标数组 `["x": [0, 12]]` 时就按这个默认规则编号。
+- 标高和轴线**跨调用留存**，后续 `build` 可以继续引用，也可以继续用 `get_model` 读出来。
+- **楼板铺在标高处，墙从楼板的上一行砌起**，门和窗才会落在正确的行上。
+
+## 循环与模板
+
+- `repeat` 可以是：`3`（`i` 从 0 到 2）、`[1,2,5]`（`i` 取这些值）、`{ "var": "i", "from": 0, "to": 4, "step": 2 }`、`{ "var": "i", "in": [1,2,5] }`，或这些的数组（第一个是最外层）。
+- 循环变量在步骤参数和 `id` 里都可用（写成 `"= i"` 或 `"{{i}}"`），另有一个 `round`（当前轮次序号，从 0 开始）。
+- `id` 里必须体现变量，否则重复的步骤会互相覆盖：`"id": "floor_{{i}}"`。
+- 模板：`templates: { "NAME": { "params": ["x"], "steps": [...] } }`，调用时 `{ "use": "NAME", "args": { "x": 3 } }`。模板里用 `"= x"` 或 `"{{x}}"` 引用参数。模板嵌套最多 8 层。
+
+## 表达式与锚点
+
+- 表达式：以 `=` 或 `@` 开头的字符串，或填完 `{{ … }}` 后只剩算术的字符串。支持 `+ - * / % ^`、括号、`min max abs round floor ceil sqrt sign clamp sin cos atan2 hypot pi`，以及 `@part.anchor`、`@level:NAME`、`@grid:LABEL`。
+- `{{ 表达式 }}` 可以嵌在文本里替换成数值。
+- 每个部件自带锚点：`min` `max` `size` `center` `mid` `top_center` `min_xz` `max_xz` `center_xz`（点）、`bottom_y` `top_y`（数）、`width` `height` `depth`（数）。取点的某个分量用 `center_x`、`top_center_z` 这种写法。`walls` 步骤还会给出 `door` 锚点，指向门所在的那一格。
+
+## 材料
+
+- 材料可以是：方块 ID（`"oak_planks"`）、带属性的状态串、状态对象、它们的列表，或 `{ "方块": 权重 }` 混合。属性值是字符串。
+- **混合是逐格抽样的**：整面墙、整片地面混用几种材料会斑斑驳驳。要素净的表面只给一种材料；混合留给点缀，或只混差别明显的两种。`floor` 可以用 `pattern: "planks"` 把混合按整条木板分组。
+- 造型类步骤（屋顶、穹顶、拱、楼梯）接受"族"：给 `oak_planks` 会自动用上 `oak_stairs`、`oak_slab`。曲面不要自己体素化，交给编译器转成楼梯、半砖和整块。
+
+## 部件、重建与拆除
+
+- 给步骤加 `id`，它就成为建筑模型里的一个**部件**。
+- `get_model {}` 列出所有部件、完好程度和包围盒；`get_model {"part":"shell"}` 读它的锚点、`input`（当初的构建参数）和 `variables`。
+- 改方案后，用**同样的步骤**加 `{"only":["shell"]}` 只重建那一个部件；`levels` 和 `grid` 仍然生效。
+- `edit_model {"action":"remove","parts":["shell"]}` 拆掉部件，并把它占据之前的方块还原回去。
+- `edit_model {"action":"clear"}` 只清空模型账本，**方块留在场景里**；`{"action":"import","model":…}` 用 `get_model {"export":true}` 导出的文档替换模型。
+
+## 演算与预算
+
+- `build {"procedure":…,"dry_run":true}` 只演算不写入。返回里：
+  - `terrain`：改写的既有方块数 `replaced`、未直接接地的点数 `unsupported`、已测到的最大间隙 `maxGap`、向下 32 格仍未找到支撑的点数 `noSupportWithinDepth`，以及示例坐标。
+  - `space`：总图约束的冲突数与示例。
+  - `steps`：每步写了多少方块；`parts`：每个部件的格数与包围盒。
+- 默认按每个 X/Z 列**最低的建筑方块**做接地检查。有柱脚、挑檐时用 `support_points` 指定真正的接地点（只在 `dry_run` 下可用）。
+- 预算：单次调用展开的步数上限和写入次数上限（含重复写同一格）都由用户设置限定，默认值见 `src/mcp-limits.json`。超预算会直接报错，让你拆成多次调用——照做，别硬塞。

@@ -1,0 +1,21 @@
+{
+  "seed": 1,
+  "steps": [
+    { "op": "levels", "levels": { "GF": 64, "L2": "= @level:GF + 4" } },
+    { "op": "grid", "x": [ { "label": "A", "at": 0 }, { "label": "B", "at": 12 } ], "z": [ { "label": "S", "at": 0 }, { "label": "N", "at": 12 } ] },
+
+    { "op": "floor", "id": "ground", "from": [ 0, 0 ], "to": [ 12, 12 ], "y": "@level:GF", "thickness": 1, "material": "minecraft:cobblestone" },
+    { "op": "walls", "id": "shell_ground", "from": [ 0, 0 ], "to": [ 12, 12 ], "y": "= @level:GF + 1", "height": 3, "thickness": 1, "material": "minecraft:stone_bricks", "cap": "slab", "posts": "minecraft:stone_bricks",
+      "openings": [
+        { "side": "south", "at": { "x": 6 }, "kind": "door", "width": 1, "height": 2, "door": "minecraft:oak_door" },
+        { "side": "north", "at": { "x": 4 }, "kind": "window", "width": 2, "height": 2, "sill": 1, "glass": "minecraft:glass" }
+      ] },
+
+    { "op": "floor", "id": "upper", "from": [ 0, 0 ], "to": [ 12, 12 ], "y": "@level:L2", "thickness": 1, "material": "minecraft:oak_planks", "pattern": "planks" },
+    { "op": "walls", "id": "shell_upper", "from": [ 0, 0 ], "to": [ 12, 12 ], "y": "= @level:L2 + 1", "height": 3, "thickness": 1, "material": "minecraft:stone_bricks", "cap": "slab" },
+
+    { "op": "columns", "id": "porch", "at": [ [ 1, 1 ], [ 3, 1 ], [ 9, 1 ], [ 11, 1 ] ], "y": "= @level:GF + 1", "height": 3, "size": 1, "material": "minecraft:oak_fence", "base": "slab", "capital": "slab" },
+
+    { "op": "roof", "id": "top", "from": [ 0, 0 ], "to": [ 12, 12 ], "y": "= @level:L2 + 4", "kind": "gable", "ridge": "x", "overhang": 1, "material": "minecraft:oak_planks" }
+  ]
+}

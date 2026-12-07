@@ -1,0 +1,9 @@
+{
+  "regions": [
+    { "id": "keep_clear_yard", "from": [ -6, 60, -6 ], "to": [ 6, 72, 6 ], "rule": "keep_clear", "shape": "box", "note": "院子留空，只放地面和花草" },
+    { "id": "driveway", "from": [ 12, 60, -2 ], "to": [ 30, 72, 4 ], "rule": "reserve", "shape": "box", "allow_parts": [ "driveway" ], "note": "只有 driveway 这条 build 步骤能进" },
+    { "id": "keep_existing_wall", "from": [ -12, 60, 14 ], "to": [ -6, 68, 30 ], "rule": "preserve", "shape": "box", "note": "既有的石墙不许拆也不许换材质" },
+    { "id": "well_circle", "from": [ 20, 60, 20 ], "to": [ 28, 72, 28 ], "rule": "keep_clear", "shape": "cylinder", "note": "水井范围，圆柱" },
+    { "id": "guide_massing", "from": [ -20, 60, -20 ], "to": [ 20, 80, 20 ], "rule": "guide", "shape": "ellipsoid", "note": "体量参考，不参与校验" }
+  ]
+}

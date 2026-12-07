@@ -34,7 +34,7 @@
   },
   "tools": [
     {
-      "name": "get_scene", "description": "Read the active project, open project tabs, unsaved status, Minecraft Java release and DataVersion, bounds, block and selection counts, camera, and globally installed resource packs.",
+      "name": "get_scene", "description": "Read the active project, open project tabs, unsaved status, Minecraft Java release and DataVersion, bounds, block and selection counts, camera, the MCP access mode (read_write, read_only or disabled), and globally installed resource packs.",
       "annotations": { "readOnlyHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false }
     },

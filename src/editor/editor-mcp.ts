@@ -106,6 +106,7 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
       ...editor.projectInfo(), blockLimit: scene.blockLimit, language: editor.catalog().locale, bounds: scene.bounds,
       selection: { count: scene.selection.size, bounds: boundsOf(scene.selected) },
       camera: editor.cameraInfo(), resourcePacks: editor.packs(), openProjects: editor.openProjects(),
+      access: editor.access(),
     }),
     site_plan: (args, scene) => {
       const action = sitePlanAction(args);

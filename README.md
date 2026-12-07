@@ -62,7 +62,7 @@ npm run tauri dev
 
 ## MCP 接入
 
-在此项目的 Codex 会话中可用 `$builder-mcp` 引导 AI 选材、搭建、截图和保存。[Builder MCP 技能](.agents/skills/builder-mcp/SKILL.md)
+在此项目的 Codex 会话中可用 `$builder-mcp` 引导 AI 选材、搭建、截图和保存。技能入口是 [Builder MCP 技能](.agents/skills/builder-mcp/SKILL.md)，它只放工作流与路由：连接与权限、图元与选区、程序化搭建、步骤库、总图与地形、自检出图、交付录像和常见坑分别在 `references/` 下按需读取，`scripts/mcp_probe.py` 可探测本机 MCP 的当前状态与限额。
 
 启动桌面应用后，从「工具 → MCP 设置」复制地址。客户端选用 **Streamable HTTP**。可用以下配置的客户端将这段内容加入 MCP 配置。
 
