@@ -5,6 +5,7 @@
 // Steps with an id become parts in the model's ledger, so a later call can
 // rebuild one of them, or count from what another placed.
 
+import limitSettings from '../mcp-limits.json' with { type: 'json' };
 import { evaluate } from './expression.ts';
 import { createMaterials } from './materials.ts';
 import { anchorsOf, partOf, anchorValue } from './model.ts';
@@ -143,7 +144,7 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
   const document = (Array.isArray(procedure) ? { steps: procedure } : procedure) as RawDocument | null;
   if (!document || typeof document !== 'object' || !Array.isArray(document.steps) || !document.steps.length) throw new Error('A procedure needs steps, an array with at least one step.');
   const stepLimit = limits.steps ?? 400;
-  const blockLimit = limits.blocks ?? 300_000;
+  const blockLimit = limits.blocks ?? limitSettings.buildBlocks.default;
   const seed = Math.abs(Math.floor(Number(document.seed ?? 0))) || 0;
   const templates = new Map<string, BoundTemplate>(Object.entries((document.templates ?? {}) as Record<string, RawTemplate>).map(([name, template]): [string, BoundTemplate] => {
     if (!ID.test(name) || !template || !Array.isArray(template.steps) || !template.steps.length || (template.params ?? []).some(param => !ID.test(String(param)))) {

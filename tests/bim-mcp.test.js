@@ -3,6 +3,27 @@ import { test } from 'node:test';
 import { editorMcp } from '../src/editor/editor-mcp.ts';
 import { blockAt, catalog, sceneOf } from './bim-catalog.mjs';
 
+test('default budgets allow repeated build writes above 300,000 and ASCII views above 12,000 cells', async () => {
+  const scene = sceneOf();
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  const step = { op: 'fill', from: [0, 0, 0], to: [9, 9, 9], material: 'stone' };
+  const result = await call('build', { procedure: { steps: Array.from({ length: 301 }, () => step) } });
+  assert.equal(result.changes, 1000);
+  assert.equal(scene.blocks.size, 1000);
+  await call('set_blocks', { blocks: [{ pos: [399, 0, 399], state: 'stone' }] });
+  const query = { check: 'plan', at: 0, from: [0, 0, 0], to: [199, 0, 199] };
+  const { report } = await call('analyze', query);
+  assert.match(report, /Plan at y 0/);
+  const rows = report.split('\n').slice(2, 202);
+  assert.equal(rows.length, 200);
+  rows.forEach((row, z) => {
+    assert.equal(row.slice(0, 5).trim(), String(z));
+    assert.equal(row.slice(6).length, 200);
+  });
+  await assert.rejects(call('analyze', query, { analyzeView: 12_000 }), /40,000 cells, over the limit of 12,000/);
+  await assert.rejects(call('analyze', { ...query, to: [399, 0, 399] }), /160,000 cells, over the limit of 100,000/);
+});
+
 const house = {
   steps: [
     { op: 'levels', levels: { ground: 64 } },

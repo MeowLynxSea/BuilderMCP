@@ -3,6 +3,7 @@
 // elevations drawn in ASCII, and checks a builder would make by eye: whether a
 // room is closed, whether the build hangs together, whether there is room to walk.
 
+import limitSettings from '../mcp-limits.json' with { type: 'json' };
 import type { BuildScene } from '../core/scene.ts';
 import type { BlockState, Box, Model } from './types.ts';
 
@@ -180,7 +181,7 @@ export function analyze(scene: BuildScene, query: unknown, { limits = {}, model 
   }).join('');
   // A view is a grid of single characters with its coordinates on each row and a ruler above.
   const frame = (title: string, columns: number, rows: number, { from, step, name: axis }: { from: number; step: number; name: string }): void => {
-    const cap = limits.view ?? 12_000;
+    const cap = limits.view ?? limitSettings.analyzeView.default;
     if (columns * rows > cap) fail(`analyze: the ${check} would be ${columns} × ${rows} = ${number(columns * rows)} cells, over the limit of ${number(cap)}. Give from and to for a smaller box.`);
     const last = from + step * (columns - 1);
     lines.push(title, `     ${Array.from({ length: columns }, (_, index) => index % 10 ? ' ' : String(from + step * index).at(-1)).join('')}   (${axis} ${span(Math.min(from, last), Math.max(from, last))})`);
