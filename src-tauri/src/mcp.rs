@@ -637,7 +637,7 @@ mod tests {
         let set_blocks = tools.iter().find(|tool| tool.name == "set_blocks").unwrap();
         assert_eq!(carried(set_blocks), ["blockEntity", "cell", "state"]);
         let build = tools.iter().find(|tool| tool.name == "build").unwrap();
-        assert!(carried(build).is_empty());
+        assert_eq!(carried(build), ["cell"]);
     }
 
     #[test]

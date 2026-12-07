@@ -155,9 +155,9 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
     transform_selection: async (args, scene) => ({ changes: await scene.transform(args), count: scene.selection.size, bounds: boundsOf(scene.selected) }),
     mirror_selection: async (args, scene, { setBlocks }) => ({ changes: await scene.mirrorSelection(args, setBlocks), count: scene.selection.size, bounds: boundsOf(scene.selected) }),
     array_selection: async (args, scene, { setBlocks }) => ({ ...await scene.arraySelection(args, setBlocks), count: scene.selection.size, bounds: boundsOf(scene.selected) }),
-    scatter_on_surface: async ({ from, to, density, seed = 0, random_rotation }, scene, { setBlocks, analyzeCells }) => {
+    scatter_on_surface: async ({ from, to, density, seed = 0, random_rotation, min_support }, scene, { setBlocks, analyzeCells }) => {
       if (!Number.isSafeInteger(seed)) throw new Error('seed must be a safe integer.');
-      const result = await scene.scatterOnSurface({ from, to, density, sample: random(seed), randomRotation: random_rotation }, setBlocks, analyzeCells);
+      const result = await scene.scatterOnSurface({ from, to, density, sample: random(seed), randomRotation: random_rotation, minSupport: min_support }, setBlocks, analyzeCells);
       return { ...result, count: scene.selection.size, bounds: boundsOf(scene.selected) };
     },
     undo_redo: async ({ action }, scene) => {
@@ -221,11 +221,17 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
         note: 'The step library is too long to return in one go, so it comes in sections. Read it one section at a time: call list_build_steps with { section: "<id>" }, starting with "procedure" for the syntax and the step sections for the steps you need. A single step can also be read with { op: "<name>" }.',
       };
     },
-    build: async ({ procedure, dry_run = false, only }, scene, { buildSteps, buildBlocks }) => {
+    build: async ({ procedure, dry_run = false, only, support_points }, scene, { buildSteps, buildBlocks }) => {
       if (typeof dry_run !== 'boolean') throw new Error('dry_run must be a boolean.');
       if (only !== undefined && (!Array.isArray(only) || !only.length || only.some((id: unknown) => typeof id !== 'string'))) throw new Error('only must be a list of part ids.');
+      let supportPoints: number[][] | undefined;
+      if (support_points !== undefined) {
+        if (!dry_run || !Array.isArray(support_points) || !support_points.length || support_points.length > buildBlocks) throw new Error('support_points requires dry_run and a non-empty array within the build block limit.');
+        supportPoints = support_points.map(pos => point(pos, 'support_points'));
+        if (new Set(supportPoints.map(pos => pos.join(','))).size !== supportPoints.length) throw new Error('support_points must be unique.');
+      }
       const model = modelOf(scene);
-      const plan = planProcedure(procedure, { model, scene, catalog: editor.catalog(), limits: { steps: buildSteps, blocks: buildBlocks }, only, dryRun: dry_run } as Parameters<typeof planProcedure>[1]);
+      const plan = planProcedure(procedure, { model, scene, catalog: editor.catalog(), limits: { steps: buildSteps, blocks: buildBlocks }, only, dryRun: dry_run, supportPoints } as Parameters<typeof planProcedure>[1]);
       if (dry_run) return { ...plan.summary(), blockCount: scene.blocks.size };
       const catalog = editor.catalog();
       const changes = await scene.setBlocks(plan.entries.map(([x, y, z, state]) => ({ pos: [x, y, z] as Position, state })), state => catalog.state(state));

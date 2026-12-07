@@ -32,6 +32,36 @@ test('default budgets allow repeated build writes above 300,000 and ASCII views 
   await assert.rejects(call('analyze', { ...query, to: [399, 0, 399] }), /160,000 cells, over the limit of 100,000/);
 });
 
+test('build previews slope gaps and replacement, with optional post contacts and grading', async () => {
+  const scene = sceneOf();
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  await call('set_blocks', { blocks: [
+    { pos: [0, 60, 0], state: 'stone' },
+    { pos: [1, 64, 0], state: 'stone' },
+    { pos: [2, 64, 0], state: 'stone' },
+    { pos: [2, 65, 0], state: 'stone' },
+    { pos: [3, 30, 0], state: 'stone' },
+  ] });
+  const floor = { op: 'floor', id: 'deck', from: [0, 0], to: [3, 0], y: 65, material: 'oak_planks' };
+  const preview = options => call('build', { procedure: [floor], dry_run: true, ...options });
+  assert.deepEqual((await preview()).terrain, {
+    replaced: 1, replacedExamples: [[2, 65, 0]], contacts: 4, supported: 2, unsupported: 2,
+    maxGap: 4, noSupportWithinDepth: 1, scanDepth: 32,
+    gapExamples: [{ pos: [0, 65, 0], gap: 4 }, { pos: [3, 65, 0], gap: null }],
+  });
+  const posts = await preview({ support_points: [[1, 65, 0], [2, 65, 0]] });
+  assert.deepEqual([posts.terrain.contacts, posts.terrain.unsupported, posts.terrain.replaced], [2, 0, 1]);
+  await assert.rejects(preview({ support_points: [[0, 64, 0]] }), /not a planned construction block/);
+  assert.equal(blockAt(scene, 2, 65, 0), 'stone');
+  const grade = { op: 'grade_site', id: 'pad', from: [0, 0], to: [3, 0], y: 64 };
+  const graded = await preview({ procedure: [grade, floor] });
+  assert.deepEqual([graded.terrain.replaced, graded.terrain.supported, graded.terrain.unsupported], [0, 4, 0]);
+  await call('build', { procedure: [grade, floor] });
+  assert.equal(blockAt(scene, 0, 64, 0), 'dirt');
+  assert.equal(blockAt(scene, 2, 65, 0), 'oak_planks');
+  assert.equal((await preview({ only: ['deck'] })).terrain.replaced, 0);
+});
+
 const house = {
   steps: [
     { op: 'levels', levels: { ground: 64 } },

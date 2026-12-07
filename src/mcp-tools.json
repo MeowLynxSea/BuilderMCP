@@ -159,12 +159,13 @@
       }, "oneOf": [{ "required": ["count"], "not": { "required": ["spacing"] } }, { "required": ["spacing"], "not": { "required": ["count"] } }] }
     },
     {
-      "name": "scatter_on_surface", "description": "Scatter the selected blocks as a rigid object on the highest occupied cell in each X/Z column inside a surface region. density is the probability per occupied column; seed makes the result reproducible. Conflicting placements are skipped as whole instances.",
+      "name": "scatter_on_surface", "description": "Scatter the selected blocks as a rigid object above the highest supporting cell in each X/Z column inside the search region. density is the probability per sampled column. seed makes the result reproducible. Skip whole instances on collision or insufficient ground contact. skippedUnsupported counts instances skipped for insufficient contact.",
       "annotations": { "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["from", "to", "density"], "additionalProperties": false, "properties": {
         "from": { "$ref": "#/$defs/cell" }, "to": { "$ref": "#/$defs/cell" },
         "density": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
-        "seed": { "type": "integer", "default": 0 }, "random_rotation": { "type": "boolean", "default": false }
+        "seed": { "type": "integer", "default": 0 }, "random_rotation": { "type": "boolean", "default": false },
+        "min_support": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5, "description": "Minimum fraction of the object's lowest-layer blocks with support immediately underneath. Set to 0 to allow overhangs without a contact check." }
       } }
     },
     {
@@ -251,7 +252,8 @@
       "annotations": { "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["procedure"], "additionalProperties": false, "properties": {
         "procedure": { "anyOf": [{ "type": "object" }, { "type": "array", "minItems": 1 }], "description": "{ seed?, templates?: { NAME: { params?: [names], steps: [step] } }, steps: [step, …] }, or just the steps. A step is { op, …arguments, id?, repeat? }, or { use: TEMPLATE, args?: {…}, repeat? }." },
-        "dry_run": { "type": "boolean", "default": false, "description": "Plan, check and report without writing." },
+        "dry_run": { "type": "boolean", "default": false, "description": "Plan without writing. The terrain report counts changed existing blocks and unsupported contacts, with example coordinates. By default it checks the lowest construction block in each X/Z column. It searches 32 blocks down and reports contacts with no support in that distance separately." },
+        "support_points": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/cell" }, "description": "With dry_run, check these planned construction blocks as the ground contacts, for example the bottoms of posts. Cover counts still include the whole build." },
         "only": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Run only the steps with these ids, as to rebuild one part with new arguments. Levels and axes still apply." }
       } }
     },

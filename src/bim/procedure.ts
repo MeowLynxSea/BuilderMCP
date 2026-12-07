@@ -10,7 +10,7 @@ import { evaluate } from './expression.ts';
 import { createMaterials } from './materials.ts';
 import { anchorsOf, partOf, anchorValue } from './model.ts';
 import { STEP, resolveRelations } from './resolve.ts';
-import { stateKey } from '../core/scene.ts';
+import { isAir, isGroundSupport, stateKey } from '../core/scene.ts';
 import { applyStep, expand, planStep, stepOf } from './ops/index.ts';
 import type { BimModel } from './model.ts';
 import type { BuildScene } from '../core/scene.ts';
@@ -133,13 +133,67 @@ const describe = (variables: Variables): string => {
  * Plans a procedure against the scene as it is. Nothing is written and the
  * ledger is not touched until the plan is committed, once the scene holds it.
  */
-export function planProcedure(procedure: unknown, { model, scene, catalog, limits = {}, only, dryRun = false }: {
+const SUPPORT_SCAN_DEPTH = 32;
+const TERRAIN_EXAMPLE_LIMIT = 5;
+
+function terrainReport(
+  construction: Set<string>, overlay: Map<string, BlockState | null>,
+  before: (key: string) => BlockState | null, supportPoints?: number[][],
+) {
+  const footprint = new Map<string, number[]>();
+  const replacedExamples: number[][] = [];
+  let replaced = 0;
+  for (const key of construction) {
+    const state = overlay.get(key);
+    if (!state || isAir(state.name)) continue;
+    const [x, y, z] = key.split(',').map(Number);
+    const previous = before(key);
+    if (previous && !isAir(previous.name) && stateKey(previous) !== stateKey(state)) {
+      replaced++;
+      if (replacedExamples.length < TERRAIN_EXAMPLE_LIMIT) replacedExamples.push([x, y, z]);
+    }
+    if (!supportPoints) {
+      const column = `${x},${z}`;
+      if (y < (footprint.get(column)?.[1] ?? Infinity)) footprint.set(column, [x, y, z]);
+    }
+  }
+
+  let contacts = 0;
+  let supported = 0;
+  let noSupportWithinDepth = 0;
+  let maxGap: number | null = null;
+  const gapExamples: { pos: number[]; gap: number | null }[] = [];
+  for (const pos of supportPoints ?? footprint.values()) {
+    const [x, y, z] = pos;
+    if (supportPoints) {
+      const key = `${x},${y},${z}`;
+      const state = overlay.get(key);
+      if (!construction.has(key) || !state || isAir(state.name)) throw new Error(`support_points: [${pos}] is not a planned construction block.`);
+    }
+    contacts++;
+    let depth = 1;
+    for (; depth <= SUPPORT_SCAN_DEPTH; depth++) {
+      const key = `${x},${y - depth},${z}`;
+      const state = overlay.has(key) ? overlay.get(key) : before(key);
+      if (isGroundSupport(state)) break;
+    }
+    const gap = depth <= SUPPORT_SCAN_DEPTH ? depth - 1 : null;
+    if (gap === 0) supported++;
+    if (gap === null) noSupportWithinDepth++;
+    else maxGap = Math.max(maxGap ?? 0, gap);
+    if (gap !== 0 && gapExamples.length < TERRAIN_EXAMPLE_LIMIT) gapExamples.push({ pos, gap });
+  }
+  return { replaced, replacedExamples, contacts, supported, unsupported: contacts - supported, maxGap, noSupportWithinDepth, scanDepth: SUPPORT_SCAN_DEPTH, gapExamples };
+}
+
+export function planProcedure(procedure: unknown, { model, scene, catalog, limits = {}, only, dryRun = false, supportPoints }: {
   model: ProcedureModel;
   scene: BuildScene;
   catalog: Catalog;
   limits?: { steps?: number; blocks?: number };
   only?: string[];
   dryRun?: boolean;
+  supportPoints?: number[][];
 }) {
   const document = (Array.isArray(procedure) ? { steps: procedure } : procedure) as RawDocument | null;
   if (!document || typeof document !== 'object' || !Array.isArray(document.steps) || !document.steps.length) throw new Error('A procedure needs steps, an array with at least one step.');
@@ -159,6 +213,8 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
   const overlay = new Map<string, BlockState | null>();
   let gradingBase = new Map<string, BlockState | null>();
   const gradeWrites = new Set<string>();
+  const terrainWrites = dryRun ? new Map<string, BlockState | null>() : undefined;
+  const construction = dryRun ? new Set<string>() : undefined;
   const sceneBounds = scene.bounds;
   const view: View = {
     bounds: sceneBounds,
@@ -240,8 +296,13 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
         const grade = one.op === 'grade_site';
         if (grade && id !== undefined) gradingBase = model.restoresFor([id]);
         const plan = planStep(one.op, argumentsOf(one), ctx, variables);
-        for (const [key, state] of gradingBase) if (!overlay.has(key)) { overlay.set(key, state); gradeWrites.add(key); }
+        for (const [key, state] of gradingBase) if (!overlay.has(key)) {
+          overlay.set(key, state);
+          gradeWrites.add(key);
+          terrainWrites?.set(key, state);
+        }
         gradingBase.clear();
+        const terrain = grade || one.op === 'terrain' || one.op === 'import_heightmap';
         plan.emit({
           put(x, y, z, state) {
             if (++puts > blockLimit) throw new Error(`the procedure writes more than ${blockLimit.toLocaleString('en-US')} blocks. Split it into several calls.`);
@@ -250,6 +311,10 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
             overlay.set(key, state);
             if (grade) gradeWrites.add(key);
             else gradeWrites.delete(key);
+            if (terrain) {
+              terrainWrites?.set(key, state);
+              construction?.delete(key);
+            } else construction?.add(key);
             last.set(key, id);
             if (id !== undefined) mine.set(key, state);
           },
@@ -295,12 +360,18 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
   for (const part of parts) for (const key of part.cells.keys()) if (!model.claims.has(key)) fresh.set(key, scene.blocks.get(key)?.state ?? null);
   // Cells that end as they began are left out, and parts being rebuilt first give back what they covered.
   const entries: [number, number, number, BlockState | null][] = [];
-  for (const [key, state] of new Map([...model.restoresFor(planned.keys()), ...overlay])) {
+  const restores = model.restoresFor(planned.keys());
+  for (const [key, state] of new Map([...restores, ...overlay])) {
     const current = scene.blocks.get(key)?.state ?? null;
     if ((current ? stateKey(current) : null) === (state ? stateKey(state) : null)) continue;
     entries.push([...key.split(',').map(Number), state] as [number, number, number, BlockState | null]);
   }
   entries.sort((left, right) => left[1] - right[1] || left[2] - right[2] || left[0] - right[0]);
+  const terrain = construction && terrainWrites && terrainReport(construction, overlay, key => {
+    if (terrainWrites.has(key)) return terrainWrites.get(key)!;
+    if (restores.has(key)) return restores.get(key)!;
+    return scene.blocks.get(key)?.state ?? null;
+  }, supportPoints);
 
   return {
     entries,
@@ -309,6 +380,7 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
     summary() {
       return {
         dryRun,
+        ...(terrain && { terrain }),
         steps,
         parts: parts.map(part => ({ id: part.id, op: part.op, blocks: part.cells.size, box: part.box ? [part.box.min, part.box.max] : null, ...(Object.keys(part.refs).length ? { refs: part.refs } : {}) })),
         changes: entries.length,

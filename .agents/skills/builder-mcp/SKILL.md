@@ -21,7 +21,7 @@ description: 用方块工坊的 Builder MCP 搭建、编辑、检查或导出 Mi
 
 - 用 `mirror_selection {"axis":"x"}` 围绕选区中心翻转，或用 `{"plane":"yz","at":10.5,"copy":true}` 以指定平面保留原件并复制镜像。`at` 用方块坐标，可取半整数。
 - 用 `array_selection {"from":[0,0,0],"to":[12,0,0],"count":4}` 在两端之间放置四件。阵列点是构件包围盒最小角，与原件最小角重合时复用原件。也可用 `spacing` 代替 `count`，按指定间距走到终点前最后一步。镜像和阵列遇到方块重叠会整批拒绝。
-- 用 `scatter_on_surface {"from":[0,10,0],"to":[30,20,30],"density":0.15,"seed":42}` 将选区作为构件散布到范围内各 X/Z 列的最高方块上方。密度是每列的采样概率，源选区不参与地表计算，整件碰撞时跳过。可用 `random_rotation: true` 随机做 Y 轴直角旋转。三种操作产生的块编辑均可一次撤销。
+- 用 `scatter_on_surface {"from":[0,10,0],"to":[30,20,30],"density":0.15,"seed":42}` 将选区散布到范围内各 X/Z 列最高的支撑方块上方。密度是每列的采样概率，源选区不参与支撑判断。整件碰撞或底层接地比例低于 `min_support`（默认 `0.5`）时跳过，`skippedUnsupported` 报告因接地不足跳过的件数。要求底层全部接地时设为 `1`。可用 `random_rotation: true` 随机做 Y 轴直角旋转。三种操作产生的块编辑均可一次撤销。
 
 ## 程序化搭建
 
@@ -30,7 +30,7 @@ description: 用方块工坊的 Builder MCP 搭建、编辑、检查或导出 Mi
 - 给之后要重建或引用的步骤加 `id`。`get_model {}` 列出部件、完好程度和包围盒，`{"part":"shell"}` 读取它的锚点，如 `min`、`center`、`top_y` 和门所在的 `door`。改动方案后，用相同的步骤加 `{"only":["shell"]}` 只重建该部件；`edit_model {"action":"remove","parts":["shell"]}` 拆除部件并还原它占据之前的方块。
 - 屋顶、穹顶、拱、楼梯、`solid` 和 `surface` 由编译器转成楼梯、半砖和整块，不要把曲面体素化。墙、栅栏、玻璃板和楼梯拐角会按原版规则自动连接。
 - 材料的 `{ 方块: 权重 }` 混合是逐格随机抽取的：整面墙、整片地面混用几种材料会显得斑斑驳驳、很不干净。要素净的表面就只给一种材料，混合留给点缀，或只混差别明显的两种材料；`floor` 用 `pattern: "planks"` 可以把混合按整条木板分组，而不是逐格抽取。
-- 地基先用 `steps.terrain` 中的 `grade_site` 试算（`build` 的 `dry_run: true` 返回 `metrics.cut` / `metrics.fill`）。可用 `import_heightmap` 从高度矩阵、ESRI ASCII DEM 或局部等高线创建场地；用 `analyze` 的 `slope` 看坡度和下坡坡向，不带 `view` 的 `elevation` 看高程分布。
+- 在地形上建造时，先看 `build` 预演返回的 `terrain`。`replaced` 是改写的已有方块数，`unsupported` 是下方未直接接地的点数，`maxGap` 是已测到的最大间隙，`noSupportWithinDepth` 是向下 32 格未找到支撑的点数。默认检查每个 X/Z 列的最低建筑方块，有柱脚或挑檐时用 `support_points` 指定实际接地点。优先挪位或做局部支撑，用 `analyze section` 对照坡地和入口。需要平场时，用 `steps.terrain` 的 `grade_site` 试算 `metrics.cut` / `metrics.fill`。可用 `import_heightmap` 创建场地，也可用 `analyze` 的 `slope` 看坡向、不带 `view` 的 `elevation` 看高程分布。
 - 搭建后用 `analyze` 自检：`{"check":"enclosure"}` 看房间是否围合，`{"check":"connected"}` 看结构是否连成一体，`{"check":"clearance","at":65}` 看能否通行，`plan`、`section`、带 `view` 的 `elevation` 以字符视图核对位置，再用 `capture_screenshot` 看效果。
 
 ## 检查和交付

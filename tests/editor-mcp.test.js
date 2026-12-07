@@ -113,6 +113,32 @@ test('MCP applies custom limits to each request and uses larger limits by defaul
   assert.equal(await call('export_replay', { max_edge: 3840 }), 3840);
 });
 
+test('MCP scatter skips unsupported platforms and checks only a lamp foot', async () => {
+  const scene = new BuildScene(emptyProject());
+  const call = editorMcp(() => scene, {
+    access: () => 'read_write', catalog: () => ({ state: stateOf }), applyHistory: action => scene[action](), status() {},
+  });
+  await call('set_blocks', { blocks: [
+    ...[-5, -4, -3].map(x => ({ pos: [x, 0, 0], state: 'stone' })),
+    { pos: [0, 2, 0], state: 'stone' },
+    { pos: [1, 1, 0], state: 'stone' },
+    { pos: [-5, 1, 2], state: 'stone' },
+    { pos: [-5, 2, 2], state: 'glass' },
+    { pos: [-4, 2, 2], state: 'glass' },
+  ] });
+  await call('select_box', { from: [-5, 0, 0], to: [-3, 0, 0] });
+  const args = { from: [0, 2, 0], to: [0, 2, 0], density: 1 };
+  const skipped = await call('scatter_on_surface', args);
+  assert.deepEqual([skipped.instances, skipped.skipped, skipped.skippedUnsupported, skipped.changes], [0, 1, 1, 0]);
+  const accepted = await call('scatter_on_surface', { ...args, min_support: 0 });
+  assert.equal(accepted.instances, 1);
+  assert.equal((await call('undo_redo', { action: 'undo' })).applied, true);
+  await call('select_box', { from: [-5, 1, 2], to: [-4, 2, 2] });
+  const lamp = await call('scatter_on_surface', { ...args, min_support: 1 });
+  assert.equal(lamp.instances, 1);
+  assert.equal(scene.blocks.has('1,4,0'), true);
+});
+
 test('MCP mirrors a prop, spaces copies and scatters them on a stepped roof', async () => {
   const scene = new BuildScene(emptyProject());
   const call = editorMcp(() => scene, {

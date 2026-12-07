@@ -82,6 +82,11 @@ test('a dry run reports a procedure without touching the scene or the ledger, an
   const preview = await build(scene, { steps }, { dryRun: true });
   assert.deepEqual(preview, {
     dryRun: true,
+    terrain: {
+      replaced: 1, replacedExamples: [[0, 0, 0]], contacts: 5, supported: 0, unsupported: 5,
+      maxGap: null, noSupportWithinDepth: 5, scanDepth: 32,
+      gapExamples: [[0, 0, 0], [1, 0, 0], [0, 0, 1], [1, 0, 1], [5, 5, 5]].map(pos => ({ pos, gap: null })),
+    },
     steps: [{ id: 'pad', op: 'fill', blocks: 4 }, { op: 'levels', datum: true }, { op: 'fill', blocks: 1 }],
     parts: [{ id: 'pad', op: 'fill', blocks: 4, box: [[0, 0, 0], [1, 0, 1]] }],
     changes: 5,

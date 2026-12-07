@@ -20,7 +20,7 @@ export interface Box { min: Position; max: Position; size: Position }
 interface Transform { origin?: unknown; size?: unknown; rotation?: number }
 interface Mirror { axis?: unknown; plane?: unknown; at?: number; copy?: boolean }
 interface ArraySelection { from: unknown; to: unknown; count?: number; spacing?: number }
-interface ScatterSurface { from: unknown; to: unknown; density: number; sample: () => number; randomRotation?: boolean }
+interface ScatterSurface { from: unknown; to: unknown; density: number; sample: () => number; randomRotation?: boolean; minSupport?: number }
 export type BlockChanges = Map<string, { before: Block | null; after: Block | null }>;
 export interface SceneChange { reset?: boolean; selection?: boolean; changes?: BlockChanges; sections?: SectionChanges; side?: 'before' | 'after' }
 type Updates = Map<string, Block | null>;
@@ -50,6 +50,8 @@ const propertyName = /^(?:[a-z0-9_]+|[a-z0-9_.-]+:[a-z0-9_.-]+)$/;
 const propertyValue = /^[a-z0-9_.-]+$/;
 const air = new Set(['minecraft:air', 'minecraft:cave_air', 'minecraft:void_air']);
 export const isAir = (name: string) => air.has(name);
+const nonSupporting = /^minecraft:(?:water|lava|bubble_column|powder_snow|short_grass|tall_grass|fern|large_fern|dead_bush|vine|seagrass|tall_seagrass|lily_pad|[a-z_]+_sapling)$/;
+export const isGroundSupport = (state: BlockState | null | undefined): boolean => !!state && !isAir(state.name) && !nonSupporting.test(state.name);
 const horizontal = ['north', 'east', 'south', 'west'];
 
 export function emptyProject(dataVersion = DEFAULT_DATA_VERSION): Project {
@@ -571,8 +573,9 @@ export class BuildScene {
     return this.#edit(this.#scatterOnSurface(args, Math.min(limit, MAX_HISTORY_CHANGES), scanLimit));
   }
 
-  *#scatterOnSurface({ from, to, density, sample, randomRotation = false }: ScatterSurface, limit: number, scanLimit: number) {
+  *#scatterOnSurface({ from, to, density, sample, randomRotation = false, minSupport = 0.5 }: ScatterSurface, limit: number, scanLimit: number) {
     if (!Number.isFinite(density) || density <= 0 || density > 1) throw new Error('density 必须大于 0 且不超过 1。');
+    if (!Number.isFinite(minSupport) || minSupport < 0 || minSupport > 1) throw new Error('min_support 必须在 0 到 1 之间。');
     if (typeof randomRotation !== 'boolean') throw new Error('random_rotation 必须是布尔值。');
     const surface = boxBetween(point(from, '曲面起点'), point(to, '曲面终点'));
     if (surface.size.reduce((a, b) => a * b, 1) > scanLimit) throw new Error(`曲面搜索区域超过 ${scanLimit} 格。`);
@@ -582,17 +585,19 @@ export class BuildScene {
     const tops = new Map<number, number>();
     for (const section of this.blocks.keysInBox(surface)) {
       yield;
-      for (const { pos } of this.blocks.sectionValues(section)) {
+      for (const { pos, state } of this.blocks.sectionValues(section)) {
         yield;
-        if (!inBox(pos, surface) || this.selection.has(cellKey(pos))) continue;
+        if (!inBox(pos, surface) || this.selection.has(cellKey(pos)) || !isGroundSupport(state)) continue;
         const [x, y, z] = pos;
         const key = column(x, z);
         if (y > (tops.get(key) ?? -Infinity)) tops.set(key, y);
       }
     }
     const updates: Updates = new Map();
+    const feet = blocks.reduce((count, { pos }) => count + Number(pos[1] === bounds.min[1]), 0);
     let instances = 0;
     let skipped = 0;
+    let skippedUnsupported = 0;
     let writes = 0;
     for (let z = min[2]; z <= max[2]; z++) for (let x = min[0]; x <= max[0]; x++) {
       yield;
@@ -602,6 +607,7 @@ export class BuildScene {
       const origin = [x, top + 1, z];
       const turns = randomRotation ? Math.floor(sample() * 4) : 0;
       const instance = new Map<string, Block>();
+      let supported = 0;
       for (const { pos, state, blockEntity } of blocks) {
         yield;
         const offset = rotatedOffset(pos.map((n, i) => n - bounds.min[i]), bounds.size, turns);
@@ -609,9 +615,18 @@ export class BuildScene {
         const key = cellKey(target);
         if (target.some(n => Math.abs(n) > MAX_COORDINATE) || updates.has(key) || this.blocks.has(key)) break;
         instance.set(key, placedBlock(target, rotateState(state, turns), blockEntity));
+        if (minSupport > 0 && pos[1] === bounds.min[1]) {
+          const below = cellKey([target[0], target[1] - 1, target[2]]);
+          if (!this.selection.has(below) && isGroundSupport(this.blocks.get(below)?.state)) supported++;
+        }
       }
       if (instance.size !== blocks.length) {
         skipped++;
+        continue;
+      }
+      if (supported / feet < minSupport) {
+        skipped++;
+        skippedUnsupported++;
         continue;
       }
       for (const [key, block] of instance) {
@@ -620,7 +635,7 @@ export class BuildScene {
       }
       instances++;
     }
-    return { changes: yield* this.#applyPlacement(updates, updates.keys()), instances, skipped };
+    return { changes: yield* this.#applyPlacement(updates, updates.keys()), instances, skipped, skippedUnsupported };
   }
 
   #checkPlacementBudget(count: number, limit: number) {
