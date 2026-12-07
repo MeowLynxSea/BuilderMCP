@@ -70,6 +70,14 @@ test('mod JAR labels try block and item keys in the current language before Engl
   assert.equal(catalog.blocks.get('example:panels/pine').label, 'Pine panel');
   catalog.setLocale('en_us');
   assert.equal(catalog.blocks.get('example:shelf').label, 'Shelf block');
+  // The palette renders catalog.label(name) rather than the cached block label, so
+  // the lookup has to follow the current language too.
+  catalog.setLocale('ja_jp');
+  assert.equal(catalog.label('example:shelf'), '棚');
+  assert.equal(catalog.label('example:panels/pine'), 'Pine panel');
+  catalog.setLocale('zh_cn');
+  assert.equal(catalog.label('example:shelf'), '搁板物品');
+  assert.equal(catalog.label('example:untranslated'), 'block.example.untranslated');
 });
 
 test('language-only packs override official labels for the same key', async () => {
