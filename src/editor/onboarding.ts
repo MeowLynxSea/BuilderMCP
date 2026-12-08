@@ -71,7 +71,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     id: 'viewport',
     title: '三维视图',
-    body: '左键按当前工具编辑场景。中键拖动（或双指滑动）旋转视角，滚轮缩放，WASD / 方向键平移，F 键把镜头拉回建筑。右上角的罗盘能切正交投影和轴向视图。',
+    body: '左键按当前工具编辑场景。中键拖动（或双指滑动）旋转视角，滚轮缩放；视口获得焦点后，WASD / 方向键像 Minecraft 那样在三维空间里移动镜头，空格上升、Shift 下降，F 键把镜头拉回建筑。右上角的罗盘能切正交投影和轴向视图。',
     target: '#viewport',
     placement: 'right',
     items: ['左键：放置 / 擦除 / 选择', 'Esc：取消当前选择与框选'],

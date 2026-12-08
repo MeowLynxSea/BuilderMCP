@@ -29,11 +29,15 @@ const HALF_FOV_TANGENT = Math.tan(THREE.MathUtils.degToRad(FIELD_OF_VIEW / 2));
 const MIN_CAMERA_DISTANCE = 0.75;
 const MAX_CAMERA_DISTANCE = 4_000_000;
 const CLICK_TOLERANCE = 5;
-const KEY_PAN_STEP = 10;
-const PAN_KEYS: Record<string, [number, number]> = {
-  KeyW: [0, 1], ArrowUp: [0, 1], KeyA: [1, 0], ArrowLeft: [1, 0],
-  KeyS: [0, -1], ArrowDown: [0, -1], KeyD: [-1, 0], ArrowRight: [-1, 0],
-};
+/** Minecraft 式的飞行键位：WASD/方向键沿视线水平方向移动，空格上升，Shift 下降。 */
+const FLIGHT_KEYS = new Set([
+  'KeyW', 'KeyA', 'KeyS', 'KeyD',
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+  'Space', 'ShiftLeft', 'ShiftRight',
+]);
+/** 飞行速度按当前视距缩放：拉得越远飞得越快，贴近看时保留一个下限。 */
+const FLIGHT_SPEED = 0.5;
+const FLIGHT_MIN_VIEW = 8;
 const FPS_SAMPLE_MS = 500;
 const RENDER_REGION_SIZE = CHUNK_SIZE * 4;
 const ALL_FACES = (1 << faceNeighbors.length) - 1;
@@ -285,9 +289,12 @@ export class Viewport {
   dragging = false;
   pointerStart: { id: number; button: number; x: number; y: number } | null = null;
   samplePointer: [number, number] | null = null;
+  /** 当前按住的飞行键位，空格与 Shift 也在其中。 */
+  flightKeys = new Set<string>();
 
   #fpsFrames = 0;
   #fpsSampleStart: number | null = null;
+  #flightTime = 0;
 
   constructor(host: HTMLElement, build: BuildScene, catalog: BlockCatalog, callbacks: ViewportCallbacks) {
     this.host = host;
@@ -361,10 +368,20 @@ export class Viewport {
     }, { capture: true, passive: false });
     this.canvas.addEventListener('keydown', event => {
       if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
-      const movement = PAN_KEYS[event.code];
-      if (!movement || !this.controls.enabled || this.replaying) return;
+      if (!FLIGHT_KEYS.has(event.code) || !this.controls.enabled || this.replaying) return;
+      // 飞行键位同时会触发浏览器的滚动与快捷键，先吃掉默认行为。
       event.preventDefault();
-      this.controls.pan(movement[0] * KEY_PAN_STEP, movement[1] * KEY_PAN_STEP);
+      if (!this.flightKeys.size) this.#flightTime = performance.now();
+      this.flightKeys.add(event.code);
+      this.requestFrame();
+    });
+    this.canvas.addEventListener('keyup', event => {
+      if (!this.flightKeys.delete(event.code)) return;
+      if (!this.flightKeys.size) this.#flightTime = 0;
+    });
+    this.canvas.addEventListener('blur', () => {
+      this.flightKeys.clear();
+      this.#flightTime = 0;
     });
     this.canvas.addEventListener('contextmenu', event => event.preventDefault());
     this.canvas.addEventListener('pointermove', event => {
@@ -452,6 +469,7 @@ export class Viewport {
         this.processChunkUpdates();
         this.viewDirty = true;
       }
+      if (this.applyFlight(now)) this.viewDirty = true;
       const changed = this.advanceTextures(now);
       if ((this.viewDirty || this.pointerDirty) && this.samplePointer && !this.dragging &&
         !this.pendingEdits.length && !this.chunkUpdates.size && !this.dirtyRenderRegions.size) {
@@ -465,8 +483,59 @@ export class Viewport {
         this.renderer.render(this.world, this.camera);
       }
       if (this.callbacks.fps) this.#sampleFps(now);
-      if (this.animatedTextures.size || this.pendingEdits.length || this.chunkUpdates.size || this.dirtyRenderRegions.size || this.callbacks.fps) this.requestFrame();
+      if (this.animatedTextures.size || this.pendingEdits.length || this.chunkUpdates.size || this.dirtyRenderRegions.size || this.callbacks.fps || this.flightKeys.size) this.requestFrame();
     });
+  }
+
+  /** Minecraft 式的三维移动：按帧把镜头挪到新的位置，返回是否发生了位移。 */
+  applyFlight(now: number): boolean {
+    if (!this.flightKeys.size) return false;
+    if (!this.controls.enabled || this.replaying) {
+      this.flightKeys.clear();
+      this.#flightTime = 0;
+      return false;
+    }
+    const last = this.#flightTime || now;
+    this.#flightTime = now;
+    const dt = Math.min((now - last) / 1000, 0.05);
+    if (dt <= 0) return false;
+
+    let forward = 0, strafe = 0, lift = 0;
+    for (const code of this.flightKeys) {
+      if (code === 'KeyW' || code === 'ArrowUp') forward++;
+      else if (code === 'KeyS' || code === 'ArrowDown') forward--;
+      else if (code === 'KeyD' || code === 'ArrowRight') strafe++;
+      else if (code === 'KeyA' || code === 'ArrowLeft') strafe--;
+      else if (code === 'Space') lift++;
+      else if (code === 'ShiftLeft' || code === 'ShiftRight') lift--;
+    }
+    if (!forward && !strafe && !lift) return false;
+
+    // Minecraft 里前后左右只跟偏航角有关，俯仰不影响前进方向。
+    const heading = this.flightHeading();
+    const right = heading.clone().cross(Y_UP);
+    const speed = Math.max(this.viewDistance, FLIGHT_MIN_VIEW) * FLIGHT_SPEED;
+    const delta = heading.multiplyScalar(forward).addScaledVector(right, strafe);
+    delta.y += lift;
+    delta.multiplyScalar(speed * dt);
+    // 镜头与注视点一起平移，视线方向保持不变，像 Minecraft 那样推着世界走。
+    this.camera.position.add(delta);
+    this.controls.target.add(delta);
+    this.controls.update();
+    return true;
+  }
+
+  /** 镜头朝向在水平面上的方向：俯视时朝向落在屏幕上方，视角越平越接近视线方向。 */
+  flightHeading(): THREE.Vector3 {
+    const forward = new THREE.Vector3();
+    this.camera.getWorldDirection(forward);
+    const up = Y_UP.clone().applyQuaternion(this.camera.quaternion);
+    const cosPitch = up.dot(Y_UP);
+    const sinPitch = -forward.dot(Y_UP);
+    const heading = forward.multiplyScalar(cosPitch).addScaledVector(up, sinPitch);
+    if (heading.lengthSq() < 1e-6) heading.set(0, 0, -1);
+    else heading.normalize();
+    return heading;
   }
 
   #sampleFps(now: number) {
