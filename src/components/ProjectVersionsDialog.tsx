@@ -7,7 +7,7 @@ import type { Block } from '../core/scene.ts';
 import { versionDialogView } from '../editor/editor-view.ts';
 import { Icon } from './Icon.tsx';
 
-const labels = { name: '项目名称', dataVersion: 'Java 导出版本（DataVersion）', seed: '世界种子', model: 'BIM 模型', sitePlan: '场地规划', procedures: '建造过程定义' };
+const labels = { name: '项目名称', dataVersion: 'Java 导出版本（DataVersion）', seed: '世界种子', model: 'BIM 模型', sitePlan: '场地规划', procedures: '建造过程定义', assets: '构件与建筑资产' };
 const choices = { source: '采用来源', target: '保留当前', clean: '只采用无冲突方块' };
 const pageSize = 25;
 
@@ -28,6 +28,14 @@ function designValue(id: string, value: unknown) {
     const { levels, axes, baseline, parts } = value as { levels: unknown[]; axes: unknown[]; baseline: unknown[]; parts: { cells: number[]; indices: number[]; palette: unknown[] }[] };
     return JSON.stringify({ levels, axes, baselineCells: baseline.length,
       parts: parts.map(({ cells, indices, palette, ...part }) => ({ ...part, palette, cellCount: cells.length / 3 })) }, null, 2);
+  }
+  if (id === 'assets') {
+    const map = value as Record<string, { id: string; kind: string; format: string; name: string; steps?: unknown[]; voxel?: { size: number[]; voxels: number[] } }>;
+    return JSON.stringify(Object.values(map).map(asset => ({
+      id: asset.id, kind: asset.kind, format: asset.format, name: asset.name,
+      ...(asset.steps ? { stepCount: asset.steps.length } : {}),
+      ...(asset.voxel ? { size: asset.voxel.size, blockCount: asset.voxel.voxels.length / 4 } : {}),
+    })), null, 2);
   }
   return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
 }

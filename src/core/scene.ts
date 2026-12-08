@@ -5,6 +5,7 @@ import type { SectionChanges } from './block-store.ts';
 import { DEFAULT_PROJECT_SEED, parseWorldSeed, randomWorldSeed } from './world-seed.ts';
 import type { BimModel } from '../bim/model.ts';
 import type { SitePlan } from '../bim/site-plan.ts';
+import type { ArchitecturalAsset } from '../bim/types.ts';
 import type { ProjectVersions, Workspace } from './project-versions.ts';
 
 export type BlockEntity =
@@ -30,6 +31,7 @@ export interface SceneDesign {
   model?: BimModel;
   sitePlan?: SitePlan;
   procedures?: readonly { procedure: unknown; only?: string[] }[];
+  assets?: Record<string, ArchitecturalAsset>;
 }
 export interface SceneChange { reset?: boolean; selection?: boolean; changes?: BlockChanges; sections?: SectionChanges; side?: 'before' | 'after'; design?: boolean }
 type Updates = Map<string, Block | null>;
@@ -172,7 +174,8 @@ export function boundsOf(blocks: Iterable<{ pos: readonly number[] }>) {
 
 export const inBox = (pos: readonly number[], { min, max }: Pick<Box, 'min' | 'max'>) => pos.every((n, i) => n >= min[i] && n <= max[i]);
 
-function rotateState(state: BlockState, turns: number) {
+export function rotateState(state: BlockState, turns: number) {
+  turns = ((turns % 4) + 4) % 4;
   if (!state.properties || !turns) return state;
   const rotate = (value: string) => {
     const index = horizontal.indexOf(value);
@@ -205,7 +208,7 @@ function rotatedOffset([x, y, z]: Position, [width, , depth]: Position, turns: n
   return [x, y, z];
 }
 
-function mirrorState(state: BlockState, axis: number) {
+export function mirrorState(state: BlockState, axis: number) {
   if (!state.properties) return state;
   const directions = [['east', 'west'], ['up', 'down'], ['north', 'south']][axis];
   const swap = (value: string, a: string, b: string) => value === a ? b : value === b ? a : value;

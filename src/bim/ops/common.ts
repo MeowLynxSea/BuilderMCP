@@ -174,6 +174,40 @@ export function expand(ctx: Ctx, input: unknown, variables: Variables): unknown 
   return expression(input.replace(/\{\{([^{}]+)\}\}/g, (_, text) => String(ctx.evaluate(text.trim(), variables))));
 }
 
+/**
+ * Expands `{{param}}` templates inside a material argument (string, state spec,
+ * list, or `{ block: weight }` mix) while leaving literal block names intact.
+ */
+export function expandMaterial(ctx: Ctx, input: unknown, variables: Variables): unknown {
+  if (typeof input === 'string') {
+    const whole = TEMPLATE.exec(input.trim());
+    if (whole) return ctx.evaluate(whole[1].trim(), variables);
+    if (input.includes('{{')) {
+      return input.replace(/\{\{([^{}]+)\}\}/g, (_, text) => String(ctx.evaluate(text.trim(), variables)));
+    }
+    return input;
+  }
+  if (Array.isArray(input)) return input.map(item => expandMaterial(ctx, item, variables));
+  if (input && typeof input === 'object') {
+    const record = input as Record<string, unknown>;
+    if (typeof record.name === 'string') {
+      const name = expandMaterial(ctx, record.name, variables);
+      const properties = record.properties && typeof record.properties === 'object' && !Array.isArray(record.properties)
+        ? Object.fromEntries(Object.entries(record.properties as Record<string, unknown>).map(([k, v]) => [k, expandMaterial(ctx, v, variables)]))
+        : record.properties;
+      return properties === undefined ? { name } : { name, properties };
+    }
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(record)) {
+      const resolvedKey = String(expandMaterial(ctx, key, variables));
+      const resolvedVal = typeof value === 'string' ? expand(ctx, value, variables) : value;
+      out[resolvedKey] = resolvedVal;
+    }
+    return out;
+  }
+  return input;
+}
+
 /** A number from a nested argument: a literal, or a string worked out in the references and variables of the call. */
 export function scalarOf(ctx: Ctx, value: unknown, label: string, variables: Variables = {}) {
   const number = expand(ctx, value, variables);

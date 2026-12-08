@@ -24,7 +24,7 @@ export interface VersionSnapshot extends Workspace {
   merge?: MergeRecord;
 }
 
-const designKeys = ['name', 'dataVersion', 'seed', 'model', 'sitePlan', 'procedures'] as const;
+const designKeys = ['name', 'dataVersion', 'seed', 'model', 'sitePlan', 'procedures', 'assets'] as const;
 export type DesignKey = typeof designKeys[number];
 type Sides = { base: Workspace; target: Workspace; source: Workspace };
 export type Difference =

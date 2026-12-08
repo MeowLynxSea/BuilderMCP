@@ -1,25 +1,27 @@
 # build 步骤库速查
 
-`build` 能用的步骤一共 29 个，分成 13 个小节。**不要凭印象写参数**——每个步骤的参数名、类型和默认值以 `list_build_steps` 返回的内容为准。
+`build` 能用的原语步骤（Tier 1 `primitive`）一共 30 个，分成 14 个小节；构件（Tier 2 `component`）与装配体（Tier 3 `assembly`）通过 `list_assets` 查询，用法见 `references/components-and-assets.md`。**不要凭印象写参数**——每个步骤的参数名、类型和默认值以 `list_build_steps` 返回的内容为准。
 
 ## 怎么取参数
 
 | 想要什么 | 调用 |
 |---|---|
-| 目录（有哪些小节） | `list_build_steps {}` |
+| 目录（三层总览 + 有哪些小节） | `list_build_steps {}` |
 | 某个小节的全部步骤 | `list_build_steps {"section":"steps.walls"}` |
 | 单个步骤的完整参数 | `list_build_steps {"op":"walls"}` |
-| 程序语法 | `list_build_steps {"section":"procedure"}` |
+| 程序语法 / 三层组合语法 | `list_build_steps {"section":"procedure"}` / `list_build_steps {"section":"hierarchy"}` |
+| 构件与装配体资产目录 | `list_assets {}` / `list_assets {"id":"timber_cottage","include_definition":true}` |
 
-小节 id 见下表。**第一次 build 之前先读 `procedure` 和要用的那一节**，不要一次把所有小节读完。
+小节 id 见下表。**第一次 build 之前先读 `procedure`、`hierarchy` 和要用的那一节**，不要一次把所有小节读完。
 
-## 语法四节
+## 语法五节
 
 | 小节 | 内容 |
 |---|---|
 | `procedure` | 程序结构、步骤形状、模板 |
+| `hierarchy` | 三层架构（原语 / 构件 / 装配体）、`components`/`assemblies` 定义、坐标变换、`material_map` 与 `when` 条件 |
 | `loops` | `repeat` 的各种写法、部件 `id` 规则 |
-| `expressions` | 表达式、锚点 |
+| `expressions` | 表达式、比较与逻辑运算、锚点 |
 | `materials` | 材料写法、混合的坑、`levels`/`grid` 两个基准 |
 
 ## 步骤九节
@@ -38,6 +40,7 @@
 | | `scatter` | 在地面撒植被或杂物，成片分布 |
 | | `tree` | 一棵树：树干加树叶，站在地面上或从指定的一排长出 |
 | | `resolve` | 按游戏里的方块更新规则，理顺楼梯转角和墙、栅栏、玻璃板的连接 |
+| | `array` | 按直线、网格或环形阵列复制部件或包围盒，支持步进旋转与交替镜像 |
 | `steps.walls` | `wall` | 两点之间的一段直墙，可带勒脚、压顶和洞口 |
 | | `walls` | 绕一圈的闭合墙：矩形或按平面多边形 |
 | `steps.openings` | `opening` | 在已有方块上挖出门、窗或拱洞，可加框 |

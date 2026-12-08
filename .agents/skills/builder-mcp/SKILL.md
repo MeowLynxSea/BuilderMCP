@@ -24,13 +24,13 @@ description: 用方块工坊的 Builder MCP 搭建、编辑、检查或导出 Mi
 | 2 | 确认方块真实存在 | `search_palette`（按 `mod_id` 过滤） | 拿到资源 ID 与 `state`/`properties` |
 | 3 | 查场地：地面多高、里面有没有东西 | `analyze`（`slope`/`elevation`/`find`/`stats`）、`list_blocks` | 知道每列地面高度，轮廓里没有要保留的既有建筑 |
 | 4 | 划定空间约束 | `site_plan` | 有保留区、净空区、要保护的既有方块 |
-| 5 | 先演算再落地 | `build` 带 `dry_run: true` | `replaced` 为 0（没压到既有方块）、`unsupported` 为 0 且 `maxGap` 为 0（每列都坐在地上） |
+| 5 | 复用或先演算 | `list_assets`（查看内置/全局/项目构件与装配体），`build` 带 `dry_run: true` | `replaced` 为 0（没压到既有方块）、`unsupported` 为 0 且 `maxGap` 为 0（每列都坐在地上） |
 | 6 | 真正落地 | `build` | 一次写入，一次撤销 |
 | 7 | 自检 | `analyze`（`connected`/`enclosure`/`clearance`/字符视图） | 结构与地面连成一体、房间封闭、走得过去 |
 | 8 | 出图核对 | `set_camera` + `capture_screenshot`，必要时 `render_block_states` | 外观与坐标对得上 |
-| 9 | 交付 | `save_project` / `export_structure`，需要过程视频再加录制链路 | 把真实绝对路径告诉用户 |
+| 9 | 沉淀与交付 | `manage_assets`（需要复用时捕获/保存资产）、`save_project` / `export_structure` | 把真实绝对路径告诉用户 |
 
-改动既有建筑时，在第 6 步之前先 `get_model` 看清部件；只重建其中一块用 `build` 的 `only`。做错了用 `undo_redo {"action":"undo"}` 回退最近一次编辑。
+改动既有建筑时，在第 6 步之前先 `get_model {"tree": true}` 看清三层部件；修改已放置构件/装配体的参数、位置、朝向或材质直接用 `edit_model {"action":"update", ...}`；只重建某个原语部件用 `build` 的 `only`。做错了用 `undo_redo {"action":"undo"}` 回退最近一次编辑。
 
 ## 按任务读参考文件
 
@@ -39,6 +39,7 @@ description: 用方块工坊的 Builder MCP 搭建、编辑、检查或导出 Mi
 | 连接、地址、项目切换、只读模式、资源包导入 | `references/connection.md` |
 | 摆方块、填充、选区复制/镜像/阵列/撒件 | `references/primitives.md` |
 | 写 build 程序、levels/grid、模板、部件 id、局部重建 | `references/procedural-build.md` |
+| **三层架构（原语 / 构件 / 装配体）、参数化构件、体素资产捕获与复用、实时改参** | `references/components-and-assets.md` |
 | 查某个 build 步骤到底有哪些参数 | `references/step-library.md`，再用 `list_build_steps` 取精确参数 |
 | 总图规划、建筑落地与接地、场地整平、高程导入 | `references/site-and-terrain.md` |
 | 围合/连通/净空自检、字符视图、截图 | `references/inspection.md` |

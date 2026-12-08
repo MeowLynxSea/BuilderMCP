@@ -1,6 +1,7 @@
 import { deflateSync, inflateSync } from 'fflate';
+import { parseAsset } from '../bim/assets.ts';
 import { anchorsOf, BimModel, restoreModel } from '../bim/model.ts';
-import type { Axis, Level, Part, Refs } from '../bim/types.ts';
+import type { ArchitecturalAsset, AssetTier, AssetTransform, Axis, Level, Part, Refs, Variables } from '../bim/types.ts';
 import { parseSitePlan } from '../bim/site-plan.ts';
 import { blockEntityOf } from './block-entities.ts';
 import { BlockSection, CHUNK_SIZE, chunkKey, chunkOrigin } from './block-store.ts';
@@ -31,6 +32,7 @@ const REC_PART = 11;
 const REC_MODEL_BIN = 12;
 const REC_DESIGN_BIN = 13;
 const REC_PROCEDURE = 14;
+const REC_ASSET = 15;
 
 const SEC_NULL = 0;
 const SEC_UNIFORM = 1;
@@ -330,6 +332,13 @@ function encodeBinaryPart(part: Part): Uint8Array {
   const metaBytes = textEncoder.encode(JSON.stringify({
     id: part.id,
     op: part.op,
+    ...(part.tier && part.tier !== 'primitive' ? { tier: part.tier } : {}),
+    ...(part.assetId ? { assetId: part.assetId } : {}),
+    ...(part.parent ? { parent: part.parent } : {}),
+    ...(part.children?.length ? { children: part.children } : {}),
+    ...(part.transform ? { transform: part.transform } : {}),
+    ...(part.params ? { params: part.params } : {}),
+    ...(part.materialMap ? { materialMap: part.materialMap } : {}),
     input: part.input,
     variables: part.variables,
     box: part.box,
@@ -430,11 +439,23 @@ function decodeBinaryPart(payload: Uint8Array): Part {
   }
   const refs = (meta.refs ?? {}) as Refs;
   const box = (meta.box ?? null) as Part['box'];
+  if (meta.tier !== undefined && !['primitive', 'component', 'assembly'].includes(meta.tier as string)) invalid();
+  if (meta.assetId !== undefined && typeof meta.assetId !== 'string') invalid();
+  if (meta.parent !== undefined && typeof meta.parent !== 'string') invalid();
+  if (meta.children !== undefined && (!Array.isArray(meta.children) || meta.children.some(c => typeof c !== 'string'))) invalid();
+  const children = meta.children as string[] | undefined;
   return {
     id: meta.id,
     op: meta.op as string,
+    ...(meta.tier ? { tier: meta.tier as AssetTier } : {}),
+    ...(meta.assetId ? { assetId: meta.assetId as string } : {}),
+    ...(meta.parent ? { parent: meta.parent as string } : {}),
+    ...(children?.length ? { children: [...children] } : {}),
+    ...(meta.transform ? { transform: meta.transform as AssetTransform } : {}),
+    ...(meta.params ? { params: meta.params as Record<string, unknown> } : {}),
+    ...(meta.materialMap ? { materialMap: meta.materialMap as Record<string, string> } : {}),
     input: meta.input,
-    variables: meta.variables as Record<string, number>,
+    variables: meta.variables as Variables,
     box,
     refs,
     palette,
@@ -651,16 +672,18 @@ export function* encodeNativeProject(scene: BuildScene): Generator<Uint8Array> {
   let nextPartId = 0;
   const procedures = new Map<object, number>();
   const procedureByJson = new Map<string, number>();
+  const assetsMap = new Map<ArchitecturalAsset, number>();
+  const assetByJson = new Map<string, number>();
   function* designRecords(design: SceneDesign): Generator<Uint8Array> {
     if (designs.has(design)) return;
-    const { model, sitePlan, procedures: runs } = design;
+    const { model, sitePlan, procedures: runs, assets: projectAssets } = design;
     if (model && !models.has(model)) {
       const partIndices: number[] = [];
       for (const part of model.parts.values()) {
         let partId = parts.get(part);
         if (partId === undefined) {
           const n = part.indices.length;
-          const sig = `${part.id}\0${part.op}\0${n}\0${n ? part.cells[0] : 0},${n ? part.cells[n * 3 - 1] : 0},${part.palette.length}`;
+          const sig = `${part.id}\0${part.op}\0${part.tier ?? ''}\0${part.assetId ?? ''}\0${part.parent ?? ''}\0${n}\0${n ? part.cells[0] : 0},${n ? part.cells[n * 3 - 1] : 0},${part.palette.length}`;
           const prev = partByEncoded.get(sig);
           if (
             prev &&
@@ -671,7 +694,11 @@ export function* encodeNativeProject(scene: BuildScene): Generator<Uint8Array> {
             JSON.stringify(prev.part.palette) === JSON.stringify(part.palette) &&
             JSON.stringify(prev.part.input) === JSON.stringify(part.input) &&
             JSON.stringify(prev.part.variables) === JSON.stringify(part.variables) &&
-            JSON.stringify(prev.part.refs) === JSON.stringify(part.refs)
+            JSON.stringify(prev.part.refs) === JSON.stringify(part.refs) &&
+            JSON.stringify(prev.part.children) === JSON.stringify(part.children) &&
+            JSON.stringify(prev.part.transform) === JSON.stringify(part.transform) &&
+            JSON.stringify(prev.part.params) === JSON.stringify(part.params) &&
+            JSON.stringify(prev.part.materialMap) === JSON.stringify(part.materialMap)
           ) {
             partId = prev.id;
             parts.set(part, partId);
@@ -705,11 +732,33 @@ export function* encodeNativeProject(scene: BuildScene): Generator<Uint8Array> {
         procIndices.push(procId);
       }
     }
+    let assetIndices: number[] | undefined;
+    if (projectAssets !== undefined) {
+      const list = Object.values(projectAssets);
+      if (list.length) {
+        assetIndices = [];
+        for (const asset of list) {
+          let assetId = assetsMap.get(asset);
+          if (assetId === undefined) {
+            const json = JSON.stringify(asset);
+            assetId = assetByJson.get(json);
+            if (assetId === undefined) {
+              assetId = assetByJson.size;
+              assetByJson.set(json, assetId);
+              yield* writer.writeRecord(REC_ASSET, deflateSync(textEncoder.encode(json), { level: 1 }));
+            }
+            assetsMap.set(asset, assetId);
+          }
+          assetIndices.push(assetId);
+        }
+      }
+    }
     designs.set(design, designs.size);
     const designBytes = textEncoder.encode(JSON.stringify({
       model: model && models.get(model),
       sitePlan,
       procedures: procIndices,
+      ...(assetIndices ? { assets: assetIndices } : {}),
     }));
     yield* writer.writeRecord(REC_DESIGN_BIN, deflateSync(designBytes, { level: 1 }));
   }
@@ -872,7 +921,7 @@ function validateSnapshot(
       const [key, choice] = entry;
       if (typeof key !== 'string' || seen.has(key) || !['target', 'source', 'clean'].includes(choice)) invalid();
       if (key.startsWith('blocks:')) keyPoint(key.slice(7), CHUNK_SIZE);
-      else if (!['name', 'dataVersion', 'seed', 'model', 'sitePlan', 'procedures'].includes(key) || choice === 'clean') invalid();
+      else if (!['name', 'dataVersion', 'seed', 'model', 'sitePlan', 'procedures', 'assets'].includes(key) || choice === 'clean') invalid();
       if (choice === 'clean' && parents.length === 2) invalid();
       seen.add(key);
       return [key, choice] as [string, 'target' | 'source' | 'clean'];
@@ -1168,6 +1217,7 @@ async function decodeBinaryNativeProject(
   const decodedBinaryModels: DecodedBinaryModelMeta[] = [];
   const parts: Part[] = [];
   const proceduresList: NonNullable<SceneDesign['procedures']>[number][] = [];
+  const assetsList: ArchitecturalAsset[] = [];
   const snapshots: VersionSnapshot[] = [];
   let snapshotSections = new Set<string>();
   const designAt = (index: unknown) => designs[integer(index, 0, designs.length - 1)];
@@ -1225,6 +1275,11 @@ async function decodeBinaryNativeProject(
       try { run = JSON.parse(textDecoder.decode(inflateSync(payload))); } catch { invalid(); }
       if (!run || typeof run !== 'object' || !Object.hasOwn(run, 'procedure') || ('only' in run && (!Array.isArray((run as { only: unknown }).only) || (run as { only: unknown[] }).only.some(id => typeof id !== 'string')))) invalid();
       proceduresList.push(run as NonNullable<SceneDesign['procedures']>[number]);
+    } else if (recType === REC_ASSET) {
+      flushLoadedSections();
+      let raw: unknown;
+      try { raw = JSON.parse(textDecoder.decode(inflateSync(payload))); } catch { invalid(); }
+      try { assetsList.push(parseAsset(raw)); } catch { invalid(); }
     } else if (recType === REC_DESIGN_BIN) {
       flushLoadedSections();
       let row: Record<string, unknown>;
@@ -1234,10 +1289,20 @@ async function decodeBinaryNativeProject(
         if (!Array.isArray(row.procedures)) invalid();
         procedures = row.procedures.map(idx => proceduresList[integer(idx, 0, proceduresList.length - 1)]);
       }
+      let assets: SceneDesign['assets'];
+      if (row.assets !== undefined) {
+        if (!Array.isArray(row.assets)) invalid();
+        assets = {};
+        for (const idx of row.assets) {
+          const asset = assetsList[integer(idx, 0, assetsList.length - 1)];
+          assets[asset.id] = asset;
+        }
+      }
       designs.push({
         model: row.model === undefined ? undefined : models[integer(row.model, 0, models.length - 1)],
         sitePlan: row.sitePlan === undefined ? undefined : parseSitePlan(row.sitePlan),
         procedures,
+        ...(assets ? { assets } : {}),
       });
     } else if (recType === REC_MODEL) {
       flushLoadedSections();

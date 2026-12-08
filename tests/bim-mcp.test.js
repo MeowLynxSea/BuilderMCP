@@ -170,7 +170,7 @@ test('the BIM tools publish the step library, build a procedure as one change, a
   assert.equal(blockAt(scene, 2, 64, 0), 'air');
   await assert.rejects(call('edit_model', { action: 'remove', parts: ['floor'] }), /There is no part "floor"\. Parts: shell\./);
   await assert.rejects(call('edit_model', { action: 'remove' }), /remove needs parts, the ids of the parts to take out\./);
-  await assert.rejects(call('edit_model', { action: 'nope' }), /action must be remove, import or clear\./);
+  await assert.rejects(call('edit_model', { action: 'nope' }), /action must be remove, update, import or clear\./);
   assert.deepEqual(await call('edit_model', { action: 'clear' }), { cleared: 1, parts: [] });
   assert.deepEqual(await call('edit_model', { action: 'import', model: exported }), { parts: ['floor', 'shell'], levels: ['ground'], axes: [] });
   assert.equal((await call('get_model', { part: 'floor' })).covered, 0);

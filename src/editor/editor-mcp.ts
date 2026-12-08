@@ -1,15 +1,28 @@
 import { boundsOf, boxBetween, point, sameState, stateOf, validateStateProperties } from '../core/scene.ts';
-import type { BlockState, BuildScene } from '../core/scene.ts';
+import type { BlockState, BuildScene, Project } from '../core/scene.ts';
 import { compareWorkspaces, ProjectVersions, sectionDifferences, workingVersion } from '../core/project-versions.ts';
 import type { ReviewChoice, VersionReview, VersionSnapshot } from '../core/project-versions.ts';
 import { blockEntityOf } from '../core/block-entities.ts';
 import { analyze } from '../bim/analyze.ts';
+import {
+  ASSET_ID_PATTERN,
+  captureVoxelAsset,
+  createAssetRegistry,
+  deleteProjectAsset,
+  parseAsset,
+  projectAssetsOf,
+  saveProjectAsset,
+  summarizeAsset,
+  voxelAssetFromProject,
+} from '../bim/assets.ts';
+import { BUILTIN_ASSETS } from '../bim/library/builtins.ts';
 import { BimModel, modelOf, restoreModel, serializeModel } from '../bim/model.ts';
-import type { Model } from '../bim/types.ts';
-import { planProcedure } from '../bim/procedure.ts';
+import type { ArchitecturalAsset, AssetFormat, AssetKind, AssetSource, AssetTier, Facing, MirrorMode, Model, Part } from '../bim/types.ts';
+import { planPartUpdate, planProcedure } from '../bim/procedure.ts';
 import { clearSitePlan, replaceSitePlan, sitePlanOf } from '../bim/site-plan.ts';
 import { random } from '../bim/math.ts';
-import { OPS, catalog as stepCatalog, section as buildSection, sections as buildSections } from '../bim/ops/index.ts';
+import { OPS, catalog as stepCatalog, hierarchy as buildHierarchy, section as buildSection, sections as buildSections } from '../bim/ops/index.ts';
+import { parseFacing } from '../bim/transform.ts';
 import type { BlockCatalog } from '../packs/resource-pack.ts';
 import specification from '../mcp-tools.json' with { type: 'json' };
 import limitSettings from '../mcp-limits.json' with { type: 'json' };
@@ -73,6 +86,12 @@ export interface EditorApi {
   status(message: string): void;
   /** The directory of the skill the app ships with, if it is unpacked. */
   skillDir?(): string | null;
+  /** Global reusable architectural assets stored on disk (or in memory). */
+  libraryAssets?(): readonly ArchitecturalAsset[];
+  saveLibraryAsset?(asset: ArchitecturalAsset, overwrite: boolean): Promise<string | void> | string | void;
+  deleteLibraryAsset?(id: string): Promise<boolean> | boolean;
+  importAssetFile?(path: string): Promise<{ kind: 'asset'; asset: ArchitecturalAsset } | { kind: 'structure'; project: Project }>;
+  exportAssetFile?(asset: ArchitecturalAsset, path: string | null, overwrite: boolean): Promise<{ path: string; bytes: number }>;
 }
 
 /** What a tool handler is given, and what it may answer with. */
@@ -211,10 +230,78 @@ function versionHandlers(editor: EditorApi): Record<string, McpHandler> {
 }
 
 export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
+  const memoryLibrary = new Map<string, ArchitecturalAsset>();
+  const getLibraryAssets = (): readonly ArchitecturalAsset[] => editor.libraryAssets ? editor.libraryAssets() : [...memoryLibrary.values()];
+  const saveToLibrary = async (asset: ArchitecturalAsset, overwrite: boolean) => {
+    const now = Date.now();
+    const existing = getLibraryAssets().find(item => item.id === asset.id);
+    if (!overwrite && existing) {
+      throw new Error(`Global asset library already has "${asset.id}". Set overwrite: true to replace it.`);
+    }
+    const stored: ArchitecturalAsset = {
+      ...structuredClone(asset),
+      createdAt: existing?.createdAt ?? asset.createdAt ?? now,
+      updatedAt: now,
+    };
+    if (editor.saveLibraryAsset) await editor.saveLibraryAsset(stored, overwrite);
+    else memoryLibrary.set(stored.id, stored);
+    return stored;
+  };
+  const deleteFromLibrary = async (id: string) => {
+    if (editor.deleteLibraryAsset) return editor.deleteLibraryAsset(id);
+    return memoryLibrary.delete(id);
+  };
+  const assetRegistryFor = (scene: BuildScene) => createAssetRegistry({
+    projectAssets: projectAssetsOf(scene),
+    libraryAssets: getLibraryAssets(),
+    builtins: BUILTIN_ASSETS,
+  });
+
+  const applyPlannedBlocks = async (
+    scene: BuildScene,
+    plan: ReturnType<typeof planProcedure>,
+    catalog: BlockCatalog,
+    nextDesign: BuildScene['design'],
+  ) => {
+    if (plan.blockEntities.size > 0) {
+      return scene.setBlocks(
+        plan.entries.map(([x, y, z, state]) => {
+          const key = `${x},${y},${z}`;
+          const entity = plan.blockEntities.get(key);
+          return entity !== undefined ? { pos: [x, y, z], state, blockEntity: entity } : { pos: [x, y, z], state };
+        }),
+        state => catalog.state(state as BlockState),
+        nextDesign,
+      );
+    }
+    return scene.setBlockTuples(plan.entries, state => catalog.state(state), nextDesign);
+  };
+
+  const summarizePart = (model: BimModel, one: Part, scene: BuildScene) => {
+    const isHierarchical = (one.tier && one.tier !== 'primitive') || Boolean(one.parent) || Boolean(one.children?.length);
+    return {
+      id: one.id,
+      op: one.op,
+      ...(isHierarchical ? { tier: one.tier ?? 'primitive' } : {}),
+      ...(one.assetId ? { assetId: one.assetId } : {}),
+      ...(one.parent ? { parent: one.parent } : {}),
+      ...(one.children?.length ? { children: one.children } : {}),
+      ...(one.transform ? { transform: one.transform } : {}),
+      blocks: model.totalBlocks(one),
+      ...model.standing(one, scene),
+      box: one.box ? [one.box.min, one.box.max] : null,
+    };
+  };
+
   const handlers: Record<string, McpHandler> = {
     ...versionHandlers(editor),
     get_scene: (_, scene) => ({
       sitePlan: sitePlanOf(scene) ? { total: sitePlanOf(scene)!.regions.length } : null,
+      assets: {
+        builtin: BUILTIN_ASSETS.length,
+        library: getLibraryAssets().length,
+        project: Object.keys(projectAssetsOf(scene)).length,
+      },
       ...editor.projectInfo(), blockLimit: scene.blockLimit, language: editor.catalog().locale, bounds: scene.bounds,
       selection: { count: scene.selection.size, bounds: boundsOf(scene.selected) },
       camera: editor.cameraInfo(), resourcePacks: editor.packs(), openProjects: editor.openProjects(),
@@ -372,9 +459,171 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
         return withSkill(editor, found);
       }
       return withSkill(editor, {
+        hierarchy: buildHierarchy(),
         sections: buildSections(),
-        note: 'The step library is too long to return in one go, so it comes in sections. Read it one section at a time: call list_build_steps with { section: "<id>" }, starting with "procedure" for the syntax and the step sections for the steps you need. A single step can also be read with { op: "<name>" }.',
+        note: 'The step library is too long to return in one go, so it comes in sections. Read it one section at a time: call list_build_steps with { section: "<id>" }, starting with "procedure" and "hierarchy" for the syntax and the step sections for the steps you need. A single primitive step can also be read with { op: "<name>" }. Use list_assets to inspect parametric Components and Assemblies.',
       });
+    },
+    list_assets: ({ id, kind, source, format, category, query, include_definition = false, offset = 0, limit }, scene) => {
+      if (typeof include_definition !== 'boolean') throw new Error('include_definition must be a boolean.');
+      const registry = assetRegistryFor(scene);
+      if (id !== undefined) {
+        if (typeof id !== 'string' || !id.trim()) throw new Error('id must be a non-empty asset reference.');
+        if (kind !== undefined && kind !== 'component' && kind !== 'assembly') throw new Error('kind must be "component" or "assembly".');
+        const found = registry.get(id, kind as AssetKind | undefined);
+        if (!found) throw new Error(`There is no asset "${id}". Call list_assets {} to browse available components and assemblies.`);
+        return summarizeAsset(found, include_definition);
+      }
+      if (kind !== undefined && kind !== 'component' && kind !== 'assembly') throw new Error('kind must be "component" or "assembly".');
+      if (source !== undefined && !['builtin', 'library', 'project'].includes(source)) throw new Error('source must be "builtin", "library" or "project".');
+      if (format !== undefined && format !== 'parametric' && format !== 'voxel') throw new Error('format must be "parametric" or "voxel".');
+      const items = registry.list({
+        kind: kind as AssetKind | undefined,
+        source: source as AssetSource | undefined,
+        format: format as AssetFormat | undefined,
+        category: typeof category === 'string' ? category : undefined,
+        query: typeof query === 'string' ? query : undefined,
+      }).map(entry => summarizeAsset(entry, false));
+      return {
+        hierarchy: buildHierarchy(),
+        ...page(items, offset, limit, 256),
+      };
+    },
+    manage_assets: async (args, scene) => {
+      const { action, overwrite = false } = args;
+      if (typeof overwrite !== 'boolean') throw new Error('overwrite must be a boolean.');
+      const registry = assetRegistryFor(scene);
+
+      if (action === 'define') {
+        if (!args.asset || typeof args.asset !== 'object') throw new Error('define requires an asset object.');
+        const scope = (args.scope ?? 'project') as 'project' | 'library';
+        if (scope !== 'project' && scope !== 'library') throw new Error('scope must be "project" or "library".');
+        const parsed = parseAsset(args.id !== undefined ? { ...args.asset, id: args.id } : args.asset);
+        const saved = scope === 'project'
+          ? saveProjectAsset(scene, parsed, overwrite)
+          : await saveToLibrary(parsed, overwrite);
+        return { action, scope, asset: summarizeAsset({ asset: saved, source: scope }, false) };
+      }
+
+      if (action === 'capture') {
+        if (typeof args.id !== 'string' || !ASSET_ID_PATTERN.test(args.id)) {
+          throw new Error('capture requires id (1–80 letters, digits, "_" or "-").');
+        }
+        const scope = (args.scope ?? 'library') as 'project' | 'library';
+        if (scope !== 'project' && scope !== 'library') throw new Error('scope must be "project" or "library".');
+        const source = args.source ?? (scene.selection.size ? 'selection' : 'scene');
+        const captured = captureVoxelAsset(scene, {
+          id: args.id,
+          source,
+          from: args.from,
+          to: args.to,
+          parts: args.parts,
+          name: args.name,
+          description: args.description,
+          category: args.category,
+          tags: args.tags,
+          defaultFacing: args.default_facing !== undefined ? parseFacing(args.default_facing, 'default_facing') : undefined,
+          anchorMode: args.anchor_mode,
+          origin: args.origin,
+          anchors: args.anchors,
+        });
+        const saved = scope === 'project'
+          ? saveProjectAsset(scene, captured, overwrite)
+          : await saveToLibrary(captured, overwrite);
+        return { action, scope, asset: summarizeAsset({ asset: saved, source: scope }, false) };
+      }
+
+      if (action === 'copy') {
+        const ref = args.source_ref ?? args.id;
+        if (typeof ref !== 'string' || !ref.trim()) throw new Error('copy requires source_ref.');
+        const found = registry.get(ref);
+        if (!found) throw new Error(`There is no asset "${ref}".`);
+        const scope = (args.scope ?? (found.source === 'project' ? 'library' : 'project')) as 'project' | 'library';
+        if (scope !== 'project' && scope !== 'library') throw new Error('scope must be "project" or "library".');
+        const nextId = typeof args.id === 'string' && args.source_ref ? args.id : found.asset.id;
+        const cloned = parseAsset({
+          ...structuredClone(found.asset),
+          id: nextId,
+          ...(args.name !== undefined ? { name: args.name } : {}),
+          ...(args.description !== undefined ? { description: args.description } : {}),
+          ...(args.category !== undefined ? { category: args.category } : {}),
+          ...(args.tags !== undefined ? { tags: args.tags } : {}),
+        });
+        const saved = scope === 'project'
+          ? saveProjectAsset(scene, cloned, overwrite)
+          : await saveToLibrary(cloned, overwrite);
+        return { action, scope, from: `${found.source}:${found.asset.id}`, asset: summarizeAsset({ asset: saved, source: scope }, false) };
+      }
+
+      if (action === 'import') {
+        const scope = (args.scope ?? 'library') as 'project' | 'library';
+        if (scope !== 'project' && scope !== 'library') throw new Error('scope must be "project" or "library".');
+        let imported: ArchitecturalAsset;
+        if (args.asset !== undefined) {
+          imported = parseAsset(args.id !== undefined ? { ...args.asset, id: args.id } : args.asset);
+        } else if (typeof args.path === 'string' && args.path.trim()) {
+          if (!editor.importAssetFile) throw new Error('Importing local asset or structure files requires the desktop app.');
+          const loaded = await editor.importAssetFile(args.path);
+          if (loaded.kind === 'asset') {
+            imported = parseAsset(args.id !== undefined ? { ...loaded.asset, id: args.id } : loaded.asset);
+          } else {
+            const fallbackId = loaded.project.name.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'imported_asset';
+            imported = voxelAssetFromProject(loaded.project, {
+              id: typeof args.id === 'string' ? args.id : fallbackId,
+              name: args.name ?? loaded.project.name,
+              description: args.description,
+              category: args.category,
+              tags: args.tags,
+              defaultFacing: args.default_facing !== undefined ? parseFacing(args.default_facing, 'default_facing') : undefined,
+              anchorMode: args.anchor_mode,
+            });
+          }
+        } else {
+          throw new Error('import requires either an asset object or a local file path.');
+        }
+        const saved = scope === 'project'
+          ? saveProjectAsset(scene, imported, overwrite)
+          : await saveToLibrary(imported, overwrite);
+        return { action, scope, asset: summarizeAsset({ asset: saved, source: scope }, false) };
+      }
+
+      if (action === 'export') {
+        const ref = args.source_ref ?? args.id;
+        if (typeof ref !== 'string' || !ref.trim()) throw new Error('export requires id or source_ref.');
+        const found = registry.get(ref);
+        if (!found) throw new Error(`There is no asset "${ref}".`);
+        if (args.path !== undefined || editor.exportAssetFile) {
+          if (args.path !== undefined && !editor.exportAssetFile) {
+            throw new Error('Exporting to a local file path requires the desktop app.');
+          }
+          if (args.path !== undefined) {
+            const saved = await editor.exportAssetFile!(found.asset, args.path, overwrite);
+            return { action, id: found.asset.id, source: found.source, ...saved };
+          }
+        }
+        return { action, id: found.asset.id, source: found.source, asset: structuredClone(found.asset) };
+      }
+
+      if (action === 'delete') {
+        const id = args.id;
+        if (typeof id !== 'string' || !ASSET_ID_PATTERN.test(id)) throw new Error('delete requires a valid asset id.');
+        const scope = args.scope as 'project' | 'library' | undefined;
+        if (scope !== undefined && scope !== 'project' && scope !== 'library') throw new Error('scope must be "project" or "library".');
+        if (scope === 'project') {
+          if (!deleteProjectAsset(scene, id)) throw new Error(`Project has no asset "${id}".`);
+          return { action, scope: 'project', deleted: id };
+        }
+        if (scope === 'library') {
+          if (!(await deleteFromLibrary(id))) throw new Error(`Global asset library has no asset "${id}".`);
+          return { action, scope: 'library', deleted: id };
+        }
+        if (deleteProjectAsset(scene, id)) return { action, scope: 'project', deleted: id };
+        if (await deleteFromLibrary(id)) return { action, scope: 'library', deleted: id };
+        if (BUILTIN_ASSETS.some(item => item.id === id)) throw new Error(`Built-in asset "${id}" cannot be deleted.`);
+        throw new Error(`There is no user asset "${id}" in the project or global library.`);
+      }
+
+      throw new Error('manage_assets action must be define, capture, copy, import, export or delete.');
     },
     build: async ({ procedure, dry_run = false, only, support_points }, scene, { buildSteps, buildBlocks }) => {
       if (typeof dry_run !== 'boolean') throw new Error('dry_run must be a boolean.');
@@ -386,33 +635,80 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
         if (new Set(supportPoints.map(pos => pos.join(','))).size !== supportPoints.length) throw new Error('support_points must be unique.');
       }
       const model = dry_run ? modelOf(scene) : modelOf(scene).copy();
-      const plan = planProcedure(procedure, { model, scene, catalog: editor.catalog(), limits: { steps: buildSteps, blocks: buildBlocks }, only, dryRun: dry_run, supportPoints, sitePlan: sitePlanOf(scene) } as Parameters<typeof planProcedure>[1]);
+      const plan = planProcedure(procedure, {
+        model,
+        scene,
+        catalog: editor.catalog(),
+        limits: { steps: buildSteps, blocks: buildBlocks },
+        only,
+        dryRun: dry_run,
+        supportPoints,
+        sitePlan: sitePlanOf(scene),
+        assets: assetRegistryFor(scene),
+      });
       if (dry_run) return { ...plan.summary(), blockCount: scene.blocks.size };
       const catalog = editor.catalog();
       plan.commit();
       const procedures = [...(scene.design.procedures ?? []), structuredClone({ procedure, only })];
-      const changes = await scene.setBlockTuples(plan.entries, state => catalog.state(state), { ...scene.design, model, procedures });
+      const changes = await applyPlannedBlocks(scene, plan, catalog, { ...scene.design, model, procedures });
       return { ...plan.summary(), changes, blockCount: scene.blocks.size };
     },
     analyze: (query, scene, { analyzeCells, analyzeView }) => ({
       report: analyze(scene, query, { model: modelOf(scene), limits: { cells: analyzeCells, view: analyzeView } } as Parameters<typeof analyze>[2]),
     }),
-    get_model: ({ part, export: full = false }, scene) => {
+    get_model: ({ part, tier, tree = false, export: full = false }, scene) => {
       const model = modelOf(scene);
       if (part !== undefined) {
         if (typeof part !== 'string') throw new Error('part must be the id of a part.');
         const found = model.parts.get(part);
         if (!found) throw new Error(`There is no part "${part}". Parts: ${partIds(model).join(', ') || 'none'}.`);
-        return { id: found.id, op: found.op, blocks: found.at.size, ...model.standing(found, scene), box: found.box, anchors: found.anchors, input: found.input, variables: found.variables };
+        return {
+          id: found.id,
+          op: found.op,
+          tier: found.tier ?? 'primitive',
+          ...(found.assetId ? { assetId: found.assetId } : {}),
+          ...(found.parent ? { parent: found.parent } : {}),
+          ...(found.children?.length ? { children: found.children } : {}),
+          ...(found.transform ? { transform: found.transform } : {}),
+          ...(found.params ? { params: found.params } : {}),
+          ...(found.materialMap ? { materialMap: found.materialMap } : {}),
+          blocks: model.totalBlocks(found),
+          ...model.standing(found, scene),
+          box: found.box,
+          anchors: found.anchors,
+          input: found.input,
+          variables: found.variables,
+        };
+      }
+      if (tier !== undefined && !['primitive', 'component', 'assembly'].includes(tier)) {
+        throw new Error('tier must be "primitive", "component" or "assembly".');
+      }
+      if (typeof tree !== 'boolean') throw new Error('tree must be a boolean.');
+      let listedParts: Record<string, unknown>[];
+      if (tree) {
+        const buildNode = (one: Part): Record<string, unknown> => ({
+          ...summarizePart(model, one, scene),
+          ...(one.children?.length
+            ? { children: one.children.map(cid => model.parts.get(cid)).filter((c): c is Part => Boolean(c)).map(buildNode) }
+            : {}),
+        });
+        listedParts = [...model.parts.values()]
+          .filter(one => !one.parent && (!tier || (one.tier ?? 'primitive') === tier))
+          .map(buildNode);
+      } else {
+        listedParts = [...model.parts.values()]
+          .filter(one => !tier || (one.tier ?? 'primitive') === (tier as AssetTier))
+          .map(one => summarizePart(model, one, scene));
       }
       const summary = {
         levels: [...model.levels.values()],
         axes: [...model.axes.values()],
-        parts: [...model.parts.values()].map(one => ({ id: one.id, op: one.op, blocks: one.at.size, ...model.standing(one, scene), box: one.box ? [one.box.min, one.box.max] : null })),
+        parts: listedParts,
       };
       return full ? { ...summary, model: serializeModel(model) } : summary;
     },
-    edit_model: async ({ action, parts, model: document }, scene) => {
+    edit_model: async (args, scene, { buildSteps, buildBlocks }) => {
+      const { action, parts, model: document } = args;
       const model = modelOf(scene);
       if (action === 'clear') {
         const cleared = model.parts.size;
@@ -424,10 +720,43 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
         scene.setDesign({ ...scene.design, model: imported });
         return { parts: partIds(imported), levels: [...imported.levels.keys()], axes: [...imported.axes.keys()] };
       }
+      if (action === 'update') {
+        if (typeof args.part !== 'string' || !args.part) throw new Error('update needs part, the id of a placed component or assembly.');
+        const dryRun = Boolean(args.dry_run);
+        if (args.dry_run !== undefined && typeof args.dry_run !== 'boolean') throw new Error('dry_run must be a boolean.');
+        const workingModel = dryRun ? model : model.copy();
+        const plan = planPartUpdate(
+          args.part,
+          {
+            params: args.params,
+            at: args.at,
+            facing: args.facing as Facing | undefined,
+            rotation: args.rotation as 0 | 90 | 180 | 270 | undefined,
+            mirror: args.mirror as MirrorMode | undefined,
+            material_map: args.material_map,
+          },
+          {
+            model: workingModel,
+            scene,
+            catalog: editor.catalog(),
+            limits: { steps: buildSteps, blocks: buildBlocks },
+            dryRun,
+            sitePlan: sitePlanOf(scene),
+            assets: assetRegistryFor(scene),
+          },
+        );
+        if (dryRun) return { ...plan.summary(), blockCount: scene.blocks.size };
+        const catalog = editor.catalog();
+        plan.commit();
+        const changes = await applyPlannedBlocks(scene, plan, catalog, { ...scene.design, model: workingModel });
+        return { ...plan.summary(), changes, blockCount: scene.blocks.size };
+      }
       if (action === 'remove') {
         if (!Array.isArray(parts) || !parts.length || parts.some((id: unknown) => typeof id !== 'string')) throw new Error('remove needs parts, the ids of the parts to take out.');
         const unknown = parts.filter((id: string) => !model.parts.has(id));
         if (unknown.length) throw new Error(`There is no part ${nameParts(unknown)}. Parts: ${partIds(model).join(', ') || 'none'}.`);
+        const expanded = new Set<string>();
+        for (const id of parts) for (const desc of model.descendantIds(id)) expanded.add(desc);
         const entries: [number, number, number, BlockState | null][] = [];
         for (const [key, state] of model.restoresFor(parts)) {
           const first = key.indexOf(',');
@@ -438,7 +767,7 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
         }
         const catalog = editor.catalog();
         let updated: BimModel;
-        if (new Set(parts).size === model.parts.size) {
+        if (expanded.size === model.parts.size) {
           updated = new BimModel();
           updated.levels = new Map(model.levels);
           updated.axes = new Map(model.axes);
@@ -449,7 +778,7 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
         const changes = await scene.setBlockTuples(entries, state => catalog.state(state), { ...scene.design, model: updated });
         return { removed: parts, changes, parts: partIds(updated) };
       }
-      throw new Error('action must be remove, import or clear.');
+      throw new Error('action must be remove, update, import or clear.');
     },
   };
   return async (name: string, args: McpArgs, limits: unknown = defaultLimits) => {
@@ -463,7 +792,9 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
     if (!readOnlyTools.has(name)) scene.assertIdle();
     const bounds = limits as McpLimits;
     const run = () => handlers[name](args, scene, bounds);
-    if (['set_blocks', 'fill_box', 'remove_box', 'paste_selection', 'transform_selection', 'mirror_selection', 'array_selection', 'scatter_on_surface', 'build', 'edit_model'].includes(name) || (name === 'site_plan' && !['list', 'get'].includes(sitePlanAction(args)))) {
+    if (['set_blocks', 'fill_box', 'remove_box', 'paste_selection', 'transform_selection', 'mirror_selection', 'array_selection', 'scatter_on_surface', 'build', 'edit_model'].includes(name)
+      || (name === 'manage_assets' && args?.action !== 'export')
+      || (name === 'site_plan' && !['list', 'get'].includes(sitePlanAction(args)))) {
       const revision = scene.revision;
       const result = await (editor.editScene ? editor.editScene(run) : run());
       if (scene.revision !== revision) editor.status('MCP 修改了场景');

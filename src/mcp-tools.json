@@ -313,21 +313,61 @@
       "inputSchema": { "type": "object", "required": ["format"], "additionalProperties": false, "properties": { "format": { "$ref": "#/$defs/format" } } }
     },
     {
-      "name": "list_build_steps", "description": "Describes the steps the build tool runs and the procedure syntax: each step's arguments with their types, defaults and meaning, and how loops, templates, expressions, references and part ids are written. Read it before the first build of a session. The materials section explains blocks, families and weighted mixes, and warns that a mix is drawn per cell and leaves a surface speckled. The library is too long to return in one go: without arguments it returns the table of contents, and a section is read at a time with the section argument. Every answer also names the directory of the skill the app ships with, which holds the workflow and the step references: read it before the first build of a session.",
+      "name": "list_build_steps", "description": "Describes the three-tier building system (Primitive steps, parametric Components, and Assemblies/reusable assets) and the build procedure syntax: each primitive step's arguments with their types, defaults and meaning, and how loops, conditions, templates, components, assemblies, expressions, references and part ids are written. Read it before the first build of a session. The materials section explains blocks, families and weighted mixes, and warns that a mix is drawn per cell and leaves a surface speckled. The library is too long to return in one go: without arguments it returns the hierarchy overview and table of contents, and a section is read at a time with the section argument. Every answer also names the directory of the skill the app ships with, which holds the workflow and the step references: read it before the first build of a session.",
       "annotations": { "readOnlyHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "section": { "type": "string", "description": "Read only this section of the library, by the id given in the table of contents." },
-        "op": { "type": "string", "description": "Describe only the step with this name." }
+        "op": { "type": "string", "description": "Describe only the primitive step with this name." }
       } }
     },
     {
-      "name": "build", "description": "Runs a build procedure: an ordered list of steps that place blocks, from levels and terrain through floors, walls with doors and windows, columns, roofs, domes, vaults, arches, stairs and towers to free solids and curved surfaces. Steps can loop, fill in templates and count from what earlier steps placed. Curved surfaces are compiled into stairs, slabs and full blocks. Every step is planned and checked before anything is written, then the whole procedure lands as one undoable change; a fault before the write leaves the scene untouched. Steps with an id become parts of the building model, which later calls can count from, rebuild through only, or remove through edit_model. list_build_steps describes every step. A material given as a { block: weight } mix is drawn per cell, so a wall, floor or ground of mixed blocks comes out speckled and blotchy instead of clean: give a single block for a plain surface, and keep a mix for accents or for blocks that are clearly different from each other. The default write budget is 3,000,000 put operations per call, including repeated writes to the same cell, rather than net new blocks. The user can adjust it in the editor's MCP settings.",
+      "name": "list_assets", "description": "Browse or inspect parametric Components (Tier 2) and Assemblies / reusable architectural assets (Tier 3) across the active project, the persistent global asset library, and built-in definitions. Call with no id to search or filter; call with id (e.g. \"porch\", \"builtin:timber_cottage\", \"library:my_house\", \"project:bay\") to read its full parameter schema, anchors, size and metadata.",
+      "annotations": { "readOnlyHint": true, "openWorldHint": false },
+      "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
+        "id": { "type": "string", "minLength": 1, "description": "Inspect one asset in full detail by bare ID or scoped ref (builtin:ID, library:ID, project:ID)." },
+        "kind": { "enum": ["component", "assembly"], "description": "Filter by tier: component (parametric object of primitives) or assembly (room, building, cluster, or reusable voxel asset)." },
+        "source": { "enum": ["builtin", "library", "project"], "description": "Filter by storage scope." },
+        "format": { "enum": ["parametric", "voxel"], "description": "Filter by definition format." },
+        "category": { "type": "string", "description": "Filter by category, e.g. opening, entrance, facade, roof, structure, circulation, landscape, room, building, cluster, custom." },
+        "query": { "type": "string", "description": "Case-insensitive text filter matching ID, name, description, category or tags." },
+        "include_definition": { "type": "boolean", "default": false, "description": "When inspecting a single asset by id, also return its full steps or voxel definition." },
+        "offset": { "type": "integer", "minimum": 0, "default": 0 },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 256, "default": 50 }
+      } }
+    },
+    {
+      "name": "manage_assets", "description": "Create, capture, copy, import, export or delete parametric Components (Tier 2) and Assemblies / reusable architectural assets (Tier 3) in the active project (.builder) or persistent global asset library. define stores a parametric component or assembly; capture turns the current selection, a box, model parts or the whole scene into a reusable voxel assembly (preserving banners, chests and jigsaws); copy clones an asset between scopes; import loads a .json asset or converts a .nbt/.litematic/.mcstructure file into a reusable voxel assembly; export writes or returns an asset JSON document; delete removes a user asset.",
+      "annotations": { "openWorldHint": false },
+      "inputSchema": { "type": "object", "required": ["action"], "additionalProperties": false, "properties": {
+        "action": { "enum": ["define", "capture", "copy", "import", "export", "delete"], "description": "Asset management operation." },
+        "scope": { "enum": ["project", "library"], "description": "Target scope. Defaults to project for define, library for capture/import, or inferred for copy/delete." },
+        "overwrite": { "type": "boolean", "default": false, "description": "Allow replacing an existing asset with the same ID (or existing export file)." },
+        "id": { "type": "string", "minLength": 1, "maxLength": 80, "description": "Asset ID (letters, digits, '_' and '-'). Used by capture, delete, export, and optionally import/copy." },
+        "source_ref": { "type": "string", "minLength": 1, "description": "Source asset reference for copy or export (e.g. builtin:porch, project:bay, library:house, or bare ID)." },
+        "asset": { "type": "object", "description": "Full parametric or voxel ArchitecturalAsset object for define or inline import." },
+        "source": { "enum": ["selection", "box", "parts", "scene"], "description": "capture: what region of the active scene to capture as a reusable voxel assembly." },
+        "from": { "$ref": "#/$defs/cell", "description": "capture(source: \"box\"): inclusive corner." },
+        "to": { "$ref": "#/$defs/cell", "description": "capture(source: \"box\"): opposite inclusive corner." },
+        "parts": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "capture(source: \"parts\"): model part, component or assembly IDs to capture." },
+        "anchor_mode": { "enum": ["min", "center_bottom"], "default": "min", "description": "capture or structure import: how local origin [0,0,0] is chosen when origin is omitted." },
+        "origin": { "$ref": "#/$defs/cell", "description": "capture: explicit world cell mapped to local [0,0,0]." },
+        "name": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "category": { "type": "string", "maxLength": 60 },
+        "tags": { "type": "array", "items": { "type": "string", "maxLength": 40 } },
+        "default_facing": { "enum": ["north", "east", "south", "west"], "default": "south" },
+        "anchors": { "type": "object", "description": "Optional custom local anchor coordinates to store on a captured asset." },
+        "path": { "type": "string", "minLength": 1, "description": "Absolute local file path on the machine running Builder MCP for import (.json, .nbt, .litematic, .mcstructure) or export (.json)." }
+      } }
+    },
+    {
+      "name": "build", "description": "Runs a build procedure combining three architectural tiers: Primitives ({ op, ... }), parametric Components ({ component, at?, facing?/rotation?, mirror?, params?, material_map? }), and Assemblies / reusable voxel assets ({ assembly, ... }). Steps support repeat loops, when conditions, templates and references to earlier parts/datums. Curved surfaces are compiled into stairs, slabs and full blocks. Every step is planned and checked before anything is written, then the whole procedure lands as one undoable change; a fault before the write leaves the scene untouched. Named steps, components and assemblies form a hierarchical building model, which later calls can count from, rebuild through only, re-parameterize through edit_model(update), or remove through edit_model(remove). list_build_steps describes every primitive step and syntax; list_assets lists available components and assemblies. A material given as a { block: weight } mix is drawn per cell, so a wall, floor or ground of mixed blocks comes out speckled and blotchy instead of clean: give a single block for a plain surface, and keep a mix for accents or for blocks that are clearly different from each other. The default write budget is 3,000,000 put operations per call, including repeated writes to the same cell, rather than net new blocks. The user can adjust it in the editor's MCP settings.",
       "annotations": { "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["procedure"], "additionalProperties": false, "properties": {
-        "procedure": { "anyOf": [{ "type": "object" }, { "type": "array", "minItems": 1 }], "description": "{ seed?, templates?: { NAME: { params?: [names], steps: [step] } }, steps: [step, …] }, or just the steps. A step is { op, …arguments, id?, repeat? }, or { use: TEMPLATE, args?: {…}, repeat? }." },
+        "procedure": { "anyOf": [{ "type": "object" }, { "type": "array", "minItems": 1 }], "description": "{ seed?, templates?, components?, assemblies?, steps: [step, …] }, or just the steps. A step is { op, …arguments, id?, repeat?, when? }, { component, id?, at?, facing?/rotation?, mirror?, params?, material_map?, repeat?, when? }, { assembly, ... }, or { use: TEMPLATE, args?: {…}, repeat?, when? }." },
         "dry_run": { "type": "boolean", "default": false, "description": "Plan without writing. The terrain report counts changed existing blocks and unsupported contacts, with example coordinates. By default it checks the lowest construction block in each X/Z column. It searches 32 blocks down and reports contacts with no support in that distance separately." },
         "support_points": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/cell" }, "description": "With dry_run, check these planned construction blocks as the ground contacts, for example the bottoms of posts. Cover counts still include the whole build." },
-        "only": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Run only the steps with these ids, as to rebuild one part with new arguments. Levels and axes still apply." }
+        "only": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Run only the steps, components or assemblies with these ids, as to rebuild one part or subtree with new arguments. Levels and axes still apply." }
       } }
     },
     {
@@ -337,7 +377,7 @@
         "check": { "enum": ["stats", "find", "plan", "section", "elevation", "slope", "enclosure", "connected", "clearance"], "description": "stats: bounds, counts and materials. find: where blocks are. plan: one Y row seen from above. section: a vertical cut. elevation: surface height distribution, or an ASCII facade with view. slope: surface slopes and downhill aspects. enclosure: enclosed rooms. connected: separate pieces. clearance: room to stand." },
         "from": { "$ref": "#/$defs/cell" },
         "to": { "$ref": "#/$defs/cell" },
-        "part": { "type": "string", "description": "Audit only the box of this model part." },
+        "part": { "type": "string", "description": "Audit only the box of this model part, component or assembly." },
         "at": { "anyOf": [{ "$ref": "#/$defs/cell" }, { "type": "integer" }], "description": "plan and clearance: the Y of the row. section: the coordinate cut, with axis. enclosure: one air cell [x, y, z], to report only the space it is in." },
         "axis": { "enum": ["x", "z"], "description": "section: the coordinate that at holds." },
         "view": { "enum": ["south", "north", "east", "west"], "description": "elevation: optional facade side. Omit for terrain elevation statistics." },
@@ -347,19 +387,29 @@
       }, "dependentRequired": { "from": ["to"], "to": ["from"] } }
     },
     {
-      "name": "get_model", "description": "Reads the building model of the scene: the named levels and grid axes, and the parts that build procedures placed, each with how much of it still stands as built. A part keeps the arguments it was built with, so it can be rebuilt with changes through build(only).",
+      "name": "get_model", "description": "Reads the hierarchical building model of the scene: the named levels and grid axes, and the Primitives, Components and Assemblies placed by build procedures, each with how much of it still stands as built. Parts keep their parameters, transform and arguments so they can be rebuilt with build(only) or re-parameterized with edit_model(update).",
       "annotations": { "readOnlyHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
-        "part": { "type": "string", "description": "One part in full, with the arguments it was built with." },
+        "part": { "type": "string", "description": "One part, component or assembly in full, with its tier, transform, params, anchors and arguments." },
+        "tier": { "enum": ["primitive", "component", "assembly"], "description": "Filter listed parts to a single architectural tier." },
+        "tree": { "type": "boolean", "default": false, "description": "Return top-level parts with nested children trees instead of a flat list." },
         "export": { "type": "boolean", "default": false, "description": "Add the model as a document, for edit_model(action: \"import\")." }
       } }
     },
     {
-      "name": "edit_model", "description": "Removes model parts, putting back in each cell what the part was built over, or what stood before any part claimed it, or imports a model exported by get_model, or clears the model. Only remove touches blocks, as one undoable change.",
+      "name": "edit_model", "description": "Removes model parts (including whole Component/Assembly subtrees), updates a placed Component or Assembly in place with new parameters/position/orientation/material_map, imports a model exported by get_model, or clears the model. remove and update touch blocks as one undoable change.",
       "annotations": { "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["action"], "additionalProperties": false, "properties": {
-        "action": { "enum": ["remove", "import", "clear"], "description": "remove: take parts out of the scene and the model. import: replace the model with an exported one. clear: forget every part, level and axis, leaving the blocks." },
-        "parts": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "remove: the ids of the parts to take out." },
+        "action": { "enum": ["remove", "update", "import", "clear"], "description": "remove: take parts (and any nested children) out of the scene and model. update: re-parameterize, move, rotate, mirror or re-skin a placed component or assembly in place. import: replace the model with an exported one. clear: forget every part, level and axis, leaving the blocks." },
+        "parts": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "remove: the ids of the parts, components or assemblies to take out." },
+        "part": { "type": "string", "description": "update: id of the placed component or assembly instance to update." },
+        "params": { "type": "object", "description": "update: parameter overrides merged with the instance's current params." },
+        "at": { "$ref": "#/$defs/cell", "description": "update: new world origin [x, y, z]." },
+        "facing": { "enum": ["north", "east", "south", "west"], "description": "update: new world facing." },
+        "rotation": { "enum": [-270, -180, -90, 0, 90, 180, 270], "description": "update: new CW Y rotation in degrees." },
+        "mirror": { "enum": ["none", "x", "z"], "description": "update: new mirror axis." },
+        "material_map": { "anyOf": [{ "type": "object", "additionalProperties": { "type": "string" } }, { "type": "null" }], "description": "update: replacement material_map, or null to clear material overrides." },
+        "dry_run": { "type": "boolean", "default": false, "description": "update: preview terrain contacts and changes without writing." },
         "model": { "type": "object", "description": "import: the model document from get_model(export: true)." }
       } }
     }

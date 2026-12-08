@@ -7,14 +7,21 @@
 
 import { sameState, stateKey } from '../core/scene.ts';
 import type { BuildScene } from '../core/scene.ts';
-import type { Anchors, AnchorValue, Axis, BlockState, Box, Level, Model, Part, Refs } from './types.ts';
+import type { Anchors, AnchorValue, AssetTier, AssetTransform, Axis, BlockState, Box, Level, Model, Part, Refs, Variables } from './types.ts';
 
 /** What a step planned, from which a part of the ledger is made. */
 export interface PartInput {
   id: string;
   op: string;
+  tier?: AssetTier;
+  assetId?: string;
+  parent?: string;
+  children?: string[];
+  transform?: AssetTransform;
+  params?: Record<string, unknown>;
+  materialMap?: Record<string, string>;
   input: unknown;
-  variables: Record<string, number>;
+  variables: Variables;
   box: Box | null;
   entries: [number, number, number, BlockState | null][];
   refs?: Refs;
@@ -49,7 +56,7 @@ export function anchorValue(anchors: Anchors | undefined, name: string): AnchorV
  * A part from what one step planned. `entries` are [x, y, z, state] for every
  * cell it wrote; `refs` are further anchors the step has for later steps.
  */
-export function partOf({ id, op, input, variables, box, entries, refs = {} }: PartInput): Part {
+export function partOf({ id, op, tier, assetId, parent, children, transform, params, materialMap, input, variables, box, entries, refs = {} }: PartInput): Part {
   const palette: (BlockState | null)[] = [];
   const codes = new Map<string, number>();
   const stateCodes = new Map<BlockState | null, number>();
@@ -76,14 +83,24 @@ export function partOf({ id, op, input, variables, box, entries, refs = {} }: Pa
     indices[index] = code;
     at.set(`${x},${y},${z}`, index);
   }
+  const hasContent = entries.length > 0 || Boolean(children?.length);
+  const effectiveBox = hasContent ? box : null;
   return {
-    id, op, input, variables, palette, cells, indices, at, refs,
-    box: entries.length ? box : null,
-    anchors: entries.length ? { ...anchorsOf(box as Box), ...refs } : { ...refs },
+    id, op,
+    ...(tier ? { tier } : {}),
+    ...(assetId ? { assetId } : {}),
+    ...(parent ? { parent } : {}),
+    ...(children?.length ? { children: [...children] } : {}),
+    ...(transform ? { transform } : {}),
+    ...(params ? { params } : {}),
+    ...(materialMap ? { materialMap } : {}),
+    input, variables, palette, cells, indices, at, refs,
+    box: effectiveBox,
+    anchors: effectiveBox ? { ...anchorsOf(effectiveBox), ...refs } : { ...refs },
   };
 }
 
-export function partFromCells({ id, op, input, variables, box, cellMap, resolveState, refs = {} }: Omit<PartInput, 'entries'> & {
+export function partFromCells({ id, op, tier, assetId, parent, children, transform, params, materialMap, input, variables, box, cellMap, resolveState, refs = {} }: Omit<PartInput, 'entries'> & {
   cellMap: Map<string, BlockState | null>;
   resolveState: (key: string, own: BlockState | null) => BlockState | null;
 }): Part {
@@ -117,10 +134,20 @@ export function partFromCells({ id, op, input, variables, box, cellMap, resolveS
     at.set(key, index);
     index++;
   }
+  const hasContent = count > 0 || Boolean(children?.length);
+  const effectiveBox = hasContent ? box : null;
   return {
-    id, op, input, variables, palette, cells, indices, at, refs,
-    box: count ? box : null,
-    anchors: count ? { ...anchorsOf(box as Box), ...refs } : { ...refs },
+    id, op,
+    ...(tier ? { tier } : {}),
+    ...(assetId ? { assetId } : {}),
+    ...(parent ? { parent } : {}),
+    ...(children?.length ? { children: [...children] } : {}),
+    ...(transform ? { transform } : {}),
+    ...(params ? { params } : {}),
+    ...(materialMap ? { materialMap } : {}),
+    input, variables, palette, cells, indices, at, refs,
+    box: effectiveBox,
+    anchors: effectiveBox ? { ...anchorsOf(effectiveBox), ...refs } : { ...refs },
   };
 }
 
@@ -158,13 +185,49 @@ export class BimModel implements Model {
     return cloned;
   }
 
+  /** Returns id followed by all recursive child part IDs in this model. */
+  descendantIds(id: string): string[] {
+    const result: string[] = [];
+    const seen = new Set<string>();
+    const visit = (current: string) => {
+      if (seen.has(current)) return;
+      const part = this.parts.get(current);
+      if (!part) return;
+      seen.add(current);
+      result.push(current);
+      if (part.children?.length) {
+        for (const child of part.children) visit(child);
+      }
+    };
+    visit(id);
+    return result;
+  }
+
+  /** Total unique cells owned by a part and all of its descendants. */
+  totalBlocks(part: Part): number {
+    if (!part.children?.length) return part.at.size;
+    const keys = new Set<string>();
+    for (const id of this.descendantIds(part.id)) {
+      const node = this.parts.get(id);
+      if (node) for (const key of node.at.keys()) keys.add(key);
+    }
+    return keys.size;
+  }
+
   /**
-   * What the cells of the given parts should hold once those parts are gone,
-   * worked out without touching the ledger: the part beneath, or the original
-   * block. Cells that another part keeps covered are left out.
+   * What the cells of the given parts (and any nested children) should hold once
+   * those parts are gone, worked out without touching the ledger: the part beneath,
+   * or the original block. Cells that another part keeps covered are left out.
    */
   restoresFor(ids: Iterable<string>): Map<string, BlockState | null> {
-    const leaving = new Set(ids);
+    const leaving = new Set<string>();
+    for (const id of ids) {
+      if (this.parts.has(id)) {
+        for (const desc of this.descendantIds(id)) leaving.add(desc);
+      } else {
+        leaving.add(id);
+      }
+    }
     const restore = new Map<string, BlockState | null>();
     for (const id of leaving) {
       for (const key of this.parts.get(id)?.at.keys() ?? []) {
@@ -189,59 +252,88 @@ export class BimModel implements Model {
     }
   }
 
-  /** Forgets a part, and tells what its cells should hold once it is gone: the part beneath, or the original block. */
+  /** Forgets a part and any nested children, and tells what their cells should hold once gone. */
   release(id: string): Map<string, BlockState | null> {
-    const part = this.parts.get(id);
+    const root = this.parts.get(id);
     const restore = new Map<string, BlockState | null>();
-    if (!part) return restore;
-    for (const key of part.at.keys()) {
-      const raw = this.claims.get(key)!;
-      if (raw.length === 1 && raw[0] === id) {
+    if (!root) return restore;
+    const leaving = new Set(this.descendantIds(id));
+    const keys = new Set<string>();
+    for (const partId of leaving) {
+      const node = this.parts.get(partId);
+      if (node) for (const key of node.at.keys()) keys.add(key);
+    }
+    for (const key of keys) {
+      const raw = this.claims.get(key);
+      if (!raw) continue;
+      const topLeaving = leaving.has(raw.at(-1)!);
+      const remaining = raw.filter(owner => !leaving.has(owner));
+      if (!remaining.length) {
         this.claims.delete(key);
-        restore.set(key, this.baseline.get(key) ?? null);
+        if (topLeaving) restore.set(key, this.baseline.get(key) ?? null);
         this.baseline.delete(key);
-        continue;
-      }
-      const stack = this.#mutableStack(key)!;
-      const at = stack.indexOf(id);
-      if (at >= 0) stack.splice(at, 1);
-      if (!stack.length) {
-        this.claims.delete(key);
-        restore.set(key, this.baseline.get(key) ?? null);
-        this.baseline.delete(key);
-      } else if (at === stack.length) {
-        const under = this.parts.get(stack.at(-1)!)!;
-        restore.set(key, under.palette[under.indices[under.at.get(key)!]]);
+      } else {
+        this.claims.set(key, remaining);
+        if (topLeaving) {
+          const under = this.parts.get(remaining.at(-1)!)!;
+          restore.set(key, under.palette[under.indices[under.at.get(key)!]]);
+        }
       }
     }
-    this.parts.delete(id);
+    if (root.parent && !leaving.has(root.parent)) {
+      const parentPart = this.parts.get(root.parent);
+      if (parentPart?.children?.includes(id)) {
+        this.parts.set(root.parent, { ...parentPart, children: parentPart.children.filter(child => child !== id) });
+      }
+    }
+    for (const partId of leaving) this.parts.delete(partId);
     return restore;
   }
 
   /**
-   * Stores a part built again in the place of its last run. Its earlier run
-   * leaves the claim stacks, so what stood before the first run is still what
-   * a removal puts back.
+   * Stores a part built again in the place of its last run (including any old
+   * descendants if it was a container). Its earlier run leaves the claim stacks,
+   * so what stood before the first run is still what a removal puts back.
    */
   rebuild(part: Part) {
-    const last = this.parts.get(part.id);
-    if (last) {
+    this.rebuildBatch([part.id], [part]);
+  }
+
+  /** Replaces one or more existing part subtrees with freshly built parts while preserving baseline. */
+  rebuildBatch(replacedRoots: Iterable<string>, nextParts: Part[]) {
+    const oldKeys = new Set<string>();
+    const removing = new Set<string>();
+    for (const id of replacedRoots) {
+      if (this.parts.has(id)) {
+        for (const desc of this.descendantIds(id)) removing.add(desc);
+      }
+    }
+    for (const part of nextParts) {
+      if (this.parts.has(part.id)) {
+        for (const desc of this.descendantIds(part.id)) removing.add(desc);
+      }
+    }
+    for (const id of removing) {
+      const last = this.parts.get(id);
+      if (!last) continue;
       for (const key of last.at.keys()) {
-        const raw = this.claims.get(key)!;
-        if (raw.length === 1 && raw[0] === part.id) {
+        oldKeys.add(key);
+        const raw = this.claims.get(key);
+        if (!raw) continue;
+        if (raw.length === 1 && raw[0] === id) {
           this.claims.delete(key);
           continue;
         }
         const stack = this.#mutableStack(key)!;
-        const at = stack.indexOf(part.id);
+        const at = stack.indexOf(id);
         if (at >= 0) stack.splice(at, 1);
         if (!stack.length) this.claims.delete(key);
       }
-      this.parts.delete(part.id);
+      this.parts.delete(id);
     }
-    this.record(part);
+    for (const part of nextParts) this.record(part);
     // A cell the new run no longer covers is back where it began, and need not be remembered.
-    if (last) for (const key of last.at.keys()) if (!this.claims.has(key)) this.baseline.delete(key);
+    for (const key of oldKeys) if (!this.claims.has(key)) this.baseline.delete(key);
   }
 
   /** Stores a part as the last writer of its cells. Cells it takes over stay listed under the part beneath. */
@@ -263,19 +355,52 @@ export class BimModel implements Model {
    * edited since, by hand or by a step without an id.
    */
   standing(part: Part, scene: BuildScene): Standing {
+    const blocks = scene.blocks;
+    if (!part.children?.length) {
+      let intact = 0;
+      let covered = 0;
+      const { cells, indices, palette } = part;
+      const count = indices.length;
+      for (let index = 0; index < count; index++) {
+        const offset = index * 3;
+        const x = cells[offset], y = cells[offset + 1], z = cells[offset + 2];
+        const current = blocks.stateAt(x, y, z);
+        const expected = palette[indices[index]];
+        if (expected ? current !== undefined && sameState(current, expected) : current === undefined) { intact++; continue; }
+        const stack = this.claims.get(`${x},${y},${z}`);
+        if (stack && stack.at(-1) !== part.id && this.parts.has(stack.at(-1)!)) covered++;
+      }
+      return { intact, covered };
+    }
+    const subtree = new Set(this.descendantIds(part.id));
+    const uniqueCells = new Map<string, [number, number, number]>();
+    for (const id of subtree) {
+      const node = this.parts.get(id);
+      if (!node) continue;
+      const { cells, indices } = node;
+      for (let index = 0; index < indices.length; index++) {
+        const offset = index * 3;
+        const x = cells[offset], y = cells[offset + 1], z = cells[offset + 2];
+        const key = `${x},${y},${z}`;
+        if (!uniqueCells.has(key)) uniqueCells.set(key, [x, y, z]);
+      }
+    }
     let intact = 0;
     let covered = 0;
-    const { cells, indices, palette } = part;
-    const count = indices.length;
-    const blocks = scene.blocks;
-    for (let index = 0; index < count; index++) {
-      const offset = index * 3;
-      const x = cells[offset], y = cells[offset + 1], z = cells[offset + 2];
+    for (const [key, [x, y, z]] of uniqueCells) {
+      const stack = this.claims.get(key) ?? [];
+      let expectedOwner: string | undefined;
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (subtree.has(stack[i])) { expectedOwner = stack[i]; break; }
+      }
+      if (!expectedOwner) continue;
+      const ownerPart = this.parts.get(expectedOwner)!;
+      const idx = ownerPart.at.get(key)!;
+      const expected = ownerPart.palette[ownerPart.indices[idx]];
       const current = blocks.stateAt(x, y, z);
-      const expected = palette[indices[index]];
       if (expected ? current !== undefined && sameState(current, expected) : current === undefined) { intact++; continue; }
-      const stack = this.claims.get(`${x},${y},${z}`);
-      if (stack && stack.at(-1) !== part.id && this.parts.has(stack.at(-1)!)) covered++;
+      const top = stack.at(-1);
+      if (top && !subtree.has(top) && this.parts.has(top)) covered++;
     }
     return { intact, covered };
   }
@@ -292,7 +417,15 @@ export function serializeModel(model: Model) {
     axes: [...model.axes.values()],
     baseline: [...model.baseline].map(([key, state]) => [key, state]),
     parts: [...model.parts.values()].map(part => ({
-      id: part.id, op: part.op, input: part.input, variables: part.variables, box: part.box, refs: part.refs,
+      id: part.id, op: part.op,
+      ...(part.tier && part.tier !== 'primitive' ? { tier: part.tier } : {}),
+      ...(part.assetId ? { assetId: part.assetId } : {}),
+      ...(part.parent ? { parent: part.parent } : {}),
+      ...(part.children?.length ? { children: [...part.children] } : {}),
+      ...(part.transform ? { transform: part.transform } : {}),
+      ...(part.params ? { params: part.params } : {}),
+      ...(part.materialMap ? { materialMap: part.materialMap } : {}),
+      input: part.input, variables: part.variables, box: part.box, refs: part.refs,
       palette: part.palette, cells: Array.from(part.cells), indices: Array.from(part.indices),
     })),
   };
@@ -313,6 +446,10 @@ export function restoreModel<T extends Model>(model: T, data: unknown) {
     if (typeof saved?.id !== 'string' || !Array.isArray(saved.palette) || !Array.isArray(saved.cells) || !Array.isArray(saved.indices) || saved.cells.length % 3 || saved.indices.length * 3 !== saved.cells.length) fail();
     if (model.parts.has(saved.id) || saved.cells.some((n: number) => !Number.isInteger(n) || n < -2147483648 || n > 2147483647) ||
       saved.indices.some((n: number) => !Number.isInteger(n) || n < 0 || n >= saved.palette.length)) fail();
+    if (saved.tier !== undefined && !['primitive', 'component', 'assembly'].includes(saved.tier)) fail();
+    if (saved.assetId !== undefined && typeof saved.assetId !== 'string') fail();
+    if (saved.parent !== undefined && typeof saved.parent !== 'string') fail();
+    if (saved.children !== undefined && (!Array.isArray(saved.children) || saved.children.some((c: unknown) => typeof c !== 'string'))) fail();
     const palette: (BlockState | null)[] = [];
     const codes = new Map<string, number>();
     const cells = Int32Array.from(saved.cells);
@@ -329,7 +466,15 @@ export function restoreModel<T extends Model>(model: T, data: unknown) {
     const refs: Refs = saved.refs ?? {};
     const box = saved.box;
     const part: Part = {
-      id: saved.id, op: saved.op, input: saved.input, variables: saved.variables,
+      id: saved.id, op: saved.op,
+      ...(saved.tier ? { tier: saved.tier } : {}),
+      ...(saved.assetId ? { assetId: saved.assetId } : {}),
+      ...(saved.parent ? { parent: saved.parent } : {}),
+      ...(saved.children?.length ? { children: [...saved.children] } : {}),
+      ...(saved.transform ? { transform: saved.transform } : {}),
+      ...(saved.params ? { params: saved.params } : {}),
+      ...(saved.materialMap ? { materialMap: saved.materialMap } : {}),
+      input: saved.input, variables: saved.variables,
       box, refs, palette, cells, indices, at,
       anchors: box ? { ...anchorsOf(box), ...refs } : { ...refs },
     };

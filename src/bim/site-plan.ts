@@ -83,7 +83,7 @@ export function spaceCheck(plan: SitePlan, scene: BuildScene) {
   const examples: { region: string; rule: Rule; pos: Position; step: string; part?: string; operation: 'place' | 'remove' }[] = [];
   let conflictCount = 0;
   return {
-    check(x: number, y: number, z: number, key: string, state: BlockState | null, step: string, part?: string) {
+    check(x: number, y: number, z: number, key: string, state: BlockState | null, step: string, part?: string | readonly string[]) {
       const sx = Math.floor(x / 16) * 16, sy = Math.floor(y / 16) * 16, sz = Math.floor(z / 16) * 16;
       const section = `${sx},${sy},${sz}`;
       let nearby = sections.get(section);
@@ -94,12 +94,14 @@ export function spaceCheck(plan: SitePlan, scene: BuildScene) {
       if (!nearby.length) return;
       const pos: Position = [x, y, z];
       const solid = state !== null && !isAir(state.name);
+      const partList = Array.isArray(part) ? part : (part !== undefined ? [part] : []);
+      const reportPart = partList.at(-1);
       for (const region of nearby) {
         if (!inBox(pos, region)) continue;
         if (region.shape !== 'box' && pos.reduce((sum, n, axis) =>
           region.shape === 'cylinder' && axis === 1 ? sum : sum + ((n - region.center[axis]) / region.radius[axis]) ** 2, 0) > 1) continue;
         if (region.rule === 'reserve') {
-          if (part !== undefined && region.allowed.has(part)) continue;
+          if (partList.some(id => region.allowed.has(id))) continue;
         } else if (region.rule === 'keep_clear') {
           if (!solid) continue;
         } else {
@@ -108,7 +110,7 @@ export function spaceCheck(plan: SitePlan, scene: BuildScene) {
         }
         conflictCount++;
         counts.set(region.id, (counts.get(region.id) ?? 0) + 1);
-        if (examples.length < 12) examples.push({ region: region.id, rule: region.rule, pos, step, ...(part !== undefined && { part }), operation: solid ? 'place' : 'remove' });
+        if (examples.length < 12) examples.push({ region: region.id, rule: region.rule, pos, step, ...(reportPart !== undefined && { part: reportPart }), operation: solid ? 'place' : 'remove' });
       }
     },
     report() {

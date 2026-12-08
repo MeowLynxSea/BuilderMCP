@@ -1,9 +1,9 @@
 // The vocabulary the build step library shares: the geometry it works in, the
 // blocks it writes, and the context every step is planned and applied against.
 
-export type { BlockState, Box, Position } from '../core/scene.ts';
+export type { BlockEntity, BlockState, Box, Position } from '../core/scene.ts';
 
-import type { BlockState, Box, Position } from '../core/scene.ts';
+import type { BlockEntity, BlockState, Box, Position } from '../core/scene.ts';
 
 /** A cell in block space, as [x, y, z]. */
 export type Cell = Position;
@@ -21,6 +21,90 @@ export interface Anchors {
 
 /** The extra anchors a step adds to its part, such as the cell a door stands on. */
 export type Refs = Record<string, AnchorValue>;
+
+/** The three architectural hierarchy tiers. */
+export type AssetTier = 'primitive' | 'component' | 'assembly';
+
+/** Reusable architectural asset kinds (Tier 2 and Tier 3). */
+export type AssetKind = 'component' | 'assembly';
+
+/** How an architectural asset is defined. */
+export type AssetFormat = 'parametric' | 'voxel';
+
+/** Where an architectural asset lives. */
+export type AssetSource = 'builtin' | 'library' | 'project';
+
+/** Supported typed parameter kinds for parametric components and assemblies. */
+export type ParamType = 'integer' | 'scalar' | 'boolean' | 'string' | 'material' | 'enum' | 'position' | 'plan2';
+
+/** Declaration of one typed parameter on a component or assembly. */
+export interface ParamSpec {
+  type: ParamType;
+  default?: unknown;
+  required?: boolean;
+  min?: number;
+  max?: number;
+  step?: number;
+  options?: string[];
+  description?: string;
+}
+
+/** Mirror mode when placing a component or assembly. */
+export type MirrorMode = 'none' | 'x' | 'z';
+
+/** Placement transform for a component or assembly instance. */
+export interface AssetTransform {
+  at: [number, number, number];
+  rotation: 0 | 90 | 180 | 270;
+  facing?: Facing;
+  mirror?: MirrorMode;
+}
+
+/** One block entity attached to a voxel inside a voxel architectural asset. */
+export interface VoxelBlockEntityEntry {
+  index: number;
+  blockEntity: BlockEntity;
+}
+
+/** Sparse normalized voxel payload for reusable architectural resources. */
+export interface VoxelAssetData {
+  size: [number, number, number];
+  palette: BlockState[];
+  /** Flat tuples [x, y, z, paletteIndex, ...] in local space relative to asset origin [0, 0, 0]. */
+  voxels: number[];
+  blockEntities?: VoxelBlockEntityEntry[];
+}
+
+/** A reusable parametric Component (Tier 2) or parametric/voxel Assembly (Tier 3). */
+export interface ArchitecturalAsset {
+  version: 1;
+  id: string;
+  kind: AssetKind;
+  format: AssetFormat;
+  name: string;
+  description: string;
+  category: string;
+  tags: string[];
+  defaultFacing: Facing;
+  params?: Record<string, ParamSpec>;
+  anchors?: Record<string, unknown>;
+  steps?: Record<string, unknown>[];
+  voxel?: VoxelAssetData;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+/** An architectural asset annotated with where it was loaded from. */
+export interface ResolvedAsset {
+  asset: ArchitecturalAsset;
+  source: AssetSource | 'inline';
+}
+
+/** Lookup interface used by procedures and MCP tools to resolve components and assemblies. */
+export interface AssetResolver {
+  get(id: string, kind?: AssetKind): ResolvedAsset | undefined;
+  list(filter?: { kind?: AssetKind; source?: AssetSource; format?: AssetFormat; category?: string; query?: string }): ResolvedAsset[];
+}
 
 /** A named storey of the building, at a height. */
 export interface Level {
@@ -41,12 +125,19 @@ export interface DatumModel {
   axes: Map<string, Axis>;
 }
 
-/** A part of the ledger: what one step wrote, and where. */
+/** A part of the ledger: what one step, component or assembly wrote, and where. */
 export interface Part {
   id: string;
   op: string;
+  tier?: AssetTier;
+  assetId?: string;
+  parent?: string;
+  children?: string[];
+  transform?: AssetTransform;
+  params?: Record<string, unknown>;
+  materialMap?: Record<string, string>;
   input: unknown;
-  variables: Record<string, number>;
+  variables: Variables;
   palette: (BlockState | null)[];
   cells: Int32Array;
   indices: Uint32Array;
@@ -131,24 +222,27 @@ export interface View {
   inBox(low: number[], high: number[]): [number, number, number, BlockState][];
 }
 
-/** The values a step's expressions are worked out in. */
-export type Variables = Record<string, number>;
+/** The values a step's expressions and parameters are worked out in. */
+export type VariableValue = number | number[] | string | boolean | Record<string, unknown> | unknown[];
+export type Variables = Record<string, any>;
 
-/** What an expression may read: the anchors of a part, the datums of the model, and the loop variables. */
+/** What an expression may read: the anchors of a part, the datums of the model, and the loop/parameter variables. */
 export interface Scope {
   reference(id: string, name: string): AnchorValue | undefined;
   datum(kind: string, name: string): number | undefined;
-  variable(name: string): number | undefined;
+  variable(name: string): VariableValue | undefined;
 }
 
 /** The context every step is planned and applied against. */
 export interface Ctx {
   materials: Materials;
+  catalog?: Catalog;
   seed: number;
   worldSeed: string;
   blockLimit?: number;
   view: View;
-  evaluate(text: string, variables?: Variables): number | number[];
+  evaluate(text: string, variables?: Variables): any;
+  partBox?(id: string): Box | null | undefined;
 }
 
 /** The type an argument declares. */
@@ -196,6 +290,7 @@ export interface Plan {
 /** One step of the library. */
 export interface Step {
   op: string;
+  tier?: AssetTier;
   summary: string;
   datum?: boolean;
   part?: boolean;

@@ -4,8 +4,9 @@ import {
   entityView, entityOptionsView, statusView, cursorView, fpsView, replayProgressView,
   paletteFiltersView, sceneView, viewportView, replayView, languageView, actionsView, preferencesView, editorSettingsView, mcpView,
   projectDialogView, versionDialogView, unsavedView, fileProgressView, windowView, onboardingView, sectionView,
+  assetsView, modelTreeView,
 } from './editor-view.ts';
-import type { McpAccess, PackInfo, PackProgressView, SectionView, ToolId } from './editor-view.ts';
+import type { McpAccess, ModelPartNode, PackInfo, PackProgressView, SectionView, ToolId } from './editor-view.ts';
 import { isAbsolute } from '@tauri-apps/api/path';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { revealWhenReady } from '../core/boot.ts';
@@ -13,7 +14,7 @@ import { apply as applyAppearance, subscribe as subscribeAppearance } from './ap
 import { bindDialogs, closeDialog, openDialog, runningTask, toast } from '../ui/ui.ts';
 import { blockEntityKind, defaultJigsaw } from '../core/block-entities.ts';
 import {
-  chooseStructureFiles, chooseStructureSavePath, chooseProjectSavePath, configureMcp, connectMcp, decodeBase64, desktop, fileInfo,
+  assetsOnDisk, chooseStructureFiles, chooseStructureSavePath, chooseProjectSavePath, configureMcp, connectMcp, decodeBase64, desktop, fileInfo,
   minecraftTranslations, mcpSkillDir, PACK_ARCHIVE_FORMATS, packsOnDisk, readBrowserProjectFile, readProjectFile, safeFilename,
   saveFile, saveNativeProject, saveReplayFile, saveStructureFile, projectFileInfo, PROJECT_FORMATS,
 } from './desktop.ts';
@@ -26,9 +27,16 @@ import { dataVersionFor, minecraftVersionFor } from '../core/minecraft-versions.
 import { ModelPreview } from '../rendering/model-preview.ts';
 import { BlockCatalog, loadArchive } from '../packs/resource-pack.ts';
 import type { ResourcePack } from '../packs/resource-pack.ts';
-import { BuildScene, boundsOf, cellKey, DEFAULT_BLOCK_LIMIT, emptyProject, MAX_COORDINATE, samePoint } from '../core/scene.ts';
+import { BuildScene, boundsOf, cellKey, DEFAULT_BLOCK_LIMIT, emptyProject, MAX_COORDINATE, samePoint, sameState } from '../core/scene.ts';
 import { sitePlanOf } from '../bim/site-plan.ts';
 import type { SitePlan } from '../bim/site-plan.ts';
+import {
+  captureVoxelAsset, createAssetRegistry, deleteProjectAsset, parseAsset, projectAssetsOf, saveProjectAsset, voxelAssetFromProject,
+} from '../bim/assets.ts';
+import { BUILTIN_ASSETS } from '../bim/library/builtins.ts';
+import { BimModel, modelOf } from '../bim/model.ts';
+import { planPartUpdate, planProcedure } from '../bim/procedure.ts';
+import type { ArchitecturalAsset, AssetSource, Facing, MirrorMode, Part } from '../bim/types.ts';
 import type { Block, BlockEntity, BlockState, Clipboard, Position, Project, SceneChange } from '../core/scene.ts';
 import type { BlockEntry } from '../core/blocks.ts';
 import { DEFAULT_CAMERA_PRESET, drawCompass, Viewport } from '../rendering/viewport.ts';
@@ -150,6 +158,7 @@ let firstCorner: Position | null = null;
 let focusPreset = DEFAULT_CAMERA_PRESET;
 let paletteLimit = PALETTE_PAGE_SIZE;
 let packs = new Map<string, PackInfo>();
+let libraryAssets: ArchitecturalAsset[] = [];
 let packBusy = false;
 let packQueue: Promise<unknown> = Promise.resolve();
 let projectBusy = false;
@@ -241,6 +250,7 @@ function chooseBrush(state: BlockState | null, switchTool = false, entity?: Bloc
   if (brush && switchTool && !brushTools.has(tool)) toggleTool('place');
   viewportView.patch({ hasBrush: Boolean(brush) });
   refreshPaletteBrush();
+  renderAssets();
 }
 
 function refreshPaletteBrush() {
@@ -469,6 +479,59 @@ function updateSceneLimit() {
   sceneView.patch({ blockLimit: build.blockLimit });
 }
 
+function assetRegistry(scene = build) {
+  return createAssetRegistry({
+    projectAssets: projectAssetsOf(scene),
+    libraryAssets,
+    builtins: BUILTIN_ASSETS,
+  });
+}
+
+function renderAssets() {
+  const items = assetRegistry().list().filter((entry): entry is { asset: ArchitecturalAsset; source: AssetSource } => entry.source !== 'inline');
+  assetsView.set({
+    items,
+    workLayer: build.bounds ? build.bounds.min[1] : 0,
+    brushName: brush?.name ?? null,
+    revision: assetsView.get().revision + 1,
+  });
+}
+
+function renderModelTree() {
+  const model = modelOf(build);
+  const buildNode = (part: Part): ModelPartNode => {
+    const standing = model.standing(part, build);
+    return {
+      id: part.id,
+      op: part.op,
+      tier: part.tier ?? 'primitive',
+      assetId: part.assetId,
+      parent: part.parent,
+      blocks: model.totalBlocks(part),
+      intact: standing.intact,
+      covered: standing.covered,
+      box: part.box,
+      transform: part.transform,
+      params: part.params,
+      materialMap: part.materialMap,
+      children: (part.children ?? [])
+        .map(id => model.parts.get(id))
+        .filter((child): child is Part => Boolean(child))
+        .map(buildNode),
+    };
+  };
+  const roots = [...model.parts.values()]
+    .filter(part => !part.parent || !model.parts.has(part.parent))
+    .map(buildNode);
+  modelTreeView.set({
+    roots,
+    totalParts: model.parts.size,
+    levels: model.levels.size,
+    axes: model.axes.size,
+    revision: modelTreeView.get().revision + 1,
+  });
+}
+
 function updateScene(change: SceneChange = {}) {
   if (!change.selection) {
     if (versionDialogView.get()?.scene === build) versionDialogView.patch({ revision: build.revision, dirty: isProjectDirty() });
@@ -479,6 +542,8 @@ function updateScene(change: SceneChange = {}) {
       edition: activeProject.file?.format === 'mcstructure' ? 'Minecraft Bedrock' : 'Minecraft Java',
       canUndo: Boolean(build.history.length), canRedo: Boolean(build.future.length),
     });
+    renderAssets();
+    renderModelTree();
   }
   const selected = build.selected;
   sceneView.patch({ selectionCount: build.selection.size, selectionBounds: boundsOf(selected) });
@@ -1777,6 +1842,306 @@ async function applyMcpSettings(update: { port?: number; access?: McpAccess; all
 setAction('mcp-settings', applyMcpSettings);
 setAction('mcp-statusbar', () => showPreferences('mcp'));
 
+async function loadLibraryAssets() {
+  try {
+    libraryAssets = await assetsOnDisk.list();
+  } catch (error) {
+    console.error('加载全局建筑资产库失败', error);
+    libraryAssets = [];
+  }
+  renderAssets();
+}
+
+async function saveLibraryAssetEntry(asset: ArchitecturalAsset, overwrite: boolean): Promise<string> {
+  const stored = parseAsset(asset);
+  const savedPath = await assetsOnDisk.save(stored, overwrite);
+  const idx = libraryAssets.findIndex(item => item.id === stored.id);
+  if (idx >= 0) libraryAssets = [...libraryAssets.slice(0, idx), stored, ...libraryAssets.slice(idx + 1)];
+  else libraryAssets = [...libraryAssets, stored];
+  renderAssets();
+  return savedPath;
+}
+
+async function deleteLibraryAssetEntry(id: string): Promise<boolean> {
+  const deleted = await assetsOnDisk.remove(id);
+  if (deleted) {
+    libraryAssets = libraryAssets.filter(item => item.id !== id);
+    renderAssets();
+  }
+  return deleted;
+}
+
+async function importAssetFromPath(path: string): Promise<{ kind: 'asset'; asset: ArchitecturalAsset } | { kind: 'structure'; project: Project }> {
+  const { extension } = fileInfo(path);
+  if (extension === 'json') {
+    const raw = JSON.parse(await assetsOnDisk.readFile(path));
+    return { kind: 'asset', asset: parseAsset(raw) };
+  }
+  if (PROJECT_FORMATS.includes(extension)) {
+    const opened = await readProjectFile(path, undefined, appSettings.blockLimit);
+    return {
+      kind: 'structure',
+      project: {
+        version: 1,
+        name: opened.scene.name,
+        dataVersion: opened.scene.dataVersion,
+        seed: opened.scene.seed,
+        blocks: [...opened.scene.blocks.values()],
+      },
+    };
+  }
+  throw new Error(`不支持的资产文件格式 .${extension || '未知'}。支持 .json、.nbt、.litematic、.mcstructure 和 .builder。`);
+}
+
+function uniquePartId(model: BimModel, base: string | undefined): string | undefined {
+  if (!base) return undefined;
+  if (!model.parts.has(base)) return base;
+  const stem = base.replace(/_\d+$/, '');
+  let n = 2;
+  while (model.parts.has(`${stem}_${n}`)) n++;
+  return `${stem}_${n}`;
+}
+
+async function applyBimPlan(scene: BuildScene, plan: ReturnType<typeof planProcedure>, nextDesign: BuildScene['design']) {
+  if (plan.blockEntities.size > 0) {
+    return scene.setBlocks(
+      plan.entries.map(([x, y, z, state]) => {
+        const entity = plan.blockEntities.get(`${x},${y},${z}`);
+        return entity !== undefined ? { pos: [x, y, z], state, blockEntity: entity } : { pos: [x, y, z], state };
+      }),
+      state => catalog.state(state as BlockState),
+      nextDesign,
+    );
+  }
+  return scene.setBlockTuples(plan.entries, state => catalog.state(state), nextDesign);
+}
+
+setAction('asset-place', async (payload: {
+  ref: string;
+  kind: 'component' | 'assembly';
+  id?: string;
+  at?: [number, number, number];
+  facing?: Facing;
+  mirror?: MirrorMode;
+  params?: Record<string, unknown>;
+  materialMap?: Record<string, string>;
+}) => {
+  try {
+    await editScene(async scene => {
+      const workingModel = modelOf(scene).copy();
+      const id = uniquePartId(workingModel, payload.id);
+      const step: Record<string, unknown> = {
+        [payload.kind]: payload.ref,
+        ...(id ? { id } : {}),
+        ...(payload.at ? { at: payload.at } : {}),
+        ...(payload.facing ? { facing: payload.facing } : {}),
+        ...(payload.mirror && payload.mirror !== 'none' ? { mirror: payload.mirror } : {}),
+        ...(payload.params && Object.keys(payload.params).length ? { params: payload.params } : {}),
+        ...(payload.materialMap && Object.keys(payload.materialMap).length ? { material_map: payload.materialMap } : {}),
+      };
+      const procedure = { steps: [step] };
+      const plan = planProcedure(procedure, {
+        model: workingModel,
+        scene,
+        catalog,
+        sitePlan: sitePlanOf(scene),
+        assets: assetRegistry(scene),
+      });
+      plan.commit();
+      const procedures = [...(scene.design.procedures ?? []), structuredClone({ procedure })];
+      const changes = await applyBimPlan(scene, plan, { ...scene.design, model: workingModel, procedures });
+      status(`已放置 ${id ?? payload.ref}（更新 ${changes.toLocaleString()} 个方块）`);
+    });
+  } catch (error) { handleError(error); }
+});
+
+setAction('asset-capture', async (payload: {
+  id: string;
+  name?: string;
+  description?: string;
+  source: 'selection' | 'scene' | 'parts';
+  parts?: string[];
+  scope: 'library' | 'project';
+  anchorMode?: 'min' | 'center_bottom';
+}) => {
+  try {
+    const asset = captureVoxelAsset(build, {
+      id: payload.id,
+      name: payload.name,
+      description: payload.description,
+      source: payload.source,
+      parts: payload.parts,
+      anchorMode: payload.anchorMode,
+    });
+    if (payload.scope === 'project') {
+      await editScene(scene => saveProjectAsset(scene, asset, true));
+      status(`已将资产「${asset.name}」保存到当前项目`);
+    } else {
+      await saveLibraryAssetEntry(asset, true);
+      status(`已将资产「${asset.name}」保存到全局资产库`);
+    }
+  } catch (error) { handleError(error); }
+});
+
+setAction('asset-copy', async (payload: { sourceRef: string; scope: 'library' | 'project'; id?: string }) => {
+  try {
+    const found = assetRegistry().get(payload.sourceRef);
+    if (!found) throw new Error(`找不到资产「${payload.sourceRef}」。`);
+    const cloned = parseAsset({ ...structuredClone(found.asset), id: payload.id ?? found.asset.id });
+    if (payload.scope === 'project') {
+      await editScene(scene => saveProjectAsset(scene, cloned, true));
+      status(`已复制到当前项目：${cloned.name}`);
+    } else {
+      await saveLibraryAssetEntry(cloned, true);
+      status(`已保存到全局资产库：${cloned.name}`);
+    }
+  } catch (error) { handleError(error); }
+});
+
+setAction('asset-delete', async (payload: { id: string; scope: AssetSource }) => {
+  try {
+    if (payload.scope === 'project') {
+      await editScene(scene => deleteProjectAsset(scene, payload.id));
+      status(`已从当前项目删除资产「${payload.id}」`);
+    } else if (payload.scope === 'library') {
+      await deleteLibraryAssetEntry(payload.id);
+      status(`已从全局资产库删除资产「${payload.id}」`);
+    }
+  } catch (error) { handleError(error); }
+});
+
+setAction('asset-import', async () => {
+  try {
+    const files = await assetsOnDisk.chooseImportFiles();
+    if (!files.length) return;
+    let importedCount = 0;
+    for (const file of files) {
+      let asset: ArchitecturalAsset;
+      if (typeof file === 'string') {
+        const loaded = await importAssetFromPath(file);
+        if (loaded.kind === 'asset') asset = loaded.asset;
+        else {
+          const fallbackId = loaded.project.name.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'imported_asset';
+          asset = voxelAssetFromProject(loaded.project, { id: fallbackId, name: loaded.project.name });
+        }
+      } else {
+        const { extension } = fileInfo(file.name);
+        if (extension === 'json') {
+          asset = parseAsset(JSON.parse(await file.text()));
+        } else if (PROJECT_FORMATS.includes(extension)) {
+          const opened = await readBrowserProjectFile(file, undefined, appSettings.blockLimit);
+          const fallbackId = opened.scene.name.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'imported_asset';
+          asset = voxelAssetFromProject({
+            version: 1,
+            name: opened.scene.name,
+            dataVersion: opened.scene.dataVersion,
+            seed: opened.scene.seed,
+            blocks: [...opened.scene.blocks.values()],
+          }, { id: fallbackId, name: opened.scene.name });
+        } else {
+          throw new Error(`不支持的资产文件格式：${file.name}`);
+        }
+      }
+      await saveLibraryAssetEntry(asset, true);
+      importedCount++;
+    }
+    status(`已导入 ${importedCount} 个建筑资产到全局资产库`);
+  } catch (error) { handleError(error); }
+});
+
+setAction('asset-export', async (ref: string) => {
+  try {
+    const found = assetRegistry().get(ref);
+    if (!found) throw new Error(`找不到资产「${ref}」。`);
+    const path = await assetsOnDisk.chooseExportPath(found.asset.id);
+    if (desktop && !path) return;
+    const saved = await assetsOnDisk.writeFile(found.asset, path, true);
+    status(`已导出资产：${saved.path}`);
+  } catch (error) { handleError(error); }
+});
+
+setAction('model-select-part', (partId: string) => {
+  const model = modelOf(build);
+  if (!model.parts.has(partId)) return;
+  const keys: string[] = [];
+  for (const id of model.descendantIds(partId)) {
+    const part = model.parts.get(id);
+    if (!part) continue;
+    for (const key of part.at.keys()) {
+      const first = key.indexOf(',');
+      const second = key.indexOf(',', first + 1);
+      const x = Number(key.slice(0, first)), y = Number(key.slice(first + 1, second)), z = Number(key.slice(second + 1));
+      if (build.blocks.stateAt(x, y, z)) keys.push(key);
+    }
+  }
+  build.select(keys);
+  status(`已选中模型部件「${partId}」（${keys.length.toLocaleString()} 个方块）`);
+});
+
+setAction('model-update-part', async (payload: {
+  part: string;
+  at?: [number, number, number];
+  facing?: Facing;
+  mirror?: MirrorMode;
+  params?: Record<string, unknown>;
+  materialMap?: Record<string, string>;
+}) => {
+  try {
+    await editScene(async scene => {
+      const workingModel = modelOf(scene).copy();
+      const plan = planPartUpdate(
+        payload.part,
+        {
+          at: payload.at,
+          facing: payload.facing,
+          mirror: payload.mirror,
+          params: payload.params,
+          material_map: payload.materialMap,
+        },
+        {
+          model: workingModel,
+          scene,
+          catalog,
+          sitePlan: sitePlanOf(scene),
+          assets: assetRegistry(scene),
+        },
+      );
+      plan.commit();
+      const changes = await applyBimPlan(scene, plan, { ...scene.design, model: workingModel });
+      status(`已更新构件「${payload.part}」（变更 ${changes.toLocaleString()} 个方块）`);
+    });
+  } catch (error) { handleError(error); }
+});
+
+setAction('model-remove-part', async (partId: string) => {
+  try {
+    await editScene(async scene => {
+      const model = modelOf(scene);
+      if (!model.parts.has(partId)) return;
+      const expanded = new Set(model.descendantIds(partId));
+      const entries: [number, number, number, BlockState | null][] = [];
+      for (const [key, state] of model.restoresFor([partId])) {
+        const first = key.indexOf(',');
+        const second = key.indexOf(',', first + 1);
+        const x = Number(key.slice(0, first)), y = Number(key.slice(first + 1, second)), z = Number(key.slice(second + 1));
+        const current = scene.blocks.stateAt(x, y, z) ?? null;
+        if (!sameState(current, state)) entries.push([x, y, z, state]);
+      }
+      let updated: BimModel;
+      if (expanded.size === model.parts.size) {
+        updated = new BimModel();
+        updated.levels = new Map(model.levels);
+        updated.axes = new Map(model.axes);
+      } else {
+        updated = model.copy();
+        updated.release(partId);
+      }
+      const changes = await scene.setBlockTuples(entries, state => catalog.state(state), { ...scene.design, model: updated });
+      status(`已拆除「${partId}」（恢复 ${changes.toLocaleString()} 个方块）`);
+    });
+  } catch (error) { handleError(error); }
+});
+
 const menuShortcuts: Record<string, string> = {
   n: 'project-new', o: 'project-open', s: 'project-save', w: 'project-close', ',': 'app-settings',
   'shift+e': 'export-menu-button', 'shift+s': 'export-menu-button', 'shift+m': 'mcp-statusbar', 'shift+p': 'pack-manager',
@@ -1899,8 +2264,9 @@ void revealWhenReady().then(() => {
 
 await guardWindowClose().catch(handleError);
 const restoringPacks = loadPacks();
+const restoringAssets = loadLibraryAssets();
 await registerFileDrop().catch(handleError);
-await restoringPacks;
+await Promise.all([restoringPacks, restoringAssets]);
 if (desktop) {
   try {
     // The skill the app ships with is unpacked at startup; agents read it from there.
@@ -1961,6 +2327,11 @@ if (desktop) {
       },
       packs: () => [...packs.values()].map(({ id, name, kind, data }) => ({ id, name, kind, loaded: Boolean(data) })),
       catalog: () => catalog,
+      libraryAssets: () => libraryAssets,
+      saveLibraryAsset: saveLibraryAssetEntry,
+      deleteLibraryAsset: deleteLibraryAssetEntry,
+      importAssetFile: importAssetFromPath,
+      exportAssetFile: (asset, path, overwrite) => assetsOnDisk.writeFile(asset, path, overwrite),
       status,
     };
     receiveMcpStatus(await connectMcp(editorMcp(() => build, editor)));

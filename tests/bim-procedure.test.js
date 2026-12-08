@@ -142,7 +142,7 @@ test('the procedure language refuses what it cannot read, and names what there i
   assert.throws(() => plan(scene, {}), /A procedure needs steps, an array with at least one step\./);
   assert.throws(() => plan(scene, { steps: [] }), /A procedure needs steps/);
   assert.throws(() => plan(scene, { steps: ['fill'] }), /steps\[0\]: a step must be an object\./);
-  assert.throws(() => plan(scene, { steps: [{ id: 'x' }] }), /steps\[0\]: a step needs op, or use to fill in a template\./);
+  assert.throws(() => plan(scene, { steps: [{ id: 'x' }] }), /steps\[0\]: a step needs op, component, assembly, or use to fill in a template\./);
   assert.throws(() => one({ var: 'i' }), /the "i" loop needs an integer to, got undefined/);
   assert.throws(() => one({ var: 'i', from: 0, to: 2, step: 0 }), /the "i" loop needs a step other than 0\./);
   assert.throws(() => one({ var: 'i', in: 3 }), /the "i" loop needs in: \[values\]\./);
@@ -419,6 +419,7 @@ test('every build step runs', async () => {
     scatter: [{ op: 'scatter', from: [0, 0], to: [12, 12], material: 'short_grass', density: 0.2 }],
     tree: [{ op: 'tree', at: [0, 0] }, { op: 'tree', at: [5, 5], kind: 'spruce' }, { op: 'tree', at: [10, 10], y: 61, shape: 'bush', height: 2 }],
     resolve: [{ op: 'resolve', from: [0, 61, 0], to: [1, 61, 0] }],
+    array: [{ op: 'array', from: [0, 60, 0], to: [1, 60, 1], mode: 'linear', count: 3, step: [3, 0, 0] }],
     wall: [{ op: 'wall', from: [0, 61, 0], to: [6, 61, 0], material: 'cobblestone', cap: 'wall', openings: [{ at: 3 }] }],
     walls: [{ op: 'walls', from: [0, 0], to: [6, 6], y: 61, material: 'stone_bricks', cap: 'slab', openings: [{ side: 'west', at: 3 }] }],
     floor: [{ op: 'floor', from: [0, 0], to: [6, 6], y: 60, material: 'oak_planks', accent: 'spruce_planks', pattern: 'planks', spacing: 3 }],

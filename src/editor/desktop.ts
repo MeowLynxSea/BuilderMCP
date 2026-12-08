@@ -5,6 +5,8 @@ import { JAVA_STRUCTURE_FORMATS } from '../core/scene.ts';
 import type { Project, BuildScene, Clipboard } from '../core/scene.ts';
 import { packStructure, unpackStructureToScene } from '../core/structure-ipc.ts';
 import { decodeNativeProject, encodeNativeProject, NATIVE_PROJECT_FORMAT } from '../core/native-project.ts';
+import { parseAsset } from '../bim/assets.ts';
+import type { ArchitecturalAsset } from '../bim/types.ts';
 
 export const desktop = isTauri();
 export const PACK_ARCHIVE_FORMATS = ['zip', 'jar'];
@@ -292,6 +294,103 @@ export const packsOnDisk = {
     }) ?? [];
   },
   import: (path: string) => invoke<DiskPack>('import_resource_pack', { path }),
+};
+
+const BROWSER_ASSETS_KEY = 'buildermcp.assetLibrary';
+
+function readBrowserAssets(): ArchitecturalAsset[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(BROWSER_ASSETS_KEY) ?? '[]');
+    if (!Array.isArray(raw)) return [];
+    const out: ArchitecturalAsset[] = [];
+    for (const item of raw) {
+      try { out.push(parseAsset(item)); } catch { /* Skip corrupted entry. */ }
+    }
+    return out;
+  } catch { return []; }
+}
+
+function writeBrowserAssets(assets: ArchitecturalAsset[]) {
+  localStorage.setItem(BROWSER_ASSETS_KEY, JSON.stringify(assets));
+}
+
+export interface SavedAssetFile {
+  path: string;
+  bytes: number;
+}
+
+export const assetsOnDisk = {
+  async list(): Promise<ArchitecturalAsset[]> {
+    if (!desktop) return readBrowserAssets();
+    const raw = await invoke<unknown[]>('list_library_assets');
+    const out: ArchitecturalAsset[] = [];
+    for (const item of raw) {
+      try { out.push(parseAsset(item)); } catch { /* Skip invalid asset file on disk. */ }
+    }
+    return out;
+  },
+  async save(asset: ArchitecturalAsset, overwrite: boolean): Promise<string> {
+    if (!desktop) {
+      const list = readBrowserAssets();
+      const idx = list.findIndex(item => item.id === asset.id);
+      if (idx >= 0 && !overwrite) {
+        throw new Error(`Global asset library already has "${asset.id}". Set overwrite to true to replace it.`);
+      }
+      if (idx >= 0) list[idx] = asset;
+      else list.push(asset);
+      writeBrowserAssets(list);
+      return `local:${asset.id}`;
+    }
+    return invoke<string>('save_library_asset', { id: asset.id, asset, overwrite });
+  },
+  async remove(id: string): Promise<boolean> {
+    if (!desktop) {
+      const list = readBrowserAssets();
+      const next = list.filter(item => item.id !== id);
+      if (next.length === list.length) return false;
+      writeBrowserAssets(next);
+      return true;
+    }
+    return invoke<boolean>('delete_library_asset', { id });
+  },
+  async readFile(path: string): Promise<string> {
+    if (!desktop) throw new Error('Reading local asset paths requires the desktop app.');
+    return invoke<string>('read_asset_file', { path });
+  },
+  async writeFile(asset: ArchitecturalAsset, path: string | null, overwrite: boolean): Promise<SavedAssetFile> {
+    const data = JSON.stringify(asset, null, 2);
+    if (!desktop) {
+      const bytes = new TextEncoder().encode(data);
+      const savedPath = downloadFile(bytes, safeFilename(asset.id), 'builder-asset.json');
+      return { path: savedPath, bytes: bytes.byteLength };
+    }
+    return invoke<SavedAssetFile>('write_asset_file', { path, id: asset.id, data, overwrite });
+  },
+  async chooseImportFiles(): Promise<string[] | File[]> {
+    const extensions = ['json', ...STRUCTURE_FORMATS];
+    if (desktop) {
+      return (await open({
+        multiple: true,
+        filters: [{ name: '建筑资产 (.json) 与结构文件', extensions }],
+      })) ?? [];
+    }
+    return new Promise<File[]>(resolve => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.multiple = true;
+      input.accept = extensions.map(ext => '.' + ext).join(',');
+      input.addEventListener('change', () => resolve([...(input.files as FileList)]));
+      input.addEventListener('cancel', () => resolve([]));
+      input.click();
+    });
+  },
+  async chooseExportPath(id: string): Promise<string | null> {
+    if (!desktop) return null;
+    return save({
+      defaultPath: `${safeFilename(id)}.builder-asset.json`,
+      filters: [{ name: 'Builder 建筑资产 JSON', extensions: ['json'] }],
+    });
+  },
 };
 
 export const minecraftTranslations = (version: string, locale: string) => invoke<Translations>('minecraft_translations', { version, locale });

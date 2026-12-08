@@ -3,6 +3,7 @@ import { DEFAULT_LOCALE } from '../packs/locales.ts';
 import { DEFAULT_BLOCK_LIMIT } from '../core/scene.ts';
 import type { Block, BlockState, Box, BuildScene, Position } from '../core/scene.ts';
 import type { BlockEntry } from '../core/blocks.ts';
+import type { ArchitecturalAsset, AssetSource, AssetTier, AssetTransform } from '../bim/types.ts';
 import type { BlockCatalog, ResourcePack } from '../packs/resource-pack.ts';
 import type { ModelPreview } from '../rendering/model-preview.ts';
 
@@ -352,8 +353,50 @@ export const fileDropView = viewState<boolean>(false);
 export const preferencesView = viewState<PreferencesView>({ open: false, category: 'appearance', revision: 0 });
 export const onboardingView = viewState<OnboardingView>({ open: false, step: 0, auto: true });
 export const editorSettingsView = viewState<EditorSettingsView>({ blockLimit: DEFAULT_BLOCK_LIMIT, minecraftVersion: '' });
+/** One entry in the architectural asset library (built-in, global library or active project). */
+export interface AssetListEntry {
+  asset: ArchitecturalAsset;
+  source: AssetSource;
+}
+
+/** The architectural assets available to the editor. */
+export interface AssetsView {
+  items: AssetListEntry[];
+  workLayer: number;
+  brushName: string | null;
+  revision: number;
+}
+
+/** One node in the active scene's hierarchical BIM model tree. */
+export interface ModelPartNode {
+  id: string;
+  op: string;
+  tier: AssetTier;
+  assetId?: string;
+  parent?: string;
+  blocks: number;
+  intact: number;
+  covered: number;
+  box: Box | null;
+  transform?: AssetTransform;
+  params?: Record<string, unknown>;
+  materialMap?: Record<string, string>;
+  children: ModelPartNode[];
+}
+
+/** The active scene's hierarchical BIM model tree. */
+export interface ModelTreeView {
+  roots: ModelPartNode[];
+  totalParts: number;
+  levels: number;
+  axes: number;
+  revision: number;
+}
+
 export const mcpView = viewState<McpView>({
   access: 'read_write', accessNote: '', allowPackImport: false, busy: false, description: '',
   feedback: null, limits: null, online: false, port: null, revision: 0, state: 'connecting',
   statusLabel: 'MCP', url: '',
 });
+export const assetsView = viewState<AssetsView>({ items: [], workLayer: 0, brushName: null, revision: 0 });
+export const modelTreeView = viewState<ModelTreeView>({ roots: [], totalParts: 0, levels: 0, axes: 0, revision: 0 });

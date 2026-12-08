@@ -3,6 +3,7 @@ import { actionsView, BLOCK_COUNT_WARNING, replayView, sceneView } from '../edit
 import { MAX_COORDINATE } from '../core/scene.ts';
 import { BlockEntityFields } from './BlockEntityFields.tsx';
 import { Icon } from './Icon.tsx';
+import { ModelHierarchy } from './ModelHierarchy.tsx';
 import { SelectionProperties } from './SelectionProperties.tsx';
 
 export function Inspector() {
@@ -31,6 +32,7 @@ export function Inspector() {
             </form>
           </section>
           <BlockEntityFields />
+          <ModelHierarchy />
           <section className="inspector-section scene-section">
             <div className="section-heading"><h3 className="st-group-title"><Icon name="layers" />场景</h3><button className="icon-btn icon-btn-sm" id="scene-settings" onClick={() => actions['scene-settings']?.()} title="项目设置" aria-label="项目设置"><Icon name="settings-2" /></button></div>
             <dl className="scene-stats">

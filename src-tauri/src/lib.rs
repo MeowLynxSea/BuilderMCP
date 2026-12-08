@@ -1,3 +1,4 @@
+mod assets;
 mod documents;
 mod mcp;
 mod minecraft_languages;
@@ -5,6 +6,7 @@ mod packs;
 mod skill;
 mod structures;
 
+use assets::AssetStore;
 use minecraft_languages::MinecraftLanguages;
 use packs::{PackInfo, PackStore};
 use std::path::PathBuf;
@@ -102,6 +104,7 @@ pub fn run() {
             // and removed from disk when the app exits.
             app.manage(install_skill());
             app.manage(documents::ProjectSaveSessions::default());
+            app.manage(AssetStore::new(data.join("architectural-assets")));
             app.manage(PackStore::new(data.join("resource-packs")));
             app.manage(MinecraftLanguages::new(
                 data.join("minecraft-languages"),
@@ -118,6 +121,11 @@ pub fn run() {
             import_resource_pack,
             read_resource_pack,
             remove_resource_pack,
+            assets::list_library_assets,
+            assets::save_library_asset,
+            assets::delete_library_asset,
+            assets::read_asset_file,
+            assets::write_asset_file,
             minecraft_languages::minecraft_translations,
             documents::save_document,
             documents::read_structure_file,
