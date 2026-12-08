@@ -354,6 +354,7 @@ export class BlockCatalog {
   #connectedPanes = new Map<string, boolean>();
   #fluidSprites = new Map<string, FluidSprites>();
   #fluidShapes = new Map<string, FluidOcclusion>();
+  #staticParts = new WeakMap<BlockState, ModelPart[] | null>();
   #animationStart = performance.now();
 
   constructor(packs: ResourcePack[] = [], locale: string = DEFAULT_LOCALE, officialLanguages: Map<string, Map<string, string>> = new Map()) {
@@ -669,16 +670,55 @@ export class BlockCatalog {
     return this.#fluidShapes.get(key)!;
   }
 
-  uniformPart(state: BlockState) {
+  staticParts(state: BlockState): ModelPart[] | null {
+    const cached = this.#staticParts.get(state);
+    if (cached !== undefined) return cached;
+    const computed = this.#computeStaticParts(state);
+    this.#staticParts.set(state, computed);
+    return computed;
+  }
+
+  #computeStaticParts(state: BlockState): ModelPart[] | null {
+    if (isAir(state.name)) return [];
     if (this.hasFluidTextures && this.#fluidOf(state)) return null;
-    const definition = this.states.get(state.name);
-    if (definition && (partsOf(definition).length || variantsOf(definition).some(([, choice]) => Array.isArray(choice) && choice.length > 1))) return null;
-    const [part, extra] = this.parts(state, [0, 0, 0]);
-    if (!part || extra || part.fluid || part.marker || part.x || part.y || part.z) return null;
+    const { name, properties = {} } = state;
+    const definition = this.states.get(name);
+    if (definition) {
+      const variants = variantsOf(definition);
+      const multipart = partsOf(definition);
+      const namespace = namespaceOf(name);
+      if (this.connectedSheets.size && multipart.length) {
+        if (!this.#connectedPanes.has(name)) {
+          const pane = multipart.some(part => [part?.apply].flat().some((choice: JsonObject) =>
+            typeof choice?.model === 'string' && this.modelRef(choice.model, namespace)?.connectedPane));
+          this.#connectedPanes.set(name, pane);
+        }
+        if (this.#connectedPanes.get(name)) return null;
+      }
+      const completed: Record<string, string> = { ...this.blocks.get(name)?.state.properties, ...properties };
+      const match = variants.find(([key]) => key && accepts(variantCondition(key), completed)) ?? variants.find(([key]) => !key) ?? variants[0];
+      const choices: unknown[] = match ? [match[1]] : [];
+      for (const part of multipart) if (part?.apply && accepts(part.when, completed)) choices.push(part.apply);
+      for (const choice of choices) {
+        if (Array.isArray(choice) && choice.length > 1) return null;
+      }
+    }
+    return this.#modelParts(state, [0, 0, 0]);
+  }
+
+  uniformPart(state: BlockState) {
+    const parts = this.staticParts(state);
+    if (!parts || parts.length !== 1) return null;
+    const [part] = parts;
+    if (!part || part.fluid || part.marker || part.x || part.y || part.z) return null;
     return part;
   }
 
   parts(state: BlockState, pos: Position, entity?: BlockEntity, blockAt?: BlockAt): ModelPart[] {
+    if (!entity) {
+      const cached = this.staticParts(state);
+      if (cached !== null) return cached;
+    }
     const fluid = this.hasFluidTextures ? this.#fluidOf(state) : null;
     const sprites = fluid && this.#fluidSprites.get(fluid.type);
     const parts: ModelPart[] = fluid?.standalone && sprites ? [] : this.#modelParts(state, pos, entity, blockAt);

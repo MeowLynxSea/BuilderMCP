@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three';
-import { CHUNK_SIZE, mergeChunkMesh } from '../src/rendering/chunk-mesh.ts';
+import { CHUNK_SIZE, buildChunkMeshData, intersectChunkMeshData, mergeChunkMesh, mergeRegionMesh } from '../src/rendering/chunk-mesh.ts';
+import { GreedyMesher } from '../src/rendering/greedy-mesher.ts';
+import { BlockCatalog } from '../src/packs/resource-pack.ts';
 import { Viewport } from '../src/rendering/viewport.ts';
 
 function quad() {
@@ -51,4 +53,87 @@ test('a merged mesh switches to 32-bit indices before the reserved 16-bit index'
   mesh.geometry.dispose();
   material.dispose();
   geometry.dispose();
+});
+
+test('greedy mesher merges coplanar identical faces into minimal tiled quads and keeps distinct specs separate', () => {
+  const material = new THREE.MeshBasicMaterial();
+  const tiledMaterial = new THREE.MeshBasicMaterial();
+  const page = { material, tiledMaterial, capacity: 16, stride: 1024, texture: null, translucent: false, used: 2 };
+  const mesher = new GreedyMesher();
+  const stoneTop = mesher.getSpec(page, 0, 0.99, 0.99, 0.99, { id: 'stone' });
+  const grassTop = mesher.getSpec(page, 1, 0.56, 0.73, 0.34, { id: 'grass' });
+
+  // 4x3 rectangle of stone top faces + 2x3 rectangle of grass top faces at y=0
+  for (let z = 0; z < 3; z++) {
+    for (let x = 0; x < 4; x++) mesher.addFace(1, x, 0, z, stoneTop.id);
+    for (let x = 4; x < 6; x++) mesher.addFace(1, x, 0, z, grassTop.id);
+  }
+  const chunks = mesher.build([0, 0, 0]);
+  assert.equal(chunks.length, 1);
+  const [data] = chunks;
+  // 18 cells merged into exactly 2 quads (8 vertices, 12 indices)
+  assert.equal(data.layers.length, 8);
+  assert.equal(data.index.length, 12);
+  assert.equal(data.tiled, true);
+  assert.equal(data.material, tiledMaterial);
+  assert.deepEqual([...data.layers], [0, 0, 0, 0, 1, 1, 1, 1]);
+
+  // Verify picking lands on exact cells inside the merged greedy quad, including negative origins.
+  const negMesher = new GreedyMesher();
+  const southSpec = negMesher.getSpec(page, 0, 0.73, 0.73, 0.73, { id: 'stone' });
+  for (let y = 0; y < 4; y++) {
+    for (let x = 0; x < 4; x++) negMesher.addFace(3, x, y, 2, southSpec.id);
+  }
+  const [negData] = negMesher.build([-16, 0, 0]);
+  assert.equal(negData.layers.length, 4);
+  const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
+  camera.position.set(-13.5, 2.5, 12);
+  camera.lookAt(-13.5, 2.5, 3);
+  const chunkView = { meshes: [negData], bounds: negData.bounds.clone(), textureSources: new Set() };
+  const region = { origin: [-64, 0, 0], chunks: new Set([chunkView]), group: new THREE.Group(), bounds: negData.bounds.clone() };
+  const view = {
+    canvas: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 200 }) },
+    camera, raycaster: new THREE.Raycaster(), group: { children: [] }, tileRegions: new Map(),
+    renderRegions: new Map([['-1,0,0', region]]),
+    updateMarkers() {}, markers: new Set(),
+  };
+  assert.deepEqual(Viewport.prototype.pick.call(view, 100, 100), { cell: [-14, 2, 2], place: [-14, 2, 3] });
+
+  material.dispose();
+  tiledMaterial.dispose();
+});
+
+test('region meshing merges multiple chunks into one mesh and supports ray intersection on faceCells', () => {
+  const geometry = quad();
+  const material = new THREE.MeshBasicMaterial();
+  const c1 = buildChunkMeshData([{ geometry, cells: [[0, 0, 0]], source: { layer: { index: 1 } } }], material, [0, 0, 0]);
+  const c2 = buildChunkMeshData([{ geometry, cells: [[16, 0, 0]], source: { layer: { index: 2 } } }], material, [16, 0, 0]);
+  const regionMesh = mergeRegionMesh([c1, c2], material, [0, 0, 0]);
+  assert.equal(regionMesh.geometry.getAttribute('position').count, 8);
+  assert.equal(regionMesh.geometry.index.count, 12);
+  assert.deepEqual([...regionMesh.geometry.getAttribute('textureLayer').array], [1, 1, 1, 1, 2, 2, 2, 2]);
+
+  const ray = new THREE.Ray(new THREE.Vector3(16.5, 0.5, 5), new THREE.Vector3(0, 0, -1));
+  const hit = intersectChunkMeshData(ray, c2, Infinity);
+  assert.ok(hit);
+  assert.equal(hit.distance, 4);
+  assert.equal(hit.faceCells[hit.faceIndex], 0);
+
+  regionMesh.geometry.dispose();
+  material.dispose();
+  geometry.dispose();
+});
+
+test('BlockCatalog.staticParts caches deterministic blocks and skips weighted multi-variants', () => {
+  const catalog = new BlockCatalog();
+  const model = { name: 'test:block/a', namespace: 'test', textures: {}, elements: [{ from: [0, 0, 0], to: [16, 16, 16], faces: {} }] };
+  catalog.models.set('test:block/a', model);
+  catalog.states.set('test:static_block', { variants: { '': { model: 'test:block/a' } } });
+  catalog.states.set('test:weighted_block', { variants: { '': [{ model: 'test:block/a' }, { model: 'test:block/a', y: 90 }] } });
+
+  const staticState = { name: 'test:static_block' };
+  const first = catalog.staticParts(staticState);
+  assert.ok(Array.isArray(first) && first.length === 1);
+  assert.equal(catalog.staticParts(staticState), first);
+  assert.equal(catalog.staticParts({ name: 'test:weighted_block' }), null);
 });
