@@ -239,7 +239,19 @@ html.mac .app-shell.fullscreen .drag-region { padding-left: 12px; }
   padding: 0 4px 0 0;
 }
 .project-tab-select:hover { background: transparent; }
-.project-tab-name { max-width: 200px; }
+/* 项目名过长时在标签内省略，而不是溢出到相邻标签上：
+   名称是可收缩的弹性项，min-width:0 允许它缩到 200px 以下，
+   ellipsis 负责在末尾截断（完整名称见按钮的 title 提示）。 */
+.project-tab-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 标签自身不参与收缩：过长的名字省略在标签内部，标签宽度保持自然 */
+.t-tab.project-tab { flex-shrink: 0; }
 .dirty-dot {
   width: 6px;
   height: 6px;
