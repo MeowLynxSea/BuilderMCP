@@ -253,7 +253,7 @@ const roof: Step = {
     y: { ...LEVEL, required: true, description: 'Eave row: the first row of roof, one above the wall.' },
     kind: { type: 'hip|pyramid|gable|shed|mansard|gambrel', default: 'gable', description: 'Form of the roof. Only a hip roof follows every edge of the footprint; the rest use its bounding rectangle.' },
     ridge: { type: 'x|z', description: 'Direction of the ridge for gable roofs. Default: along the longer side.' },
-    facing: { type: 'north|east|south|west', description: 'Shed roofs: the high side.' },
+    facing: { type: 'north|east|south|west', description: 'Shed roofs: its high side, the edge the roof is tallest at. It slopes down to the opposite edge.' },
     pitch: { type: 'scalar', description: 'Rise per cell. 1 is the 45° stair roof, 0.5 alternates slabs and stairs. Default 1.' },
     pitches: { type: 'any', description: 'Mansard and gambrel slopes: [lower, upper, break], the break this many cells in from the eave.' },
     height: { type: 'integer', description: 'Cap the roof this many blocks above y, which gives it a flat top.' },
@@ -279,8 +279,10 @@ const roof: Step = {
     const north = bounds.minZ;
     const south = bounds.maxZ + 1;
     const ridge = args.ridge ?? (east - west >= south - north ? 'x' : 'z');
+    // A shed roof slopes one way: `facing` names its high side, and the distance is measured
+    // from the low side, so the surface rises as it goes toward `facing`.
     const distance: PlanDistance = kind === 'shed'
-      ? ({ east: (px, pz) => east - px, west: (px, pz) => px - west, south: (px, pz) => south - pz, north: (px, pz) => pz - north } as Record<string, PlanDistance>)[args.facing]
+      ? ({ east: (px, pz) => px - west, west: (px, pz) => east - px, south: (px, pz) => pz - north, north: (px, pz) => south - pz } as Record<string, PlanDistance>)[args.facing]
       : kind === 'gable' || kind === 'gambrel'
         ? ridge === 'x' ? (px, pz) => Math.min(pz - north, south - pz) : (px, pz) => Math.min(px - west, east - px)
         : rectangle
@@ -796,12 +798,12 @@ const solid: Step = {
   part: true,
   args: {
     kind: { type: 'box|cylinder|sphere|ellipsoid|cone|pyramid|torus|wedge', required: true, description: 'Shape of the solid. box, ellipsoid and wedge take size; the others take radius.' },
-    at: { type: 'position', required: true, description: 'Box: its min corner. Cylinder, cone and pyramid: the centre cell of the base. Sphere, ellipsoid and torus: the centre cell.' },
+    at: { type: 'position', required: true, description: 'Box and wedge: its min corner. Cylinder, cone and pyramid: the centre cell of the base. Sphere, ellipsoid and torus: the centre cell.' },
     size: { type: 'any', description: '[x, y, z]: the extent of a box or wedge, or the diameters of an ellipsoid.' },
     radius: { type: 'scalar', description: 'Cylinder, sphere or cone: its radius, as on a circle template. Pyramid: its half-side. Torus: the radius of the ring.' },
     tube: { type: 'scalar', description: 'Torus: the radius of its tube.' },
     height: { type: 'scalar', description: 'Cylinder, cone or pyramid. Default: twice the radius, or the radius for a cone.' },
-    facing: { type: 'north|east|south|west', description: 'Wedge: its high side.' },
+    facing: { type: 'north|east|south|west', description: 'Wedge: its high side, the edge it is tallest at. It tapers to nothing on the opposite side.' },
     surface: { type: 'boolean', default: false, description: 'Compile the boundary into stairs and slabs instead of whole blocks.' },
     material: { ...MATERIAL, required: true },
     soffit: MATERIAL,
@@ -827,8 +829,12 @@ const solid: Step = {
     const r = radius === null ? 0 : radius + 0.5;
     const [sx, sy, sz] = size ?? [];
     const high = kind === 'wedge' ? HORIZONTAL[direction(args.facing ?? 'east')] : null;
-    // Wedge: distance in from the high side, as a fraction of the extent.
-    const fraction = (px: number, pz: number) => (high![0] ? (high![0] > 0 ? (at[0] + sx - px) / sx : (px - at[0]) / sx) : high![1] > 0 ? (at[2] + sz - pz) / sz : (pz - at[2]) / sz);
+    // Wedge: full height on the side `facing` names, tapering to nothing on the opposite side.
+    const fraction = (px: number, pz: number) => {
+      const [hx, hz] = high!;
+      const toHigh = hx > 0 ? at[0] + sx - px : hx < 0 ? px - at[0] : hz > 0 ? at[2] + sz - pz : pz - at[2];
+      return 1 - toHigh / (hx !== 0 ? sx : sz);
+    };
     const inBox = (px: number, pz: number) => px >= at[0] && px < at[0] + sx && pz >= at[2] && pz < at[2] + sz;
     const cy = at[1] + 0.5;
     const column = ({

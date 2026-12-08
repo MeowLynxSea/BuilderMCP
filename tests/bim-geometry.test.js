@@ -297,3 +297,34 @@ test('every published step names its arguments, and each argument says what it t
   assert.deepEqual(datum.summary().steps.map(step => (step.datum ? step : step.blocks)), [{ op: 'levels', datum: true }, 2]);
   assert.throws(() => plan(sceneOf(), { steps: [{ op: 'fill', from: [0, '@level:ground', 0], to: [0, '@level:ground', 0], material: 'stone' }] }), /Unknown reference "@level:ground"/);
 });
+
+test('a facing names the high side of a wedge and of a shed roof', async () => {
+  // For each column along the slope: how many blocks it holds, and the row of its highest.
+  const columns = async (step, along) => {
+    const scene = sceneOf();
+    await build(scene, { steps: [step] });
+    const rows = [];
+    for (let i = 0; i < 4; i++) {
+      const x = along === 'x' ? i : 2;
+      const z = along === 'x' ? 2 : i;
+      let count = 0;
+      let top = -1;
+      for (let y = 60; y < 80; y++) if (blockAt(scene, x, y, z) !== 'air') { count++; top = y; }
+      rows.push([count, top]);
+    }
+    return rows;
+  };
+  // A wedge: `at` is the min corner, so the box runs from it toward +X and +Z. Facing east, the
+  // wedge is tallest at the east edge and tapers away to the west, where it comes to nothing.
+  const wedge = (facing, along) => columns({ op: 'solid', kind: 'wedge', at: [0, 64, 0], size: [4, 4, 4], facing, material: 'stone' }, along);
+  assert.deepEqual((await wedge('east', 'x')).map(([count]) => count), [0, 1, 2, 3]);
+  assert.deepEqual((await wedge('west', 'x')).map(([count]) => count), [3, 2, 1, 0]);
+  assert.deepEqual((await wedge('north', 'z')).map(([count]) => count), [3, 2, 1, 0]);
+  assert.deepEqual((await wedge('south', 'z')).map(([count]) => count), [0, 1, 2, 3]);
+  // A shed roof: the same, its high side at the named edge.
+  const shed = (facing, along) => columns({ op: 'roof', kind: 'shed', from: [0, 0], to: [3, 3], y: 64, facing, pitch: 1, material: 'stone' }, along);
+  assert.deepEqual((await shed('east', 'x')).map(([, top]) => top), [64, 65, 66, 67]);
+  assert.deepEqual((await shed('west', 'x')).map(([, top]) => top), [67, 66, 65, 64]);
+  assert.deepEqual((await shed('north', 'z')).map(([, top]) => top), [67, 66, 65, 64]);
+  assert.deepEqual((await shed('south', 'z')).map(([, top]) => top), [64, 65, 66, 67]);
+});
