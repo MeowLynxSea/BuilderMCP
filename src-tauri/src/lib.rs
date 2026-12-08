@@ -101,6 +101,7 @@ pub fn run() {
             // The skill the app ships with is unpacked next to the running app
             // and removed from disk when the app exits.
             app.manage(install_skill());
+            app.manage(documents::ProjectSaveSessions::default());
             app.manage(PackStore::new(data.join("resource-packs")));
             app.manage(MinecraftLanguages::new(
                 data.join("minecraft-languages"),
@@ -121,6 +122,10 @@ pub fn run() {
             documents::save_document,
             documents::read_structure_file,
             documents::read_project_chunk,
+            documents::begin_project_save,
+            documents::write_project_chunk,
+            documents::finish_project_save,
+            documents::abort_project_save,
             documents::save_project_file,
             documents::save_structure_file,
             documents::save_replay_file,

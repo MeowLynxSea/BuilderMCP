@@ -21,7 +21,7 @@ function parseTriple(key: string): [number, number, number] {
 export class BlockSection {
   shared = false;
   size: number;
-  cells: Map<number, number> | Uint16Array | Uint32Array | null;
+  cells: Map<number, number> | Uint8Array | Uint16Array | Uint32Array | null;
   entities?: Map<number, BlockEntity>;
   cuboid?: { id: number; min: number[]; max: number[]; start: number[]; end: number[] };
 
@@ -66,7 +66,8 @@ export class BlockSection {
 
   set(index: number, id: number, entity?: BlockEntity) {
     let cells = this.cells;
-    if (!entity && !this.entities && cells && !(cells instanceof Map) && (id <= 65535 || cells instanceof Uint32Array)) {
+    if (!entity && !this.entities && cells && !(cells instanceof Map) &&
+      (cells instanceof Uint32Array || (cells instanceof Uint16Array ? id <= 65535 : id <= 255))) {
       const before = cells[index];
       if (before === id) return;
       this.size += (id ? 1 : 0) - (before ? 1 : 0);
@@ -80,7 +81,8 @@ export class BlockSection {
     this.size += (id ? 1 : 0) - (before ? 1 : 0);
     if (!cells) {
       const stored = this.cuboid?.id ?? this.uniform;
-      cells = stored > 65535 || id > 65535 ? new Uint32Array(CAPACITY) : new Uint16Array(CAPACITY);
+      const maxId = stored > id ? stored : id;
+      cells = maxId > 65535 ? new Uint32Array(CAPACITY) : maxId > 255 ? new Uint16Array(CAPACITY) : new Uint8Array(CAPACITY);
       if (this.cuboid) {
         const { start, end } = this.cuboid;
         for (let y = start[1]; y < end[1]; y++) {
@@ -99,17 +101,19 @@ export class BlockSection {
       if (id) cells.set(index, id);
       else cells.delete(index);
       if (cells.size < 128) return;
-      let wide = id > 65535;
-      if (!wide) {
-        for (const value of cells.values()) {
-          if (value > 65535) { wide = true; break; }
+      let maxId = id;
+      for (const value of cells.values()) {
+        if (value > maxId) {
+          maxId = value;
+          if (maxId > 65535) break;
         }
       }
-      const dense = wide ? new Uint32Array(CAPACITY) : new Uint16Array(CAPACITY);
+      const dense = maxId > 65535 ? new Uint32Array(CAPACITY) : maxId > 255 ? new Uint16Array(CAPACITY) : new Uint8Array(CAPACITY);
       for (const [cell, value] of cells) dense[cell] = value;
       this.cells = dense;
     } else {
-      if (id > 65535 && cells instanceof Uint16Array) this.cells = cells = new Uint32Array(cells);
+      if (id > 65535 && !(cells instanceof Uint32Array)) this.cells = cells = new Uint32Array(cells);
+      else if (id > 255 && cells instanceof Uint8Array) this.cells = cells = new Uint16Array(cells);
       cells[index] = id;
     }
   }

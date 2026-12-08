@@ -5,7 +5,7 @@ import { dataVersionFor } from '../src/core/minecraft-versions.ts';
 import { defaultJigsaw, writeBlockEntity } from '../src/core/block-entities.ts';
 import { readNbt } from '../src/core/nbt.ts';
 import { BuildScene } from '../src/core/scene.ts';
-import { decodeStructure, encodeStructure } from '../src/core/structure.ts';
+import { decodeStructure, encodeLitematic, encodeStructure } from '../src/core/structure.ts';
 
 test('Java structures retain sparse coordinates and state properties through a round trip', async () => {
   const project = {
@@ -38,6 +38,21 @@ test('Litematica carries three-bit palette indices across long boundaries', asyn
   const project = { version: 1, name: '测试 🧱', dataVersion: 3955, blocks };
   const decoded = await decodeStructure(encodeStructure(project, 'litematic'), 'litematic', 'Fixture');
   assert.deepEqual(new BuildScene(decoded).snapshot(), project);
+});
+
+test('section-based Litematica export round-trips bounds above the previous volume limit', async () => {
+  const scene = new BuildScene({ version: 1, name: 'Large export', dataVersion: 3955, blocks: [] });
+  await scene.fillBox([-17, -2, 3], [15, 15, 35], 'stone');
+  await scene.setBlocks([{ pos: [256, 256, 256], state: 'dirt' }]);
+  const expected = scene.snapshot();
+  assert.ok(scene.bounds.size.reduce((volume, size) => volume * size, 1) > 16_000_000);
+  const bytes = encodeLitematic({ ...expected, blocks: scene.blocks }, { preserveOrigin: true });
+  const loaded = await decodeStructure(bytes, 'litematic');
+  assert.deepEqual(new BuildScene(loaded).snapshot().blocks.sort(byPosition), expected.blocks.sort(byPosition));
+
+  function byPosition({ pos: a }, { pos: b }) {
+    return a[1] - b[1] || a[2] - b[2] || a[0] - b[0];
+  }
 });
 
 test('structure imports reject truncated NBT, damaged gzip and incompatible file types', async () => {

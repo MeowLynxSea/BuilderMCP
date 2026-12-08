@@ -1058,9 +1058,8 @@ async function readProjectTab(source: string | File, report: (name: string, stag
   await report(filename, `读取工程${position}`);
   const file = await (path === null ? readBrowserProjectFile(source as File, projectClipboard, appSettings.blockLimit) : readProjectFile(path, projectClipboard, appSettings.blockLimit));
   await report(filename, `载入方块${position}`);
-  if ('scene' in file) return { scene: file.scene, file: { path: file.path, format: file.format }, placeholder: false,
+  return { scene: file.scene, file: { path: file.path, format: file.format }, placeholder: false,
     savedRevision: file.scene.revision, savedVersionGeneration: file.scene.versions?.generation };
-  return createProjectTab(file.project, { path: file.path, format: file.format });
 }
 
 function openProjectTabs(sources: (string | File)[]) {
@@ -1139,9 +1138,9 @@ function writeStructure(scene: BuildScene, path: string | null, format: string, 
     await report(filename, '编码并写入文件');
     if (!preserveOrigin && !scene.blocks.size) throw new Error('Place blocks in the scene before exporting.');
     const revision = scene.revision;
-    const snapshot = scene.snapshot();
-    const saved = await saveStructureFile(snapshot, path, format, overwrite, { preserveOrigin });
-    return { saved, revision, blockCount: snapshot.blocks.length };
+    const blockCount = scene.blocks.size;
+    const saved = await saveStructureFile(scene, path, format, overwrite, { preserveOrigin });
+    return { saved, revision, blockCount };
   });
 }
 

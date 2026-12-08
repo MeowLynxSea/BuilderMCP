@@ -326,19 +326,36 @@ test('native projects stream files beyond 128 MiB and open volumes beyond the ed
   const path = join(dir, 'large.builder');
   const scene = sceneOf();
   await scene.fillBox([-200, 0, -250], [199, 499, 249], 'stone');
+  // Also test legacy NDJSON v3 streaming > 128 MiB for backward compatibility.
   const encoder = new TextEncoder();
-  const decoder = new TextDecoder();
   const padding = ' '.repeat(60 * 1024);
-  function* paddedRecords() {
-    for (const chunk of encodeNativeProject(scene)) {
-      const lines = decoder.decode(chunk).trimEnd().split('\n');
-      for (const line of lines) yield encoder.encode(line + (line.includes('"type":"section"') && count++ < 2200 ? padding : '') + '\n');
+  const headerLine = JSON.stringify({
+    type: 'buildermcp.project', version: 3, name: scene.name, dataVersion: scene.dataVersion,
+    revision: scene.revision, lastRevision: scene.lastRevision, selection: [],
+  });
+  function* paddedLegacyRecords() {
+    yield encoder.encode(headerLine + '\n');
+    let count = 0;
+    for (const key of scene.blocks.sectionKeys()) {
+      const box = scene.blocks.cuboid(key);
+      const line = JSON.stringify({ type: 'section', key, data: box });
+      yield encoder.encode(line + (count++ < 2200 ? padding : '') + '\n');
     }
+    yield encoder.encode(JSON.stringify({ type: 'design' }) + '\n');
+    yield encoder.encode(JSON.stringify({ type: 'end', blocks: scene.blocks.size }) + '\n');
   }
-  let count = 0;
-  await pipeline(paddedRecords(), createWriteStream(path));
+  await pipeline(paddedLegacyRecords(), createWriteStream(path));
   assert.ok((await stat(path)).size > 128 * 1024 ** 2);
-  const loaded = await decodeNativeProject(createReadStream(path, { highWaterMark: 1024 * 1024 }), undefined, 1);
+  const loadedLegacy = await decodeNativeProject(createReadStream(path, { highWaterMark: 1024 * 1024 }), undefined, 1);
+  assert.equal(loadedLegacy.blockLimit, 1);
+  assert.equal(loadedLegacy.blocks.size, 100_000_000);
+  assert.deepEqual(loadedLegacy.blocks.bounds, scene.blocks.bounds);
+  assert.equal(loadedLegacy.blocks.get('-200,499,249').state.name, 'minecraft:stone');
+
+  // Binary v5 round-trip of 100M blocks.
+  const binPath = join(dir, 'large-v5.builder');
+  await pipeline(encodeNativeProject(scene), createWriteStream(binPath));
+  const loaded = await decodeNativeProject(createReadStream(binPath, { highWaterMark: 1024 * 1024 }), undefined, 1);
   assert.equal(loaded.blockLimit, 1);
   assert.equal(loaded.blocks.size, 100_000_000);
   assert.deepEqual(loaded.blocks.bounds, scene.blocks.bounds);
@@ -346,8 +363,11 @@ test('native projects stream files beyond 128 MiB and open volumes beyond the ed
 });
 
 test('native projects reject incomplete files and unsupported versions', async () => {
+  const bytes = Buffer.concat([...encodeNativeProject(sceneOf())]);
+  await assert.rejects(decodeNativeProject([bytes.subarray(0, -2)]), /不完整/);
+  const badVersion = Uint8Array.from(bytes);
+  badVersion[5] = 42;
+  await assert.rejects(decodeNativeProject([badVersion]), /版本不受支持/);
   const encoder = new TextEncoder();
-  const text = new TextDecoder().decode([...encodeNativeProject(sceneOf())][0]);
-  await assert.rejects(decodeNativeProject([encoder.encode(text.slice(0, -2))]), /不完整/);
-  await assert.rejects(decodeNativeProject([encoder.encode(text.replace('"version":1', '"version":42'))]), /版本不受支持/);
+  await assert.rejects(decodeNativeProject([encoder.encode('{"type":"buildermcp.project","version":42}\n')]), /版本不受支持/);
 });

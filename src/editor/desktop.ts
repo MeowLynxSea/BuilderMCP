@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { JAVA_STRUCTURE_FORMATS } from '../core/scene.ts';
 import type { Project, BuildScene, Clipboard } from '../core/scene.ts';
-import { packStructure } from '../core/structure-ipc.ts';
+import { packStructure, unpackStructureToScene } from '../core/structure-ipc.ts';
 import { decodeNativeProject, encodeNativeProject, NATIVE_PROJECT_FORMAT } from '../core/native-project.ts';
 
 export const desktop = isTauri();
@@ -28,7 +28,7 @@ export interface OpenedStructure {
 
 export interface OpenedProject {
   path: string | null;
-  format: 'builder';
+  format: string;
   scene: BuildScene;
 }
 
@@ -99,11 +99,11 @@ export function projectFileInfo(path: string) {
   return { name, format: extension };
 }
 
-export async function readBrowserStructureFile(file: File) {
+export async function readBrowserStructureFile(file: File, clipboard?: Clipboard, blockLimit?: number) {
   const { name, format } = structureFileInfo(file.name);
-  const { decodeStructure } = await import('../core/structure.ts');
-  const project = await decodeStructure(new Uint8Array(await file.arrayBuffer()), format, name);
-  return { path: null, format, project };
+  const { decodeStructureToScene } = await import('../core/structure.ts');
+  const scene = await decodeStructureToScene(new Uint8Array(await file.arrayBuffer()), format, name, clipboard, blockLimit);
+  return { path: null, format, scene } satisfies OpenedProject;
 }
 
 async function* fileChunks(file: File) {
@@ -119,9 +119,9 @@ async function* fileChunks(file: File) {
 
 export async function readBrowserProjectFile(file: File, clipboard?: Clipboard, blockLimit?: number) {
   const { format } = projectFileInfo(file.name);
-  if (format !== NATIVE_PROJECT_FORMAT) return readBrowserStructureFile(file);
+  if (format !== NATIVE_PROJECT_FORMAT) return readBrowserStructureFile(file, clipboard, blockLimit);
   const scene = await decodeNativeProject(fileChunks(file), clipboard, blockLimit);
-  return { path: null, format, scene };
+  return { path: null, format, scene } satisfies OpenedProject;
 }
 
 export async function chooseStructureFiles(): Promise<string[] | File[]> {
@@ -180,47 +180,86 @@ export async function writeFile(bytes: Uint8Array, path: string) {
 }
 
 export async function saveNativeProject(scene: BuildScene, path: string | null, overwrite = true) {
+  if (desktop) {
+    const iter = encodeNativeProject(scene);
+    const first = iter.next();
+    if (first.done) throw new Error('The project file is empty.');
+    const second = iter.next();
+    if (second.done) {
+      return saveBinary<SavedStructure>('save_project_file', first.value, { path, overwrite });
+    }
+    const id = await invoke<string>('begin_project_save', { path, overwrite });
+    const sendChunk = (chunk: Uint8Array) =>
+      invoke<void>('write_project_chunk', chunk, { headers: { 'X-Builder-Save-Session': id } });
+    try {
+      let pending = sendChunk(first.value);
+      let nextChunk: Uint8Array | undefined = second.value;
+      while (nextChunk) {
+        const current = nextChunk;
+        const step = iter.next();
+        nextChunk = step.done ? undefined : step.value;
+        await pending;
+        pending = sendChunk(current);
+      }
+      await pending;
+      return await invoke<SavedStructure>('finish_project_save', { id });
+    } catch (error) {
+      await invoke<void>('abort_project_save', { id }).catch(() => {});
+      throw error;
+    }
+  }
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   for (const chunk of encodeNativeProject(scene)) { chunks.push(chunk); bytes += chunk.byteLength; }
-  if (desktop) return saveBinary<SavedStructure>('save_project_file', concat(chunks, bytes), { path, overwrite });
   const savedPath = downloadFile(new Blob(chunks as Uint8Array<ArrayBuffer>[]), safeFilename(scene.name), NATIVE_PROJECT_FORMAT);
   return { path: savedPath, format: NATIVE_PROJECT_FORMAT, bytes };
 }
 
-function concat(chunks: Uint8Array[], size: number) {
-  const result = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.byteLength; }
-  return result;
+export async function readStructureFile(path: string, clipboard?: Clipboard, blockLimit?: number) {
+  const buffer = await invoke<ArrayBuffer>('read_structure_file', { path });
+  return unpackStructureToScene(new Uint8Array(buffer), clipboard, blockLimit) satisfies OpenedProject;
 }
 
-export async function readStructureFile(path: string) {
-  return invoke<OpenedStructure>('read_structure_file', { path });
-}
+const READ_PROJECT_CHUNK_BYTES = 16 * 1024 * 1024;
 
 async function* projectChunks(path: string) {
   let offset = 0;
-  for (;;) {
-    const bytes = new Uint8Array(await invoke<ArrayBuffer>('read_project_chunk', { path, offset }));
+  let next: Promise<ArrayBuffer> | null = invoke<ArrayBuffer>('read_project_chunk', { path, offset });
+  while (next) {
+    const chunk: ArrayBuffer = await next;
+    const bytes = new Uint8Array(chunk);
     if (!bytes.length) return;
-    yield bytes;
     offset += bytes.length;
+    next = bytes.length === READ_PROJECT_CHUNK_BYTES
+      ? invoke<ArrayBuffer>('read_project_chunk', { path, offset })
+      : null;
+    yield bytes;
   }
 }
 
 export async function readProjectFile(path: string, clipboard?: Clipboard, blockLimit?: number) {
   const { format } = projectFileInfo(path);
-  if (format !== NATIVE_PROJECT_FORMAT) return readStructureFile(path);
+  if (format !== NATIVE_PROJECT_FORMAT) return readStructureFile(path, clipboard, blockLimit);
   const scene = await decodeNativeProject(projectChunks(path), clipboard, blockLimit);
   return { path, format, scene } satisfies OpenedProject;
 }
 
-export async function saveStructureFile(project: Project, path: string | null, format: string, overwrite: boolean, { preserveOrigin = true }: { preserveOrigin?: boolean } = {}) {
-  if (desktop) return saveBinary<SavedStructure>('save_structure_file', packStructure(project), { path, format, overwrite, preserveOrigin });
-  const { encodeStructure } = await import('../core/structure.ts');
-  const bytes = encodeStructure(project, format, { preserveOrigin, softwareVersion: __BUILDER_MCP_VERSION__ });
-  const name = safeFilename(project.name ?? 'build');
+export async function saveStructureFile(scene: BuildScene, path: string | null, format: string, overwrite: boolean, { preserveOrigin = true }: { preserveOrigin?: boolean } = {}) {
+  const project = { version: 1 as const, name: scene.name, dataVersion: scene.dataVersion, blocks: scene.blocks };
+  if (desktop && format !== 'litematic') {
+    return saveBinary<SavedStructure>('save_structure_file', packStructure(project), { path, format, overwrite, preserveOrigin });
+  }
+  const { encodeLitematic, encodeLitematicRaw, encodeStructure } = await import('../core/structure.ts');
+  const options = { preserveOrigin, softwareVersion: __BUILDER_MCP_VERSION__ };
+  if (desktop && format === 'litematic') {
+    const raw = encodeLitematicRaw(project, options);
+    return saveBinary<SavedStructure>('save_structure_file', raw, { path, format, overwrite, preserveOrigin, rawNbt: true });
+  }
+  const bytes = format === 'litematic'
+    ? encodeLitematic(project, options)
+    : encodeStructure(project, format, options);
+  if (desktop) return saveBinary<SavedStructure>('save_structure_file', bytes, { path, format, overwrite, preserveOrigin, encoded: true });
+  const name = safeFilename(scene.name);
   return { path: downloadFile(bytes, name, format), format, bytes: bytes.length };
 }
 

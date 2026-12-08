@@ -3,10 +3,7 @@ use nucleation::{
     BlockState, Region, UniversalSchematic,
     block_entity::BlockEntity,
     dataconverter::block_state_keys,
-    formats::{
-        limits::DecodeLimits,
-        litematic::{from_litematic_bounded, to_litematic_with_compression},
-    },
+    formats::{limits::DecodeLimits, litematic::to_litematic_with_compression},
     nbt::{
         Endian, NbtMap, NbtValue,
         io::{NbtReadLimits, read_nbt_with_limits, write_nbt},
@@ -23,7 +20,6 @@ mod block_entities;
 
 pub const MAX_STRUCTURE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_COORDINATE: i32 = 1_000_000;
-const MAX_LITEMATIC_VOLUME: usize = 16_000_000;
 const DEFAULT_DATA_VERSION: i32 = 3955;
 const DEFAULT_NAME: &str = "未命名建筑";
 const BUILDER_METADATA_TAG: &str = "BuilderMCP";
@@ -383,27 +379,76 @@ fn decode_litematic(
     data: &[u8],
     blocks: &mut HashMap<[i32; 3], PlacedBlock>,
 ) -> Result<(Option<String>, Option<i32>), String> {
-    let mut limits = structure_limits(MAX_LITEMATIC_VOLUME, NBT_LIMITS);
-    // The crate accepts gzip for this format. Also accept raw NBT from older workflows.
-    let compressed;
-    let data = if data.first() == Some(&10) {
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
-        encoder.write_all(data).map_err(|error| error.to_string())?;
-        compressed = encoder.finish().map_err(|error| error.to_string())?;
-        compressed.as_slice()
-    } else {
-        data
-    };
-    limits.max_input_bytes = data.len().max(limits.max_decompressed_bytes);
-    let schematic = from_litematic_bounded(data, &limits)
-        .map_err(|error| format!("无法读取 Litematica 文件（GZIP / NBT）。{error}"))?;
-    // NBT compounds are unordered. Resolve overlaps consistently by region name.
-    let mut regions: Vec<_> = schematic.get_all_regions().into_iter().collect();
-    regions.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-    for (_, region) in regions {
-        add_region_blocks(region, [0; 3], blocks)?;
+    if data.len() > MAX_STRUCTURE_BYTES {
+        return Err("Litematica 文件超过 128 MiB。".into());
     }
-    Ok((schematic.metadata.name, schematic.metadata.mc_version))
+    let root = read_java_nbt(data)?;
+    let invalid = "Litematica 区域的尺寸、位置或方块数据无效。";
+    let regions = root.get("Regions").and_then(NbtValue::as_compound).ok_or("文件缺少 Litematica 区域。")?;
+    let regions: BTreeMap<_, _> = regions.iter().collect();
+    let vector = |region: &NbtMap, name: &str| -> Option<[i32; 3]> {
+        let tag = region.get(name)?.as_compound()?;
+        Some([tag.get("x")?.as_i32()?, tag.get("y")?.as_i32()?, tag.get("z")?.as_i32()?])
+    };
+    for (_, region) in regions {
+        let region = region.as_compound().ok_or(invalid)?;
+        let position = vector(region, "Position").ok_or(invalid)?;
+        let size = vector(region, "Size").ok_or(invalid)?;
+        let mut min = position;
+        let mut dims = [0; 3];
+        for axis in 0..3 {
+            let extent = size[axis];
+            if extent == 0 { return Err(invalid.into()); }
+            dims[axis] = extent.unsigned_abs() as usize;
+            let end = position[axis].checked_add(if extent < 0 { extent + 1 } else { extent - 1 }).ok_or(invalid)?;
+            min[axis] = position[axis].min(end);
+        }
+        let [width, height, depth] = dims;
+        let layer = width.checked_mul(depth).ok_or(invalid)?;
+        let volume = layer.checked_mul(height).ok_or(invalid)?;
+        let palette = region.get("BlockStatePalette").and_then(nbt_list).filter(|p| !p.is_empty()).ok_or(invalid)?;
+        let palettes = palette.iter().map(read_state).collect::<Result<Vec<_>, _>>()?;
+        let air: Vec<_> = palettes.iter().map(SceneBlockState::is_air).collect();
+        let bits = (usize::BITS - (palette.len() - 1).leading_zeros()).max(2) as usize;
+        let Some(NbtValue::LongArray(words)) = region.get("BlockStates") else { return Err(invalid.into()); };
+        if words.len() != volume.checked_mul(bits).ok_or(invalid)?.div_ceil(64) {
+            return Err(invalid.into());
+        }
+        let mut tiles = HashMap::new();
+        if let Some(entries) = region.get("TileEntities").and_then(nbt_list) {
+            for tag in entries.iter().filter_map(NbtValue::as_compound) {
+                let pos = match tag.get("Pos") {
+                    Some(NbtValue::IntArray(pos)) => pos.as_slice().try_into().ok(),
+                    _ => (|| Some([tag.get("x")?.as_i32()?, tag.get("y")?.as_i32()?, tag.get("z")?.as_i32()?]))(),
+                };
+                if let Some(pos) = pos { tiles.insert(pos, tag); }
+            }
+        }
+        let mask = (1u64 << bits) - 1;
+        let mut cell = 0;
+        while cell < volume {
+            let bit = cell * bits;
+            let shift = bit % 64;
+            let word = words[bit / 64] as u64;
+            if shift == 0 && word == 0 && air[0] && 64 % bits == 0 {
+                cell += 64 / bits;
+                continue;
+            }
+            let mut index = word >> shift;
+            if shift + bits > 64 { index |= (words[bit / 64 + 1] as u64) << (64 - shift); }
+            let index = (index & mask) as usize;
+            if !*air.get(index).ok_or("投影引用了无效的方块索引。")? {
+                let local = [(cell % width) as i32, (cell / layer) as i32, (cell / width % depth) as i32];
+                let pos = std::array::from_fn(|axis| min[axis] + local[axis]);
+                add_block(blocks, pos, &palettes[index], tiles.get(&local).copied())?;
+            }
+            cell += 1;
+        }
+    }
+    let name = root.get("Metadata").and_then(NbtValue::as_compound)
+        .and_then(|tag| tag.get("Name")).and_then(NbtValue::as_string).cloned();
+    let version = root.get("MinecraftDataVersion").map(|tag| tag.as_i32().ok_or("结构文件中的 DataVersion 无效。")).transpose()?;
+    Ok((name, version))
 }
 
 fn structure_limits(max_volume: usize, nbt: NbtReadLimits) -> DecodeLimits {
@@ -548,8 +593,8 @@ fn encode_litematic(
     origin: [i32; 3],
     size: [i32; 3],
 ) -> Result<Vec<u8>, String> {
-    if size.into_iter().map(i64::from).product::<i64>() > MAX_LITEMATIC_VOLUME as i64 {
-        return Err("投影的包围盒超过 1600 万格。".into());
+    if size.into_iter().map(i64::from).product::<i64>() > (MAX_STRUCTURE_BYTES as i64 * 4) {
+        return Err("Litematica 区域的编码数据超出可导出大小。".into());
     }
     let mut region = build_region(blocks, offset, origin, size)?;
     for block in blocks {
@@ -589,6 +634,68 @@ fn build_region(
         region.set_block(x, y, z, state);
     }
     Ok(region)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenedStructureHeader<'a> {
+    path: &'a std::path::Path,
+    format: StructureFormat,
+    version: u8,
+    name: &'a str,
+    data_version: i32,
+    palette: Vec<OpenedPaletteEntry<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenedPaletteEntry<'a> {
+    state: &'a SceneBlockState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    block_entity: Option<&'a block_entities::BlockEntityData>,
+}
+
+pub(crate) fn pack_opened(
+    path: &std::path::Path,
+    format: StructureFormat,
+    project: &Structure,
+) -> Result<Vec<u8>, String> {
+    let mut palette_ids: HashMap<(&SceneBlockState, Option<&block_entities::BlockEntityData>), u32> =
+        HashMap::new();
+    let mut palette = Vec::new();
+    let mut indices = Vec::with_capacity(project.blocks.len());
+    for block in &project.blocks {
+        let key = (&block.state, block.block_entity.as_deref());
+        let index = *palette_ids.entry(key).or_insert_with(|| {
+            let index = palette.len() as u32;
+            palette.push(OpenedPaletteEntry {
+                state: &block.state,
+                block_entity: block.block_entity.as_deref(),
+            });
+            index
+        });
+        indices.push(index);
+    }
+    let header = serde_json::to_vec(&OpenedStructureHeader {
+        path,
+        format,
+        version: project.version,
+        name: &project.name,
+        data_version: project.data_version,
+        palette,
+    })
+    .map_err(|error| error.to_string())?;
+    let header_len = u32::try_from(header.len()).map_err(|_| "Structure header too large.")?;
+    let mut bytes = Vec::with_capacity(4 + header.len() + project.blocks.len() * 16);
+    bytes.extend_from_slice(&header_len.to_le_bytes());
+    bytes.extend_from_slice(&header);
+    for (block, index) in project.blocks.iter().zip(indices) {
+        bytes.extend_from_slice(&block.pos[0].to_le_bytes());
+        bytes.extend_from_slice(&block.pos[1].to_le_bytes());
+        bytes.extend_from_slice(&block.pos[2].to_le_bytes());
+        bytes.extend_from_slice(&index.to_le_bytes());
+    }
+    Ok(bytes)
 }
 
 #[derive(Deserialize)]
@@ -731,6 +838,15 @@ mod tests {
         expected.blocks[0].pos = [0, 0, 0];
         expected.blocks[1].pos = [3, 1, 5];
         assert_eq!(decode(&exported, format, "fallback").unwrap(), expected);
+    }
+
+    #[test]
+    fn litematic_round_trips_above_the_previous_volume_limit() {
+        let mut expected = project();
+        expected.blocks[1].pos = [255, 255, 255];
+        let format = StructureFormat::Litematic;
+        let bytes = encode(&expected, format, true).unwrap();
+        assert_eq!(decode(&bytes, format, "fallback").unwrap(), expected);
     }
 
     #[test]

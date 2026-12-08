@@ -108,9 +108,31 @@ test('stale reviews and merges above the block limit leave history and working t
 
 test('versioned native files reject invalid ancestry and duplicate snapshot sections', async () => {
   const scene = project();
-  const text = Buffer.concat([...encodeNativeProject(scene)]).toString();
-  await assert.rejects(decodeNativeProject([Buffer.from(text.replace('"parents":[]', '"parents":[1]'))]), /无效/);
-  const sections = text.split('\n').filter(line => line.includes('"type":"snapshot-section"'));
-  assert.ok(sections.length);
-  await assert.rejects(decodeNativeProject([Buffer.from(text.replace(sections[0], `${sections[0]}\n${sections[0]}`))]), /无效/);
+  const raw = Buffer.concat([...encodeNativeProject(scene)]);
+  // Parse binary v5 records to mutate snapshot ancestry and duplicate snapshot-section records.
+  const records = [];
+  for (let off = 8; off < raw.length;) {
+    const type = raw[off];
+    const len = raw.readUInt32LE(off + 1);
+    records.push({ type, payload: raw.subarray(off + 5, off + 5 + len) });
+    off += 5 + len;
+  }
+  const encodeRecords = list => {
+    const parts = [raw.subarray(0, 8)];
+    for (const { type, payload } of list) {
+      const hdr = Buffer.alloc(5);
+      hdr[0] = type;
+      hdr.writeUInt32LE(payload.length, 1);
+      parts.push(hdr, payload);
+    }
+    return Buffer.concat(parts);
+  };
+  const badAncestry = records.map(rec => rec.type === 7
+    ? { type: rec.type, payload: Buffer.from(rec.payload.toString().replace('"parents":[]', '"parents":[1]')) }
+    : rec);
+  await assert.rejects(decodeNativeProject([encodeRecords(badAncestry)]), /无效/);
+  const secIdx = records.findIndex(rec => rec.type === 8);
+  assert.ok(secIdx >= 0);
+  const dupSection = [...records.slice(0, secIdx + 1), records[secIdx], ...records.slice(secIdx + 1)];
+  await assert.rejects(decodeNativeProject([encodeRecords(dupSection)]), /无效/);
 });
