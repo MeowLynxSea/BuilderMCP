@@ -256,6 +256,7 @@ export interface ProjectDialogView {
   name: string;
   version: string | null;
   dataVersion: number;
+  seed: string;
   revision: number;
 }
 

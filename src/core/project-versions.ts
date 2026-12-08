@@ -24,7 +24,7 @@ export interface VersionSnapshot extends Workspace {
   merge?: MergeRecord;
 }
 
-const designKeys = ['name', 'dataVersion', 'model', 'sitePlan', 'procedures'] as const;
+const designKeys = ['name', 'dataVersion', 'seed', 'model', 'sitePlan', 'procedures'] as const;
 export type DesignKey = typeof designKeys[number];
 type Sides = { base: Workspace; target: Workspace; source: Workspace };
 export type Difference =
@@ -46,7 +46,7 @@ export function versionLabel(value: unknown, max: number) {
 }
 
 function capture(scene: BuildScene): Workspace {
-  return { name: scene.name, dataVersion: scene.dataVersion, blocks: scene.blocks.copy(), design: { ...scene.design } };
+  return { name: scene.name, dataVersion: scene.dataVersion, seed: scene.seed, blocks: scene.blocks.copy(), design: { ...scene.design } };
 }
 
 function sameValue(a: unknown, b: unknown): boolean {
@@ -82,7 +82,7 @@ async function differences(sides: Sides) {
   const { base, target, source } = sides;
   const rows: Difference[] = [];
   for (const id of designKeys) {
-    const read = (workspace: Workspace) => id === 'name' || id === 'dataVersion' ? workspace[id] : workspace.design[id];
+    const read = (workspace: Workspace) => id === 'name' || id === 'dataVersion' || id === 'seed' ? workspace[id] : workspace.design[id];
     const incoming = read(source), old = read(base), current = read(target);
     if (incoming === old || incoming === current) continue;
     const value = (original: typeof incoming) => id === 'model' && original ? serializeModel(original as NonNullable<SceneDesign['model']>) : original;
@@ -265,6 +265,7 @@ export class ProjectVersions {
         const { id } = row;
         if (id === 'name') result.name = source.name;
         else if (id === 'dataVersion') result.dataVersion = source.dataVersion;
+        else if (id === 'seed') result.seed = source.seed;
         else Object.assign(result.design, { [id]: source.design[id] });
       }
       if (performance.now() >= deadline) {
@@ -275,7 +276,7 @@ export class ProjectVersions {
     check();
     if (result.blocks.size > Math.max(scene.blocks.size, scene.blockLimit)) throw new Error('合并将超过项目的方块数量上限。');
     scene.restoreWorkspace(result);
-    const snapshot = this.#append({ name: result.name, dataVersion: result.dataVersion, blocks: result.blocks, design: result.design },
+    const snapshot = this.#append({ name: result.name, dataVersion: result.dataVersion, seed: result.seed, blocks: result.blocks, design: result.design },
       `${complete ? '合并' : '局部合并'} ${review.sourceBranch}`, complete ? [target.id, source.id] : [target.id],
       { source: source.id, base: base.id, decisions });
     this.#cleanRevision = scene.revision;

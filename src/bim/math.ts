@@ -1,14 +1,18 @@
 // Deterministic maths shared by the build steps: nothing here may depend on
 // Math.random so that the same procedure always produces the same blocks.
 
+import { worldSeedWords } from '../core/world-seed.ts';
 import type { Facing } from './types.ts';
 
 /** How a curve runs between its points. */
 export type CurveKind = 'polyline' | 'catenary' | 'bezier' | 'spline';
 
+/** Accepted seed types for deterministic noise. */
+export type NoiseSeed = number | bigint | string;
+
 /** The options of the fractal noise. */
 export interface FbmOptions {
-  seed?: number;
+  seed?: NoiseSeed;
   octaves?: number;
   lacunarity?: number;
   gain?: number;
@@ -42,34 +46,52 @@ export function random(seed: unknown) {
   };
 }
 
-function hash2(x: number, z: number, seed: number) {
-  let hash = Math.imul(x, 374761393) ^ Math.imul(z, 668265263) ^ seed;
-  hash = Math.imul(hash ^ (hash >>> 13), 1274126177);
-  return ((hash ^ (hash >>> 16)) >>> 0) / 4294967296;
+// 16 evenly-spaced unit gradient vectors on the unit circle for isotropic 2D Perlin noise.
+const GRAD_X = Float64Array.from({ length: 16 }, (_, i) => Math.cos((i * Math.PI) / 8));
+const GRAD_Z = Float64Array.from({ length: 16 }, (_, i) => Math.sin((i * Math.PI) / 8));
+
+/** Quintic fade curve 6t^5 - 15t^4 + 10t^3 (C^2 continuous at lattice boundaries). */
+function fade(t: number) {
+  return t * t * t * (t * (t * 6 - 15) + 10);
 }
 
-/** Smooth value noise in [-1, 1]. */
-export function noise2(x: number, z: number, seed = 0) {
+function grad2(ix: number, iz: number, dx: number, dz: number, s0: number, s1: number) {
+  let hash = Math.imul(ix | 0, 374761393) ^ Math.imul(iz | 0, 668265263) ^ Math.imul(s0, 1442695041) ^ Math.imul(s1, 2246822519);
+  hash = Math.imul(hash ^ (hash >>> 13), 1274126177);
+  const index = ((hash ^ (hash >>> 16)) >>> 0) & 15;
+  return GRAD_X[index] * dx + GRAD_Z[index] * dz;
+}
+
+function perlin2(x: number, z: number, s0: number, s1: number) {
   const x0 = Math.floor(x);
   const z0 = Math.floor(z);
   const fx = x - x0;
   const fz = z - z0;
-  const u = fx * fx * (3 - 2 * fx);
-  const v = fz * fz * (3 - 2 * fz);
-  const a = hash2(x0, z0, seed);
-  const b = hash2(x0 + 1, z0, seed);
-  const c = hash2(x0, z0 + 1, seed);
-  const d = hash2(x0 + 1, z0 + 1, seed);
-  return 2 * lerp(lerp(a, b, u), lerp(c, d, u), v) - 1;
+  const u = fade(fx);
+  const v = fade(fz);
+  const n00 = grad2(x0, z0, fx, fz, s0, s1);
+  const n10 = grad2(x0 + 1, z0, fx - 1, fz, s0, s1);
+  const n01 = grad2(x0, z0 + 1, fx, fz - 1, s0, s1);
+  const n11 = grad2(x0 + 1, z0 + 1, fx - 1, fz - 1, s0, s1);
+  return clamp(lerp(lerp(n00, n10, u), lerp(n01, n11, u), v) * Math.SQRT2, -1, 1) + 0;
+}
+
+/** Improved 2D Perlin gradient noise normalized to [-1, 1]. */
+export function noise2(x: number, z: number, seed: NoiseSeed = 0) {
+  const [s0, s1] = worldSeedWords(seed);
+  return perlin2(x, z, s0, s1);
 }
 
 export function fbm2(x: number, z: number, { seed = 0, octaves = 4, lacunarity = 2, gain = 0.5 }: FbmOptions = {}) {
+  const [s0, s1] = worldSeedWords(seed);
   let sum = 0;
   let amplitude = 1;
   let frequency = 1;
   let norm = 0;
   for (let octave = 0; octave < octaves; octave++) {
-    sum += noise2(x * frequency, z * frequency, seed + octave * 1013) * amplitude;
+    const o0 = (s0 + Math.imul(octave, 0x9e3779b9)) >>> 0;
+    const o1 = (s1 ^ Math.imul(octave, 0x85ebca6b)) >>> 0;
+    sum += perlin2(x * frequency, z * frequency, o0, o1) * amplitude;
     norm += amplitude;
     amplitude *= gain;
     frequency *= lacunarity;

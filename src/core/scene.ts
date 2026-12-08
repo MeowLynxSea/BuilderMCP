@@ -2,6 +2,7 @@ import { dataVersionFor } from './minecraft-versions.ts';
 import { blockEntityOf, sameBlockEntity } from './block-entities.ts';
 import { BlockStore } from './block-store.ts';
 import type { SectionChanges } from './block-store.ts';
+import { DEFAULT_PROJECT_SEED, parseWorldSeed, randomWorldSeed } from './world-seed.ts';
 import type { BimModel } from '../bim/model.ts';
 import type { SitePlan } from '../bim/site-plan.ts';
 import type { ProjectVersions, Workspace } from './project-versions.ts';
@@ -14,9 +15,9 @@ export type BlockEntity =
 export type Position = number[];
 export interface BlockState { name: string; properties?: Record<string, string> }
 export interface Block { pos: Position; state: BlockState; blockEntity?: BlockEntity }
-export interface ProjectMetadata { name: string; dataVersion: number }
+export interface ProjectMetadata { name: string; dataVersion: number; seed: string }
 export interface Project extends ProjectMetadata { version: 1; blocks: Block[] }
-interface ProjectInput { version: unknown; name: unknown; dataVersion: unknown; blocks: unknown }
+interface ProjectInput { version: unknown; name: unknown; dataVersion: unknown; seed?: unknown; blocks: unknown }
 interface BlockInput<T = unknown> { pos: unknown; state: T; blockEntity?: unknown }
 export interface Clipboard { selection: { blocks: Block[]; size: Position } | null }
 export interface Box { min: Position; max: Position; size: Position }
@@ -63,8 +64,8 @@ const nonSupporting = /^minecraft:(?:water|lava|bubble_column|powder_snow|short_
 export const isGroundSupport = (state: BlockState | null | undefined): boolean => !!state && !isAir(state.name) && !nonSupporting.test(state.name);
 const horizontal = ['north', 'east', 'south', 'west'];
 
-export function emptyProject(dataVersion = DEFAULT_DATA_VERSION): Project {
-  return { version: 1, name: '未命名建筑', dataVersion, blocks: [] };
+export function emptyProject(dataVersion = DEFAULT_DATA_VERSION, seed: number | bigint | string = randomWorldSeed()): Project {
+  return { version: 1, name: '未命名建筑', dataVersion, seed: parseWorldSeed(seed), blocks: [] };
 }
 
 export function point(value: unknown, label = '坐标'): Position {
@@ -231,10 +232,10 @@ function mirrorState(state: BlockState, axis: number) {
   return stateOf({ name: state.name, properties });
 }
 
-export function projectMetadata(name: unknown, dataVersion: unknown): ProjectMetadata {
+export function projectMetadata(name: unknown, dataVersion: unknown, seed: unknown = DEFAULT_PROJECT_SEED): ProjectMetadata {
   if (typeof name !== 'string' || !name.trim() || name.length > 120) throw new Error('项目名称需要 1 至 120 个字符。');
   if (typeof dataVersion !== 'number' || !Number.isInteger(dataVersion) || dataVersion < 1 || dataVersion > 2_147_483_647) throw new Error('DataVersion 必须是正整数。');
-  return { name: name.trim(), dataVersion };
+  return { name: name.trim(), dataVersion, seed: parseWorldSeed(seed) };
 }
 
 export class BuildScene {
@@ -242,6 +243,7 @@ export class BuildScene {
   blockLimit: number;
   declare name: string;
   declare dataVersion: number;
+  declare seed: string;
   #editing = false;
   blocks = new BlockStore();
   selection = new Set<string>();
@@ -295,10 +297,10 @@ export class BuildScene {
     for (const listener of this.listeners) listener(change);
   }
 
-  load({ version, name, dataVersion, blocks }: ProjectInput) {
+  load({ version, name, dataVersion, seed, blocks }: ProjectInput) {
     this.assertIdle();
     if (version !== 1 || !Array.isArray(blocks)) throw new Error('项目格式不受支持。');
-    const metadata = projectMetadata(name, dataVersion);
+    const metadata = projectMetadata(name, dataVersion, seed);
     const loaded = new BlockStore();
     for (const input of blocks) {
       const pos = [...point(input?.pos)];
@@ -321,6 +323,7 @@ export class BuildScene {
     this.blocks = workspace.blocks.copy();
     this.name = workspace.name;
     this.dataVersion = workspace.dataVersion;
+    this.seed = workspace.seed;
     this.design = { ...workspace.design };
     this.selection = new Set();
     this.history = [];
@@ -329,7 +332,7 @@ export class BuildScene {
   }
 
   snapshot(): Project {
-    return { version: 1, name: this.name, dataVersion: this.dataVersion, blocks: [...this.blocks.values()] };
+    return { version: 1, name: this.name, dataVersion: this.dataVersion, seed: this.seed, blocks: [...this.blocks.values()] };
   }
 
   get bounds() { return this.blocks.bounds; }
@@ -390,12 +393,12 @@ export class BuildScene {
     return changes;
   }
 
-  setMetadata(name: unknown, dataVersion: unknown) {
+  setMetadata(name: unknown, dataVersion: unknown, seed: unknown = this.seed) {
     this.assertIdle();
-    const after = projectMetadata(name, dataVersion);
-    if (after.name === this.name && after.dataVersion === this.dataVersion) return;
+    const after = projectMetadata(name, dataVersion, seed);
+    if (after.name === this.name && after.dataVersion === this.dataVersion && after.seed === this.seed) return;
     this.#commit(new Map(), new Map(), this.selection, this.blocks.size, undefined,
-      { before: { name: this.name, dataVersion: this.dataVersion }, after });
+      { before: { name: this.name, dataVersion: this.dataVersion, seed: this.seed }, after });
   }
 
   setBlock(entry: BlockInput) {

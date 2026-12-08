@@ -633,6 +633,7 @@ export function* encodeNativeProject(scene: BuildScene): Generator<Uint8Array> {
   yield* writer.writeJson(REC_HEADER, {
     name: scene.name,
     dataVersion: scene.dataVersion,
+    seed: scene.seed,
     revision: scene.revision,
     lastRevision: scene.lastRevision,
     selection: [...scene.selection],
@@ -817,7 +818,7 @@ function validateHistoryEntry(
   row: Record<string, unknown>,
   scene: BuildScene,
   designAt: (index: unknown) => SceneDesign,
-  metadata: (value: { name?: unknown; dataVersion?: unknown }) => { name: string; dataVersion: number },
+  metadata: (value: { name?: unknown; dataVersion?: unknown; seed?: unknown }) => { name: string; dataVersion: number; seed: string },
 ): HistoryEntry {
   if (!Array.isArray(row.updates)) invalid();
   const updates = new Map<string, Block | null>();
@@ -837,7 +838,7 @@ function validateHistoryEntry(
     afterSelection: selectionOf(row.afterSelection),
   };
   if (row.metadata !== undefined) {
-    const meta = row.metadata as { before?: { name?: unknown; dataVersion?: unknown }; after?: { name?: unknown; dataVersion?: unknown } };
+    const meta = row.metadata as { before?: { name?: unknown; dataVersion?: unknown; seed?: unknown }; after?: { name?: unknown; dataVersion?: unknown; seed?: unknown } };
     entry.metadata = { before: metadata(meta?.before ?? {}), after: metadata(meta?.after ?? {}) };
   }
   if (row.design !== undefined) {
@@ -852,7 +853,7 @@ function validateSnapshot(
   snapshots: VersionSnapshot[],
   scene: BuildScene,
   designAt: (index: unknown) => SceneDesign,
-  metadata: (value: { name?: unknown; dataVersion?: unknown }) => { name: string; dataVersion: number },
+  metadata: (value: { name?: unknown; dataVersion?: unknown; seed?: unknown }) => { name: string; dataVersion: number; seed: string },
 ): VersionSnapshot {
   const id = snapshots.length + 1;
   if (row.id !== id || !Array.isArray(row.parents) || row.parents.length > 2 || (id === 1) !== (row.parents.length === 0)) invalid();
@@ -871,7 +872,7 @@ function validateSnapshot(
       const [key, choice] = entry;
       if (typeof key !== 'string' || seen.has(key) || !['target', 'source', 'clean'].includes(choice)) invalid();
       if (key.startsWith('blocks:')) keyPoint(key.slice(7), CHUNK_SIZE);
-      else if (!['name', 'dataVersion', 'model', 'sitePlan', 'procedures'].includes(key) || choice === 'clean') invalid();
+      else if (!['name', 'dataVersion', 'seed', 'model', 'sitePlan', 'procedures'].includes(key) || choice === 'clean') invalid();
       if (choice === 'clean' && parents.length === 2) invalid();
       seen.add(key);
       return [key, choice] as [string, 'target' | 'source' | 'clean'];
@@ -881,7 +882,7 @@ function validateSnapshot(
   const blocks = parents.length ? snapshots[parents[0] - 1].blocks.copy() : scene.blocks.emptyCopy();
   return {
     id, parents, date: integer(row.date), message: versionLabel(row.message, 120),
-    ...metadata(row as { name?: unknown; dataVersion?: unknown }), blocks, design: designAt(row.design), merge,
+    ...metadata(row as { name?: unknown; dataVersion?: unknown; seed?: unknown }), blocks, design: designAt(row.design), merge,
   };
 }
 
@@ -1170,7 +1171,7 @@ async function decodeBinaryNativeProject(
   const snapshots: VersionSnapshot[] = [];
   let snapshotSections = new Set<string>();
   const designAt = (index: unknown) => designs[integer(index, 0, designs.length - 1)];
-  const metadata = (value: { name?: unknown; dataVersion?: unknown }) => projectMetadata(value?.name, value?.dataVersion);
+  const metadata = (value: { name?: unknown; dataVersion?: unknown; seed?: unknown }) => projectMetadata(value?.name, value?.dataVersion, value?.seed);
 
   const flushLoadedSections = () => {
     if (!sectionsFlushed && scene) {
@@ -1195,7 +1196,7 @@ async function decodeBinaryNativeProject(
       if (recType !== REC_HEADER) invalid();
       let row: Record<string, unknown>;
       try { row = JSON.parse(textDecoder.decode(payload)); } catch { invalid(); }
-      scene = new BuildScene({ version: 1, ...metadata(row as { name?: unknown; dataVersion?: unknown }), blocks: [] }, clipboard, blockLimit);
+      scene = new BuildScene({ version: 1, ...metadata(row as { name?: unknown; dataVersion?: unknown; seed?: unknown }), blocks: [] }, clipboard, blockLimit);
       scene.lastRevision = integer(row.lastRevision, 1);
       scene.revision = integer(row.revision, 1, scene.lastRevision);
       scene.selection = selectionOf(row.selection);
@@ -1469,7 +1470,7 @@ async function decodeLegacyNdjsonProject(
   let snapshotSections = new Set<string>();
   let versioned = false;
   const designAt = (index: unknown) => designs[integer(index, 0, designs.length - 1)];
-  const metadata = (value: { name?: unknown; dataVersion?: unknown }) => projectMetadata(value?.name, value?.dataVersion);
+  const metadata = (value: { name?: unknown; dataVersion?: unknown; seed?: unknown }) => projectMetadata(value?.name, value?.dataVersion, value?.seed);
   for await (const line of lines(firstChunk, iter)) {
     if (ended) invalid();
     let row;

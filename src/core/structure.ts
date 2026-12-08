@@ -5,6 +5,7 @@ import { readNbt, TAG } from './nbt.ts';
 import type { NbtCompound, NbtValue } from './nbt.ts';
 import { boundsOf, BuildScene, cellKey, emptyProject, isAir, JAVA_STRUCTURE_FORMATS, point, stateKey, stateOf } from './scene.ts';
 import type { Block, BlockState, Clipboard, Position, Project } from './scene.ts';
+import { DEFAULT_PROJECT_SEED } from './world-seed.ts';
 
 const MAX_LITEMATIC_PACKED_BYTES = 128 * 1024 * 1024;
 
@@ -561,7 +562,7 @@ export async function decodeStructure(bytes: Uint8Array<ArrayBuffer>, format: st
   if (litematic) readLitematicBlocks(root, blocks);
   else readJavaBlocks(root, blocks);
 
-  const project = emptyProject((dataVersion as number) > 0 ? dataVersion : undefined);
+  const project = emptyProject((dataVersion as number) > 0 ? dataVersion : undefined, DEFAULT_PROJECT_SEED);
   const label = litematic && typeof root.Metadata?.Name === 'string' ? root.Metadata.Name.trim() : '';
   project.name = (label || filename?.trim() || project.name).slice(0, 120).replace(/[\uD800-\uDBFF]$/, '').trim() || project.name;
   project.blocks = [...blocks.values()];
@@ -671,7 +672,7 @@ export async function decodeStructureToScene(
   if (dataVersion !== undefined && (!Number.isInteger(dataVersion) || dataVersion > 2_147_483_647)) {
     throw new Error('结构文件中的 DataVersion 无效。');
   }
-  const base = emptyProject((dataVersion as number) > 0 ? dataVersion : undefined);
+  const base = emptyProject((dataVersion as number) > 0 ? dataVersion : undefined, DEFAULT_PROJECT_SEED);
   const label = typeof root.Metadata?.Name === 'string' ? root.Metadata.Name.trim() : '';
   base.name = (label || filename?.trim() || base.name).slice(0, 120).replace(/[\uD800-\uDBFF]$/, '').trim() || base.name;
   const scene = new BuildScene(base, clipboard, blockLimit);

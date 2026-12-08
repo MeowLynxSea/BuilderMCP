@@ -287,8 +287,10 @@ test('terrain lays a slope in layers with water, beach and cliff; scatter plants
   await build(lawn, { steps: [{ op: 'scatter', from: [0, 0], to: [79, 79], material: 'dandelion', on: 'stone' }] });
   assert.equal([...lawn.blocks.values()].some(block => block.state.name === 'minecraft:dandelion'), false);
   // A negative offset sinks the block into the ground, replacing it.
+  const bareX = Array.from({ length: 40 }, (_, x) => x).find(x => blockAt(lawn, x, 61, 39) === 'air');
+  assert.notEqual(bareX, undefined);
   await build(lawn, { seed: 5, steps: [{ op: 'scatter', from: [0, 0], to: [39, 39], material: 'short_grass', density: 1, patch: 0, offset: -1 }] });
-  assert.equal(blockAt(lawn, 39, 60, 39), 'short_grass');
+  assert.equal(blockAt(lawn, bareX, 60, 39), 'short_grass');
   assert.equal([...lawn.blocks.values()].filter(block => block.state.name === 'minecraft:short_grass').length, 1600);
 
   const wood = sceneOf([[0, 10, 0, 'grass_block'], [5, 10, 5, 'dirt']]);

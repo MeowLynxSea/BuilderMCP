@@ -7,7 +7,7 @@ import type { Block } from '../core/scene.ts';
 import { versionDialogView } from '../editor/editor-view.ts';
 import { Icon } from './Icon.tsx';
 
-const labels = { name: '项目名称', dataVersion: 'Java 导出版本（DataVersion）', model: 'BIM 模型', sitePlan: '场地规划', procedures: '建造过程定义' };
+const labels = { name: '项目名称', dataVersion: 'Java 导出版本（DataVersion）', seed: '世界种子', model: 'BIM 模型', sitePlan: '场地规划', procedures: '建造过程定义' };
 const choices = { source: '采用来源', target: '保留当前', clean: '只采用无冲突方块' };
 const pageSize = 25;
 

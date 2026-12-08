@@ -9,7 +9,7 @@ import { decodeStructure, encodeLitematic, encodeStructure } from '../src/core/s
 
 test('Java structures retain sparse coordinates and state properties through a round trip', async () => {
   const project = {
-    version: 1, name: 'Original', dataVersion: 3465,
+    version: 1, name: 'Original', dataVersion: 3465, seed: '0',
     blocks: [
       { pos: [-8, 5, 9], state: { name: 'minecraft:oak_stairs', properties: { facing: 'west', half: 'top' } } },
       { pos: [-5, 9, 3], state: { name: 'example:tile' } },
@@ -35,7 +35,7 @@ test('Litematica carries three-bit palette indices across long boundaries', asyn
       }
     }
   }
-  const project = { version: 1, name: '测试 🧱', dataVersion: 3955, blocks };
+  const project = { version: 1, name: '测试 🧱', dataVersion: 3955, seed: '0', blocks };
   const decoded = await decodeStructure(encodeStructure(project, 'litematic'), 'litematic', 'Fixture');
   assert.deepEqual(new BuildScene(decoded).snapshot(), project);
 });
@@ -68,7 +68,7 @@ test('structure imports reject truncated NBT, damaged gzip and incompatible file
 
 test('direct saves retain the Litematica origin and only translate negative axes for Java NBT', async () => {
   const project = {
-    version: 1, name: 'Saved building', dataVersion: 3955,
+    version: 1, name: 'Saved building', dataVersion: 3955, seed: '0',
     blocks: [
       { pos: [-5, 4, 3], state: { name: 'example:tile' } },
       { pos: [-2, 5, 8], state: { name: 'example:panel' } },
@@ -119,7 +119,7 @@ test('Java structure formats retain per-block banner layers and jigsaw settings'
   const banner = { name: 'minecraft:red_wall_banner', properties: { facing: 'north' } };
   const jigsaw = { name: 'minecraft:jigsaw', properties: { orientation: 'up_north' } };
   const project = {
-    version: 1, name: 'Fixture', dataVersion: 3955,
+    version: 1, name: 'Fixture', dataVersion: 3955, seed: '0',
     blocks: [
       { pos: [2, 1, 0], state: banner, blockEntity: { patterns: [{ pattern: 'minecraft:stripe_top', color: 'blue' }] } },
       { pos: [3, 1, 0], state: banner, blockEntity: { patterns: [{ pattern: 'minecraft:rhombus', color: 'yellow' }] } },
@@ -147,7 +147,7 @@ test('Java structure formats retain per-block banner layers and jigsaw settings'
 test('chest loot tables round-trip with signed NBT long seeds and the matching entity IDs', async () => {
   const lootTable = 'example:chests/treasure';
   const project = {
-    version: 1, name: 'Chests', dataVersion: 5023,
+    version: 1, name: 'Chests', dataVersion: 5023, seed: '0',
     blocks: [
       { pos: [0, 0, 0], state: { name: 'minecraft:chest' }, blockEntity: { lootTable } },
       { pos: [1, 0, 0], state: { name: 'minecraft:trapped_chest' }, blockEntity: { lootTable, lootTableSeed: '-9223372036854775808' } },

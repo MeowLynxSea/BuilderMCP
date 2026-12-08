@@ -922,7 +922,7 @@ function projectInfo(project: ProjectTab = activeProject) {
   const { scene, file } = project;
   return {
     name: scene.name, minecraftVersion: minecraftVersionFor(scene.dataVersion),
-    dataVersion: scene.dataVersion, blockCount: scene.blocks.size,
+    dataVersion: scene.dataVersion, seed: scene.seed, blockCount: scene.blocks.size,
     path: file?.path ?? null, format: file?.format ?? null, dirty: isProjectDirty(project),
   };
 }
@@ -1059,8 +1059,8 @@ function newProjectDataVersion() {
   return dataVersionFor(appSettings.minecraftVersion) ?? build.dataVersion;
 }
 
-function newProject(name?: string, dataVersion = newProjectDataVersion(), replace = false) {
-  const project = emptyProject(dataVersion);
+function newProject(name?: string, dataVersion = newProjectDataVersion(), replace = false, seed?: number | bigint | string) {
+  const project = emptyProject(dataVersion, seed);
   if (name !== undefined) project.name = name;
   appendProject(createProjectTab(project), replace);
   status('已新建项目');
@@ -1531,7 +1531,7 @@ function commitAppSettings(patch: Partial<AppSettings>) {
 
 function projectSettings() {
   const version = minecraftVersionFor(build.dataVersion);
-  flushSync(() => projectDialogView.set({ name: build.name, version, dataVersion: build.dataVersion, revision: (projectDialogView.get()?.revision ?? 0) + 1 }));
+  flushSync(() => projectDialogView.set({ name: build.name, version, dataVersion: build.dataVersion, seed: build.seed, revision: (projectDialogView.get()?.revision ?? 0) + 1 }));
   openDialog(byId<HTMLDialogElement>('project-dialog'));
 }
 
@@ -1607,9 +1607,13 @@ byId<HTMLInputElement>('work-layer').addEventListener('change', event => {
   }
   viewport?.setLayer(input.valueAsNumber);
 });
-setAction('project-update', (name, version) => {
-  build.setMetadata(name, dataVersionFor(version) ?? Number(version));
-  closeDialog(byId<HTMLDialogElement>('project-dialog'));
+setAction('project-update', (name, version, seed) => {
+  try {
+    build.setMetadata(name, dataVersionFor(version) ?? Number(version), seed);
+    closeDialog(byId<HTMLDialogElement>('project-dialog'));
+  } catch (error) {
+    handleError(error);
+  }
 });
 editorSettingsView.set({ ...appSettings });
 setAction('editor-settings', commitAppSettings);
@@ -1918,13 +1922,13 @@ if (desktop) {
       stopRecording,
       exportReplay,
       getReplayExport,
-      newProject: ({ name, minecraft_version, data_version, discard_unsaved }) => projectAction(() => {
+      newProject: ({ name, minecraft_version, data_version, seed, discard_unsaved }) => projectAction(() => {
         requireSavedProject(discard_unsaved);
         const dataVersion = minecraft_version === undefined ? data_version : dataVersionFor(minecraft_version);
         if (minecraft_version !== undefined && dataVersion === undefined) {
           throw new Error('Choose a supported Minecraft Java release, e.g. 1.21.1.');
         }
-        return newProject(name, dataVersion, true);
+        return newProject(name, dataVersion, true, seed);
       }),
       openProject: openMcpProject,
       saveProject: saveMcpProject,

@@ -1,9 +1,10 @@
 // Groundwork and site steps: the named levels and grid axes other steps count
 // from, terrain, boxes, edits to what already stands, and planting.
 
-import { fbm2, noise2 } from '../math.ts';
+import { fbm2, hashSeed, noise2 } from '../math.ts';
 import { classify, isFullCube, picker } from '../materials.ts';
 import { createResolver } from '../resolve.ts';
+import { parseWorldSeed, VANILLA_SURFACE_Y } from '../../core/world-seed.ts';
 import { boxOf, boxOfPoints, cell, cellsOf, coordinate, count, expand, fraction, integerOf, matches, MATERIAL_DESCRIPTION, namesOf, plan, planOnly, positive, shown } from './common.ts';
 import type { ArgSpec, BlockState, Box, Step } from '../types.ts';
 
@@ -71,16 +72,16 @@ const terrain: Step = {
   args: {
     from: { type: 'plan2', required: true, description: 'Corner cell [x, z].' },
     to: { type: 'plan2', required: true, description: 'Opposite corner cell [x, z].' },
-    y: { ...LEVEL, required: true, description: 'Mean surface Y. The expression and the noise count from it.' },
+    y: { ...LEVEL, default: VANILLA_SURFACE_Y, description: 'Mean surface Y (default 63, vanilla Overworld surface above sea level 62). The expression and the noise count from it.' },
     height: { type: 'string', raw: true, description: 'Expression for the surface Y in x, z, u, v and y, before the noise: "= y + 4 * v * v".' },
     noise: { type: 'any', description: 'Relief around it: { amplitude, scale, octaves }. true for amplitude 6 over 24 cells with 4 octaves.' },
     thickness: { type: 'integer', default: 6, description: 'Rows of ground written under the surface. Nothing below them is touched.' },
     layers: { type: 'any', description: '{ surface, filler, deep, filler_depth }. Defaults: grass_block over 3 rows of dirt over stone. Each layer takes a material or a mix; a mix is drawn per cell, so a mixed ground comes out speckled.' },
     cliff: { type: 'material', description: 'Takes the place of the surface where the ground steps by two blocks or more. A mix is drawn per cell, so a mixed cliff comes out speckled.' },
-    water: { type: 'scalar', description: 'Sea level Y: the top row of the water. Air up to here becomes water, and ground level with it or just above takes the beach material.' },
+    water: { type: 'scalar', description: 'Sea level Y: the top row of the water (vanilla Overworld sea level is 62). Air up to here becomes water, and ground level with it or just above takes the beach material.' },
     beach: { type: 'material', description: 'Surface material under and beside water. Default sand. A mix is drawn per cell, so a mixed shore comes out speckled.' },
     clear: { type: 'boolean', default: false, description: 'Also remove whatever stands above the surface, up to the highest point of the ground.' },
-    seed: { type: 'integer', description: 'Seed of the noise. Default: the call’s seed.' },
+    seed: { type: 'any', description: '64-bit world seed (integer or string) for the Perlin noise. Default: the procedure’s or project’s seed.' },
   },
   plan(args, ctx) {
     const [a, b] = [planOnly(args.from, 'terrain from'), planOnly(args.to, 'terrain to')];
@@ -91,9 +92,10 @@ const terrain: Step = {
     const noise = args.noise === true ? {} : args.noise ?? null;
     const amplitude = noise ? (noise.amplitude ?? 6) : 0;
     const scale = noise?.scale ?? 24;
-    const seed = (args.seed ?? 0) + (ctx.seed ?? 0);
+    const terrainSeed = args.seed === undefined ? ctx.worldSeed : parseWorldSeed(args.seed);
+    const layerSeed = args.seed === undefined ? ctx.seed : hashSeed(terrainSeed);
     if (!(amplitude >= 0) || !(scale > 0)) throw new Error('terrain: noise amplitude must be 0 or more and its scale more than 0.');
-    const layer = (spec: unknown, fallback: unknown, label: string) => picker(ctx.materials.resolve(spec ?? fallback, `terrain ${label}`), ctx.seed);
+    const layer = (spec: unknown, fallback: unknown, label: string) => picker(ctx.materials.resolve(spec ?? fallback, `terrain ${label}`), layerSeed);
     const layers = args.layers ?? {};
     const grass = layer(layers.surface, 'grass_block', 'surface');
     const dirt = layer(layers.filler, 'dirt', 'filler');
@@ -110,10 +112,9 @@ const terrain: Step = {
         try { base = ctx.evaluate(args.height, { x: px, z: pz, u, v, y }); } catch (error) { throw new Error(`terrain: in height: ${(error as Error).message}`, { cause: error }); }
       }
       if (typeof base !== 'number' || !Number.isFinite(base)) throw new Error('terrain: the height expression must work out to a number in x, z, u, v and y.');
-      return base + (amplitude ? amplitude * fbm2(px / scale, pz / scale, { seed, octaves: noise.octaves ?? 4 }) : 0);
+      return base + (amplitude ? amplitude * fbm2(px / scale, pz / scale, { seed: terrainSeed, octaves: noise.octaves ?? 4 }) : 0);
     };
     const width = maxX - minX + 1;
-    const depth = maxZ - minZ + 1;
     const tops: number[] = [];
     let highest = -Infinity;
     let lowest = Infinity;
@@ -128,6 +129,9 @@ const terrain: Step = {
     const at = (x: number, z: number): number => tops[(z - minZ) * width + (x - minX)];
     const beside = [[1, 0], [-1, 0], [0, 1], [0, -1]];
     const inside = (x: number, z: number): boolean => x >= minX && x <= maxX && z >= minZ && z <= maxZ;
+    // Pure global noise terrain samples 1 cell beyond the chunk border so cliff/beach transitions are seamless across adjacent chunks.
+    const seamlessBorder = !args.height;
+    const neighborTop = (nx: number, nz: number): number => (inside(nx, nz) ? at(nx, nz) : Math.floor(heightAt(nx + 0.5, nz + 0.5)));
     const box = { min: [minX, lowest - thickness + 1, minZ], max: [maxX, Math.max(highest, water ?? -Infinity), maxZ] } as Box;
     return {
       box,
@@ -135,10 +139,10 @@ const terrain: Step = {
         for (let z = minZ; z <= maxZ; z++) {
           for (let x = minX; x <= maxX; x++) {
             const top = at(x, z);
-            const around = beside.filter(([dx, dz]) => inside(x + dx, z + dz));
-            const steep = cliff && around.some(([dx, dz]) => Math.abs(at(x + dx, z + dz) - top) >= 2);
+            const around = seamlessBorder ? beside : beside.filter(([dx, dz]) => inside(x + dx, z + dz));
+            const steep = cliff && around.some(([dx, dz]) => Math.abs(neighborTop(x + dx, z + dz) - top) >= 2);
             // Ground level with the water, or one above it beside such ground, takes the beach material.
-            const shore = beach && top <= (water as number) + 1 && (top <= (water as number) || around.some(([dx, dz]) => at(x + dx, z + dz) <= (water as number)));
+            const shore = beach && top <= (water as number) + 1 && (top <= (water as number) || around.some(([dx, dz]) => neighborTop(x + dx, z + dz) <= (water as number)));
             for (let row = 0; row < thickness; row++) {
               put(x, top - row, z, (row > 0 ? row <= fillerDepth ? dirt : rock : steep ? cliff! : shore ? beach! : grass)(x, top - row, z));
             }
@@ -231,7 +235,7 @@ const replace: Step = {
           const exposed = FACES.some(([dx, dy, dz]) => open(ctx.view.get(x + dx, y + dy, z + dz)));
           if (args.exposure === 'exposed' ? !exposed : args.exposure === 'buried' ? exposed : false) continue;
           if (amount < 1) {
-            const share = (noise2((x + 0.5) / scale + y * 0.618, (z + 0.5) / scale - y * 0.414, ctx.seed) + 1) / 2;
+            const share = (noise2((x + 0.5) / scale + y * 0.618, (z + 0.5) / scale - y * 0.414, ctx.worldSeed) + 1) / 2;
             const lift = args.bias === 'low' ? 1.5 - (y - min[1]) / span : args.bias === 'high' ? 0.5 + (y - min[1]) / span : 1;
             if (share > Math.min(1, amount * lift)) continue;
           }
@@ -300,7 +304,7 @@ const scatter: Step = {
             if (ground === null) continue;
             const soil = ctx.view.get(x, ground, z);
             if (on ? !matches(soil, on) : !bears(soil)) continue;
-            const value = (noise2(patch > 0 ? (x + 0.5) / patch : x * 7.31 + 3.1, patch > 0 ? (z + 0.5) / patch : z * 5.77 + 1.7, ctx.seed) + 1) / 2;
+            const value = (noise2(patch > 0 ? (x + 0.5) / patch : x * 7.31 + 3.1, patch > 0 ? (z + 0.5) / patch : z * 5.77 + 1.7, ctx.worldSeed) + 1) / 2;
             if (value > cut) continue;
             // What stands on the ground goes a row above it; a plant already there is replaced in its cell.
             const target = ground + Number(bears(soil)) + (args.offset ?? 0);
@@ -371,7 +375,7 @@ const tree: Step = {
     };
     for (let row = 0; row < height; row++) lay(x, base + row, z, 'log');
     const top = base + height - 1;
-    const ragged = (cx: number, cy: number, cz: number, share: number): boolean => noise2(cx * 3.7 + cy * 0.91, cz * 4.3 - cy * 1.13, ctx.seed ?? 0) < share;
+    const ragged = (cx: number, cy: number, cz: number, share: number): boolean => noise2(cx * 3.7 + cy * 0.91, cz * 4.3 - cy * 1.13, ctx.worldSeed) < share;
     const disc = (cy: number, reach: number, trim: boolean) => {
       for (let dz = -reach; dz <= reach; dz++) {
         for (let dx = -reach; dx <= reach; dx++) {

@@ -8,9 +8,11 @@
 import limitSettings from '../mcp-limits.json' with { type: 'json' };
 import { evaluate } from './expression.ts';
 import { createMaterials } from './materials.ts';
+import { hashSeed } from './math.ts';
 import { anchorsOf, partFromCells, anchorValue } from './model.ts';
 import { STEP, resolveRelations } from './resolve.ts';
 import { isAir, isGroundSupport, sameState } from '../core/scene.ts';
+import { parseWorldSeed } from '../core/world-seed.ts';
 import { applyStep, expand, planStep, stepOf } from './ops/index.ts';
 import type { BimModel } from './model.ts';
 import { spaceCheck } from './site-plan.ts';
@@ -210,7 +212,10 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
   if (!document || typeof document !== 'object' || !Array.isArray(document.steps) || !document.steps.length) throw new Error('A procedure needs steps, an array with at least one step.');
   const stepLimit = limits.steps ?? 400;
   const blockLimit = limits.blocks ?? limitSettings.buildBlocks.default;
-  const seed = Math.abs(Math.floor(Number(document.seed ?? 0))) || 0;
+  const worldSeed = document.seed === undefined ? scene.seed : parseWorldSeed(document.seed);
+  const seed = document.seed === undefined
+    ? hashSeed(worldSeed)
+    : (typeof document.seed === 'number' && Number.isSafeInteger(document.seed) ? Math.abs(Math.floor(document.seed)) : hashSeed(worldSeed));
   const templates = new Map<string, BoundTemplate>(Object.entries((document.templates ?? {}) as Record<string, RawTemplate>).map(([name, template]): [string, BoundTemplate] => {
     if (!ID.test(name) || !template || !Array.isArray(template.steps) || !template.steps.length || (template.params ?? []).some(param => !ID.test(String(param)))) {
       throw new Error(`Template "${name}" needs an optional params array of names, and steps, a non-empty array.`);
@@ -276,6 +281,7 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
   const ctx: Ctx = {
     materials,
     seed,
+    worldSeed,
     blockLimit,
     view,
     evaluate: (text, variables = {}) => evaluate(text.trim().replace(/^=\s*/, ''), {

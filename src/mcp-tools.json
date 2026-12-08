@@ -86,7 +86,7 @@
       } }
     },
     {
-      "name": "get_scene", "description": "Read the active project, open project tabs, unsaved status, Minecraft Java release and DataVersion, bounds, block and selection counts, camera, the MCP access mode (read_write, read_only or disabled), and globally installed resource packs.",
+      "name": "get_scene", "description": "Read the active project, open project tabs, unsaved status, Minecraft Java release, DataVersion, 64-bit world seed, bounds, block and selection counts, camera, the MCP access mode (read_write, read_only or disabled), and globally installed resource packs.",
       "annotations": { "readOnlyHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false }
     },
@@ -111,12 +111,13 @@
       } }
     },
     {
-      "name": "new_project", "description": "Start a new empty project in the editor. Returns its name, the Minecraft Java release if known, DataVersion and block count.",
+      "name": "new_project", "description": "Start a new empty project in the editor. Returns its name, the Minecraft Java release if known, DataVersion, 64-bit world seed and block count.",
       "annotations": { "destructiveHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "minecraft_version": { "type": "string", "description": "Minecraft Java release, e.g. 1.21.1 or 26.3. Takes precedence over data_version. Defaults to the current project if neither is supplied." },
         "data_version": { "type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Legacy numeric Minecraft Java DataVersion. Prefer minecraft_version." },
+        "seed": { "anyOf": [{ "type": "string", "minLength": 1, "maxLength": 120 }, { "type": "integer" }], "description": "Optional vanilla-style 64-bit signed world seed (decimal string, safe integer, or text hashed with Java String.hashCode). A random 64-bit seed is generated if omitted." },
         "discard_unsaved": { "$ref": "#/$defs/discard" }
       } }
     },

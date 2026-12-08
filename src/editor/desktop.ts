@@ -245,7 +245,7 @@ export async function readProjectFile(path: string, clipboard?: Clipboard, block
 }
 
 export async function saveStructureFile(scene: BuildScene, path: string | null, format: string, overwrite: boolean, { preserveOrigin = true }: { preserveOrigin?: boolean } = {}) {
-  const project = { version: 1 as const, name: scene.name, dataVersion: scene.dataVersion, blocks: scene.blocks };
+  const project = { version: 1 as const, name: scene.name, dataVersion: scene.dataVersion, seed: scene.seed, blocks: scene.blocks };
   if (desktop && format !== 'litematic') {
     return saveBinary<SavedStructure>('save_structure_file', packStructure(project), { path, format, overwrite, preserveOrigin });
   }

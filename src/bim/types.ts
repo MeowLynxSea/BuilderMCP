@@ -145,6 +145,7 @@ export interface Scope {
 export interface Ctx {
   materials: Materials;
   seed: number;
+  worldSeed: string;
   blockLimit?: number;
   view: View;
   evaluate(text: string, variables?: Variables): number | number[];

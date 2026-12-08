@@ -7,7 +7,7 @@ import { blockEntityOf } from './block-entities.ts';
 // block record is three i32 coordinates followed by a u32 palette index.
 interface PaletteEntry { state: BlockState; blockEntity?: BlockEntity }
 
-export function packStructure({ version, name, dataVersion, blocks }: Omit<Project, 'blocks'> & { blocks: BlockStore | Block[] }): Uint8Array {
+export function packStructure({ version, name, dataVersion, blocks }: Pick<Project, 'version' | 'name' | 'dataVersion'> & { blocks: BlockStore | Block[] }): Uint8Array {
   const palette: PaletteEntry[] = [];
   const paletteIds = new Map<string, number>();
   const stateKeys = new WeakMap<BlockState, string>();

@@ -1,7 +1,8 @@
-import type { FormEvent } from 'react';
+import type { FormEvent, MouseEvent } from 'react';
 import { actionsView, fileProgressView, packsView, projectDialogView, unsavedView } from '../editor/editor-view.ts';
 import { desktop } from '../editor/desktop.ts';
 import { MINECRAFT_RELEASES } from '../core/minecraft-versions.ts';
+import { randomWorldSeed } from '../core/world-seed.ts';
 import { BrushProperties } from './BlockPalette.tsx';
 import { PackList, PackProgress } from './ResourcePacks.tsx';
 import { ToastStack } from './ToastStack.tsx';
@@ -18,7 +19,15 @@ export function EditorDialogs() {
   function updateProject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
-    actions['project-update']?.((form.elements.namedItem('name') as HTMLInputElement).value, (form.elements.namedItem('version') as HTMLInputElement).value);
+    actions['project-update']?.(
+      (form.elements.namedItem('name') as HTMLInputElement).value,
+      (form.elements.namedItem('version') as HTMLInputElement).value,
+      (form.elements.namedItem('seed') as HTMLInputElement).value,
+    );
+  }
+  function randomizeSeed(event: MouseEvent<HTMLButtonElement>) {
+    const input = event.currentTarget.form?.elements.namedItem('seed') as HTMLInputElement | null;
+    if (input) input.value = randomWorldSeed();
   }
   return (
     <>
@@ -47,6 +56,13 @@ export function EditorDialogs() {
             {project && !project.version && <option value={project.dataVersion}>保留原版本</option>}
             {MINECRAFT_RELEASES.map(([version]) => <option key={version}>{version}</option>)}
           </select></div>
+          <div className="field">
+            <label htmlFor="edit-seed">世界种子</label>
+            <div style={{ display: 'flex', gap: '6px' }}>
+              <input className="input" id="edit-seed" name="seed" defaultValue={project?.seed ?? ''} maxLength={120} placeholder="64 位整数或任意文本" required style={{ flex: 1 }} />
+              <button className="btn" type="button" onClick={randomizeSeed} title="生成随机 64 位世界种子">随机</button>
+            </div>
+          </div>
         </div>
         <div className="dlg-footer"><button className="btn" type="button" data-close>取消</button><button className="btn btn-primary" type="submit">应用</button></div>
       </form>
