@@ -71,6 +71,8 @@ export interface EditorApi {
   packs(): any[];
   catalog(): BlockCatalog;
   status(message: string): void;
+  /** The directory of the skill the app ships with, if it is unpacked. */
+  skillDir?(): string | null;
 }
 
 /** What a tool handler is given, and what it may answer with. */
@@ -82,6 +84,23 @@ const nameParts = (ids: string[]) => ids.map(id => `"${id}"`).join(', ');
 
 const readOnlyTools = new Set(specification.tools.filter(tool => tool.annotations.readOnlyHint).map(tool => tool.name));
 const sitePlanAction = (args: McpArgs) => args.action ?? (args.plan === undefined ? 'list' : 'set');
+
+/**
+ * The skill the app ships with, unpacked to a temporary directory when the app
+ * starts. Every answer of the step library points the agent at it, so it reads
+ * the workflow and the red lines before it builds.
+ */
+function withSkill<T extends object>(editor: EditorApi, result: T) {
+  const directory = editor.skillDir?.() ?? null;
+  if (!directory) return result;
+  return {
+    ...result,
+    skill: {
+      directory,
+      hint: `Read the skill files in ${directory} before you build: SKILL.md holds the workflow and the red lines, references/step-library.md the parameters of every step.`,
+    },
+  };
+}
 
 function pageLimit(offset: number, limit: number | undefined, maximum: number) {
   if (limit === undefined) limit = Math.min(50, maximum);
@@ -344,18 +363,18 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
       if (section !== undefined && op !== undefined) throw new Error('Give either a section or an op, not both.');
       if (op !== undefined) {
         if (typeof op !== 'string' || !OPS.has(op)) throw new Error(`There is no build step ${JSON.stringify(op ?? '')}. Steps: ${[...OPS.keys()].join(', ')}.`);
-        return stepCatalog().find(step => step.op === op);
+        return withSkill(editor, stepCatalog().find(step => step.op === op)!);
       }
       if (section !== undefined) {
         if (typeof section !== 'string') throw new Error('section must be a string.');
         const found = buildSection(section);
         if (!found) throw new Error(`There is no section ${JSON.stringify(section)}. Sections: ${buildSections().map(entry => entry.section).join(', ')}.`);
-        return found;
+        return withSkill(editor, found);
       }
-      return {
+      return withSkill(editor, {
         sections: buildSections(),
         note: 'The step library is too long to return in one go, so it comes in sections. Read it one section at a time: call list_build_steps with { section: "<id>" }, starting with "procedure" for the syntax and the step sections for the steps you need. A single step can also be read with { op: "<name>" }.',
-      };
+      });
     },
     build: async ({ procedure, dry_run = false, only, support_points }, scene, { buildSteps, buildBlocks }) => {
       if (typeof dry_run !== 'boolean') throw new Error('dry_run must be a boolean.');

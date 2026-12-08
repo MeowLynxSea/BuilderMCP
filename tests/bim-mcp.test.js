@@ -192,6 +192,22 @@ test('the BIM tools publish the step library, build a procedure as one change, a
   await assert.rejects(call('no_such_tool', {}), /Unknown tool no_such_tool/);
 });
 
+test('the step library answers every request with the directory of the skill the app ships with', async () => {
+  const scene = sceneOf();
+  const directory = '/tmp/builder-mcp-skill-abc123';
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {}, skillDir: () => directory });
+  // The hint travels with the table of contents, with a section and with a single step.
+  for (const args of [{}, { section: 'steps.walls' }, { op: 'fill' }]) {
+    const answer = await call('list_build_steps', args);
+    assert.equal(answer.skill.directory, directory);
+    assert.match(answer.skill.hint, /Read the skill files/);
+    assert.ok(answer.skill.hint.includes(directory));
+  }
+  // Without a skill unpacked the library answers as it always did.
+  const plain = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  assert.equal((await plain('list_build_steps', {})).skill, undefined);
+});
+
 test('MCP imports and analyzes a slope, previews grading, and restores the original terrain', async () => {
   const scene = sceneOf();
   const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {}, applyHistory: action => scene[action]() });

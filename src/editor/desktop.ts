@@ -281,6 +281,9 @@ export async function connectMcp(dispatch: (name: string, args: unknown, limits:
 
 export const configureMcp = (update: unknown) => invoke<McpStatus>('configure_mcp', { update });
 
+/** The directory of the skill the app ships with, unpacked when the app started. */
+export const mcpSkillDir = () => invoke<string | null>('mcp_skill_dir');
+
 export function encodeBase64(bytes: Uint8Array): string {
   const modern = bytes as Uint8Array & { toBase64?: () => string };
   if (typeof modern.toBase64 === 'function') return modern.toBase64();

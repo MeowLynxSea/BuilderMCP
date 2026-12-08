@@ -14,7 +14,7 @@ import { bindDialogs, closeDialog, openDialog, runningTask, toast } from '../ui/
 import { blockEntityKind, defaultJigsaw } from '../core/block-entities.ts';
 import {
   chooseStructureFiles, chooseStructureSavePath, chooseProjectSavePath, configureMcp, connectMcp, decodeBase64, desktop, fileInfo,
-  minecraftTranslations, PACK_ARCHIVE_FORMATS, packsOnDisk, readBrowserProjectFile, readProjectFile, safeFilename,
+  minecraftTranslations, mcpSkillDir, PACK_ARCHIVE_FORMATS, packsOnDisk, readBrowserProjectFile, readProjectFile, safeFilename,
   saveFile, saveNativeProject, saveReplayFile, saveStructureFile, projectFileInfo, PROJECT_FORMATS,
 } from './desktop.ts';
 import type { McpStatus } from './desktop.ts';
@@ -1844,11 +1844,17 @@ await registerFileDrop().catch(handleError);
 await restoringPacks;
 if (desktop) {
   try {
+    // The skill the app ships with is unpacked at startup; agents read it from there.
+    const skillDirectory = await mcpSkillDir().catch(error => {
+      console.error('内置技能目录不可用', error);
+      return null;
+    });
     const editor: EditorApi = {
       projectInfo,
       openProjects: () => projectTabs.map(project => ({ ...projectInfo(project), active: project === activeProject })),
       access: () => mcpAccess,
       importResourcePack: importMcpResourcePack,
+      skillDir: () => skillDirectory,
       editScene,
       editVersions: action => editVersions(build, action),
       applyHistory,

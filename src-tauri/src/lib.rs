@@ -2,6 +2,7 @@ mod documents;
 mod mcp;
 mod minecraft_languages;
 mod packs;
+mod skill;
 mod structures;
 
 use minecraft_languages::MinecraftLanguages;
@@ -58,6 +59,29 @@ async fn remove_resource_pack(store: State<'_, PackStore>, id: String) -> Result
     file_io(move || store.remove(&id)).await
 }
 
+/// Unpacks the skill the app ships with, so an agent can read it from disk.
+fn install_skill() -> Option<skill::SkillDir> {
+    match skill::SkillDir::install() {
+        Ok(skill) => Some(skill),
+        Err(error) => {
+            eprintln!("无法解压内置技能：{error}");
+            None
+        }
+    }
+}
+
+/// The directory of the unpacked skill, as the editor hands it to an agent.
+fn skill_directory(state: &Option<skill::SkillDir>) -> Option<String> {
+    state
+        .as_ref()
+        .map(|skill| skill.path().to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn mcp_skill_dir(state: State<'_, Option<skill::SkillDir>>) -> Option<String> {
+    skill_directory(state.inner())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -69,11 +93,14 @@ pub fn run() {
             let _ = window.set_focus();
         }
     }));
-    builder
+    let app = builder
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data = app.path().app_data_dir()?;
+            // The skill the app ships with is unpacked next to the running app
+            // and removed from disk when the app exits.
+            app.manage(install_skill());
             app.manage(PackStore::new(data.join("resource-packs")));
             app.manage(MinecraftLanguages::new(
                 data.join("minecraft-languages"),
@@ -99,8 +126,19 @@ pub fn run() {
             documents::save_replay_file,
             mcp::mcp_ready,
             mcp::configure_mcp,
-            mcp::mcp_reply
+            mcp::mcp_reply,
+            mcp_skill_dir
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Builder MCP");
+        .build(tauri::generate_context!())
+        .expect("error while building Builder MCP");
+    app.run(|handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            // The unpacked skill leaves the disk with the app.
+            if let Some(skill) = handle.try_state::<Option<skill::SkillDir>>()
+                && let Some(skill) = skill.as_ref()
+            {
+                skill.remove();
+            }
+        }
+    });
 }

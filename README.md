@@ -64,6 +64,8 @@ npm run tauri dev
 
 在此项目的 Codex 会话中可用 `$builder-mcp` 引导 AI 选材、搭建、截图和保存。技能入口是 [Builder MCP 技能](.agents/skills/builder-mcp/SKILL.md)，它只放工作流与路由：连接与权限、图元与选区、程序化搭建、步骤库、总图与地形、自检出图、交付录像和常见坑分别在 `references/` 下按需读取，`scripts/mcp_probe.py` 可探测本机 MCP 的当前状态与限额。
 
+这份技能随应用一起打包：构建时写进二进制，启动时解压到临时目录，退出时清理。`list_build_steps` 的每次回答都带 `skill` 字段，给出该目录的位置和一句要求先读技能的提示，智能体据此在动手前读 `SKILL.md` 与 `references/`。目录每次启动都会变，以工具返回的路径为准。
+
 启动桌面应用后，从「工具 → MCP 设置」复制地址。客户端选用 **Streamable HTTP**。可用以下配置的客户端将这段内容加入 MCP 配置。
 
 ```json
@@ -149,7 +151,7 @@ MCP 写入或预览旗帜时可传入 `blockEntity` 和旗帜状态。拼图方�
 
 ### 程序化搭建
 
-`list_build_steps` 分节说明 27 个构建步骤和程序语法：无参数时只返回目录和逐节阅读的提示，传 `section`（目录里的 id，如 `procedure`、`steps.walls`）读一节，传 `op` 查单个步骤。`build` 用一次调用提交一段程序：`steps` 的每一步是 `{"op": "walls", "id": "shell", …参数}`，`repeat` 让一步循环执行，`use` 调用 `templates` 中定义的模板。步骤依次执行，后面的步骤用 `@part.anchor`、`@level:NAME`、`@grid:LABEL` 和循环变量从前面的结果起算。全部步骤通过检查后才作为一次修改写入，任何一步出错都不会留下半成品；`dry_run: true` 只返回将要写入的内容。
+`list_build_steps` 分节说明 27 个构建步骤和程序语法：无参数时只返回目录和逐节阅读的提示，传 `section`（目录里的 id，如 `procedure`、`steps.walls`）读一节，传 `op` 查单个步骤。三种问法都会附上内置技能的目录与阅读提示。`build` 用一次调用提交一段程序：`steps` 的每一步是 `{"op": "walls", "id": "shell", …参数}`，`repeat` 让一步循环执行，`use` 调用 `templates` 中定义的模板。步骤依次执行，后面的步骤用 `@part.anchor`、`@level:NAME`、`@grid:LABEL` 和循环变量从前面的结果起算。全部步骤通过检查后才作为一次修改写入，任何一步出错都不会留下半成品；`dry_run: true` 只返回将要写入的内容。
 
 ```json
 {
