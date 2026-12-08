@@ -298,12 +298,51 @@ test('all 10 built-in components and 5 built-in assemblies instantiate cleanly a
     },
   });
   const smallInfo = await callCompact('get_model', { part: 'small_house' });
-  assert.ok(!smallInfo.children.includes('small_house/porch'));
-  assert.ok(!smallInfo.children.includes('small_house/chimney'));
+  assert.ok(!smallInfo.children.includes('small_house__porch'));
+  assert.ok(!smallInfo.children.includes('small_house__chimney'));
   assert.ok(compactScene.blocks.size < counts[0]);
   const blockNames = new Set([...compactScene.blocks.values()].map(b => b.state.name));
   assert.ok(!blockNames.has('minecraft:oak_planks'), 'material_map should replace oak_planks');
   assert.ok(blockNames.has('minecraft:birch_planks'), 'material_map should produce birch_planks');
+
+  const doorwayScene = makeScene();
+  const { call: buildDoorway } = makeMcp(doorwayScene);
+  await buildDoorway('build', { procedure: { steps: [{ component: 'arched_doorway', id: 'portal', at: [0, 64, 0] }] } });
+  const doorwayDoors = [...doorwayScene.blocks.values()].filter(block => block.state.name === 'minecraft:oak_door');
+  assert.deepEqual(doorwayDoors.map(block => block.pos).sort((a, b) => a[1] - b[1]), [[0, 64, -2], [0, 65, -2]]);
+  assert.equal(blockAt(doorwayScene, 0, 64, -1), 'air', 'the front arch opening should stay clear in front of the recessed door');
+  assert.equal(blockAt(doorwayScene, 0, 65, -1), 'air', 'the arch opening above the door should not be bridged by a lintel');
+  assert.equal(blockAt(doorwayScene, 0, 64, -2), 'oak_door');
+
+  const pavilionScene = makeScene();
+  const { call: buildPavilion } = makeMcp(pavilionScene);
+  await buildPavilion('build', { procedure: { steps: [{ assembly: 'courtyard_pavilion', id: 'garden_pavilion', at: [0, 64, 0] }] } });
+  for (const [x, z] of [[-4, -4], [4, -4], [-4, 4], [4, 4]]) {
+    assert.equal(blockAt(pavilionScene, x, 65, z), 'stone_bricks', `column footing should sit on the plinth at ${x},${z}`);
+    assert.equal(blockAt(pavilionScene, x, 66, z), 'oak_log', `column shaft should start above the footing at ${x},${z}`);
+    assert.equal(blockAt(pavilionScene, x, 70, z), 'oak_log', `capital should meet the eave beam at ${x},${z}`);
+  }
+  assert.ok([...pavilionScene.blocks.values()].some(({ pos, state }) => pos[1] === 71 && state.name === 'minecraft:deepslate_tile_stairs'), 'the roof should begin directly above the eave beam');
+
+  const pointedWindowScene = makeScene();
+  const { call: buildPointedWindow } = makeMcp(pointedWindowScene);
+  await buildPointedWindow('build', {
+    procedure: { steps: [{ component: 'framed_window', id: 'wide_pointed', at: [0, 64, 0], params: { width: 9, height: 2, arch: 'pointed' } }] },
+  });
+  assert.ok(pointedWindowScene.blocks.size > 0);
+
+  const chimneyScene = makeScene();
+  const { call: buildChimney } = makeMcp(chimneyScene);
+  await buildChimney('build', { procedure: { steps: [{ component: 'chimney', id: 'smoke_test', at: [0, 64, 0] }] } });
+  assert.equal(blockAt(chimneyScene, 0, 70, 0), 'cobblestone');
+  assert.equal(blockAt(chimneyScene, 0, 72, 0), 'air');
+  assert.equal(blockAt(chimneyScene, -1, 72, -1), 'stone_bricks');
+
+  const lampScene = makeScene();
+  const { call: buildLamp } = makeMcp(lampScene);
+  await buildLamp('build', { procedure: { steps: [{ component: 'lamp_post', id: 'street_lamp', at: [0, 64, 0] }] } });
+  assert.equal(blockAt(lampScene, -1, 64, -1), 'stone_bricks');
+  assert.equal(blockAt(lampScene, 0, 68, 0), 'lantern');
 
   // Watchtower cap enum branches ('cone', 'dome', 'flat', 'none').
   for (const cap of ['cone', 'dome', 'flat', 'none']) {
