@@ -383,7 +383,7 @@ fn decode_litematic(
     data: &[u8],
     blocks: &mut HashMap<[i32; 3], PlacedBlock>,
 ) -> Result<(Option<String>, Option<i32>), String> {
-    let limits = structure_limits(MAX_LITEMATIC_VOLUME, NBT_LIMITS);
+    let mut limits = structure_limits(MAX_LITEMATIC_VOLUME, NBT_LIMITS);
     // The crate accepts gzip for this format. Also accept raw NBT from older workflows.
     let compressed;
     let data = if data.first() == Some(&10) {
@@ -394,6 +394,7 @@ fn decode_litematic(
     } else {
         data
     };
+    limits.max_input_bytes = data.len().max(limits.max_decompressed_bytes);
     let schematic = from_litematic_bounded(data, &limits)
         .map_err(|error| format!("无法读取 Litematica 文件（GZIP / NBT）。{error}"))?;
     // NBT compounds are unordered. Resolve overlaps consistently by region name.
@@ -454,9 +455,6 @@ fn add_region_blocks(
 }
 
 pub fn decode(data: &[u8], format: StructureFormat, filename: &str) -> Result<Structure, String> {
-    if data.len() > MAX_STRUCTURE_BYTES {
-        return Err("结构文件超过 128 MiB。".into());
-    }
     let mut blocks = HashMap::new();
     let (label, data_version) = match format {
         StructureFormat::Nbt => (None, decode_java(data, &mut blocks)?),

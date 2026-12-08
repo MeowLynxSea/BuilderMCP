@@ -2,12 +2,14 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { JAVA_STRUCTURE_FORMATS } from '../core/scene.ts';
-import type { Project } from '../core/scene.ts';
+import type { Project, BuildScene, Clipboard } from '../core/scene.ts';
 import { packStructure } from '../core/structure-ipc.ts';
+import { decodeNativeProject, encodeNativeProject, NATIVE_PROJECT_FORMAT } from '../core/native-project.ts';
 
 export const desktop = isTauri();
 export const PACK_ARCHIVE_FORMATS = ['zip', 'jar'];
 export const STRUCTURE_FORMATS: string[] = desktop ? [...JAVA_STRUCTURE_FORMATS, 'mcstructure'] : JAVA_STRUCTURE_FORMATS as unknown as string[];
+export const PROJECT_FORMATS = [...STRUCTURE_FORMATS, NATIVE_PROJECT_FORMAT];
 
 /** A resource pack the editor finds on disk. */
 export interface DiskPack {
@@ -22,6 +24,12 @@ export interface OpenedStructure {
   path: string;
   format: string;
   project: Project;
+}
+
+export interface OpenedProject {
+  path: string | null;
+  format: 'builder';
+  scene: BuildScene;
 }
 
 /** A structure file the editor writes. */
@@ -59,6 +67,7 @@ const types: Record<string, string> = {
   litematic: 'Litematica 投影',
   mcstructure: 'Minecraft 基岩版结构',
   png: 'PNG 图片',
+  builder: 'Builder 原生工程',
 };
 
 export function safeFilename(name: string): string {
@@ -81,6 +90,15 @@ export function structureFileInfo(path: string) {
   return { name, format: extension };
 }
 
+export function projectFileInfo(path: string) {
+  if (typeof path !== 'string') throw new Error('请提供工程文件路径。');
+  const { name, extension } = fileInfo(path);
+  if (!PROJECT_FORMATS.includes(extension)) {
+    throw new Error(`请选择 ${PROJECT_FORMATS.map(format => '.' + format).join('、')} 文件。`);
+  }
+  return { name, format: extension };
+}
+
 export async function readBrowserStructureFile(file: File) {
   const { name, format } = structureFileInfo(file.name);
   const { decodeStructure } = await import('../core/structure.ts');
@@ -88,15 +106,33 @@ export async function readBrowserStructureFile(file: File) {
   return { path: null, format, project };
 }
 
+async function* fileChunks(file: File) {
+  const reader = file.stream().getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      yield value;
+    }
+  } finally { await reader.cancel(); reader.releaseLock(); }
+}
+
+export async function readBrowserProjectFile(file: File, clipboard?: Clipboard, blockLimit?: number) {
+  const { format } = projectFileInfo(file.name);
+  if (format !== NATIVE_PROJECT_FORMAT) return readBrowserStructureFile(file);
+  const scene = await decodeNativeProject(fileChunks(file), clipboard, blockLimit);
+  return { path: null, format, scene };
+}
+
 export async function chooseStructureFiles(): Promise<string[] | File[]> {
   if (desktop) {
-    return (await open({ multiple: true, filters: [{ name: 'Minecraft 结构文件', extensions: STRUCTURE_FORMATS }] })) ?? [];
+    return (await open({ multiple: true, filters: [{ name: 'Builder 工程与 Minecraft 结构文件', extensions: PROJECT_FORMATS }] })) ?? [];
   }
   return new Promise<File[]>(resolve => {
     const input = document.createElement('input');
     input.type = 'file';
     input.multiple = true;
-    input.accept = STRUCTURE_FORMATS.map(extension => '.' + extension).join(',');
+    input.accept = PROJECT_FORMATS.map(extension => '.' + extension).join(',');
     input.addEventListener('change', () => resolve([...(input.files as FileList)]));
     input.addEventListener('cancel', () => resolve([]));
     input.click();
@@ -113,8 +149,14 @@ export async function chooseStructureSavePath(name: string, format: string) {
   return path;
 }
 
-function downloadFile(bytes: Uint8Array, name: string, extension: string) {
-  const url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/octet-stream' }));
+export async function chooseProjectSavePath(name: string, format: string) {
+  const path = await chooseSavePath(safeFilename(name), format);
+  if (path && projectFileInfo(path).format !== format) throw new Error('文件扩展名需要与保存格式一致。');
+  return path;
+}
+
+function downloadFile(bytes: Uint8Array | Blob, name: string, extension: string) {
+  const url = URL.createObjectURL(bytes instanceof Blob ? bytes : new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/octet-stream' }));
   const link = document.createElement('a');
   link.href = url;
   link.download = `${name}.${extension}`;
@@ -127,12 +169,51 @@ export async function saveFile(bytes: Uint8Array, name: string, extension: strin
   if (!desktop) return downloadFile(bytes, name, extension);
   const path = await chooseSavePath(name, extension);
   if (!path) return null;
-  await invoke('save_document', { path, data: encodeBase64(bytes) });
+  await writeFile(bytes, path);
   return path;
+}
+
+export async function writeFile(bytes: Uint8Array, path: string) {
+  if (desktop) await invoke('save_document', { path, data: encodeBase64(bytes) });
+  else downloadFile(bytes, safeFilename(fileInfo(path).name), fileInfo(path).extension);
+  return path;
+}
+
+export async function saveNativeProject(scene: BuildScene, path: string | null, overwrite = true) {
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  for (const chunk of encodeNativeProject(scene)) { chunks.push(chunk); bytes += chunk.byteLength; }
+  if (desktop) return saveBinary<SavedStructure>('save_project_file', concat(chunks, bytes), { path, overwrite });
+  const savedPath = downloadFile(new Blob(chunks as Uint8Array<ArrayBuffer>[]), safeFilename(scene.name), NATIVE_PROJECT_FORMAT);
+  return { path: savedPath, format: NATIVE_PROJECT_FORMAT, bytes };
+}
+
+function concat(chunks: Uint8Array[], size: number) {
+  const result = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.byteLength; }
+  return result;
 }
 
 export async function readStructureFile(path: string) {
   return invoke<OpenedStructure>('read_structure_file', { path });
+}
+
+async function* projectChunks(path: string) {
+  let offset = 0;
+  for (;;) {
+    const bytes = new Uint8Array(await invoke<ArrayBuffer>('read_project_chunk', { path, offset }));
+    if (!bytes.length) return;
+    yield bytes;
+    offset += bytes.length;
+  }
+}
+
+export async function readProjectFile(path: string, clipboard?: Clipboard, blockLimit?: number) {
+  const { format } = projectFileInfo(path);
+  if (format !== NATIVE_PROJECT_FORMAT) return readStructureFile(path);
+  const scene = await decodeNativeProject(projectChunks(path), clipboard, blockLimit);
+  return { path, format, scene } satisfies OpenedProject;
 }
 
 export async function saveStructureFile(project: Project, path: string | null, format: string, overwrite: boolean, { preserveOrigin = true }: { preserveOrigin?: boolean } = {}) {

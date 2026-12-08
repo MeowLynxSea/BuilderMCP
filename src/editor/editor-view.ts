@@ -244,7 +244,6 @@ export interface ProjectDialogView {
 /** The dialog that asks whether to save before replacing a project. */
 export interface UnsavedView {
   message: string;
-  chooseFormat: boolean;
 }
 
 /** The progress of a file operation. */

@@ -93,6 +93,8 @@ pub fn run() {
             minecraft_languages::minecraft_translations,
             documents::save_document,
             documents::read_structure_file,
+            documents::read_project_chunk,
+            documents::save_project_file,
             documents::save_structure_file,
             documents::save_replay_file,
             mcp::mcp_ready,

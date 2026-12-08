@@ -699,7 +699,6 @@ dialog.dlg-card > form { display: flex; flex-direction: column; min-height: 0; }
 .dlg-message + .field { margin-top: 12px; }
 .limit-input-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 .limit-input-row .input { text-align: left; }
-#unsaved-format-field { margin-top: 12px; margin-bottom: 0; }
 
 /* 偏好设置：左侧分类导航 + 右侧面板 */
 dialog.st-card { width: min(740px, calc(100vw - 48px)); height: min(560px, 85vh); }

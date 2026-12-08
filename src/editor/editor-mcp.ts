@@ -2,11 +2,10 @@ import { boundsOf, boxBetween, inBox, point, stateKey, stateOf, validateStatePro
 import type { BuildScene, Position } from '../core/scene.ts';
 import { blockEntityOf } from '../core/block-entities.ts';
 import { analyze } from '../bim/analyze.ts';
-import { modelOf, restoreModel, serializeModel } from '../bim/model.ts';
+import { BimModel, modelOf, restoreModel, serializeModel } from '../bim/model.ts';
 import type { Model } from '../bim/types.ts';
 import { planProcedure } from '../bim/procedure.ts';
 import { clearSitePlan, replaceSitePlan, sitePlanOf } from '../bim/site-plan.ts';
-import type { SitePlan } from '../bim/site-plan.ts';
 import { random } from '../bim/math.ts';
 import { OPS, catalog as stepCatalog, section as buildSection, sections as buildSections } from '../bim/ops/index.ts';
 import type { BlockCatalog } from '../packs/resource-pack.ts';
@@ -66,7 +65,6 @@ export interface EditorApi {
   frame(preset: any, projection: any): void;
   capture(width: number, options: any, maxEdge: number): Promise<any>;
   renderBlockStates(states: any[], followCamera: boolean): any;
-  setSitePlan(plan: SitePlan | undefined): void;
   packs(): any[];
   catalog(): BlockCatalog;
   status(message: string): void;
@@ -129,7 +127,6 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
         const regions = [...current];
         regions[index] = args.region;
         const plan = replaceSitePlan(scene, { regions });
-        editor.setSitePlan(plan);
         return { action, region: plan.regions[index], total: plan.regions.length };
       }
       if (action === 'remove') {
@@ -138,17 +135,14 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
         const regions = current.filter(({ id }) => id !== args.id);
         if (regions.length) replaceSitePlan(scene, { regions });
         else clearSitePlan(scene);
-        editor.setSitePlan(sitePlanOf(scene));
         return { action, removed: args.id, total: regions.length };
       }
       if (action === 'set') {
         const plan = replaceSitePlan(scene, args.plan);
-        editor.setSitePlan(plan);
         return { action, total: plan.regions.length, regions: plan.regions };
       }
       if (action === 'clear') {
         clearSitePlan(scene);
-        editor.setSitePlan(undefined);
         return { action, regions: [], total: 0 };
       }
       throw new Error('site_plan action must be list, get, add, update, remove, set or clear.');
@@ -281,12 +275,13 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
         supportPoints = support_points.map(pos => point(pos, 'support_points'));
         if (new Set(supportPoints.map(pos => pos.join(','))).size !== supportPoints.length) throw new Error('support_points must be unique.');
       }
-      const model = modelOf(scene);
+      const model = dry_run ? modelOf(scene) : modelOf(scene).copy();
       const plan = planProcedure(procedure, { model, scene, catalog: editor.catalog(), limits: { steps: buildSteps, blocks: buildBlocks }, only, dryRun: dry_run, supportPoints, sitePlan: sitePlanOf(scene) } as Parameters<typeof planProcedure>[1]);
       if (dry_run) return { ...plan.summary(), blockCount: scene.blocks.size };
       const catalog = editor.catalog();
-      const changes = await scene.setBlocks(plan.entries.map(([x, y, z, state]) => ({ pos: [x, y, z] as Position, state })), state => catalog.state(state));
       plan.commit();
+      const procedures = [...(scene.design.procedures ?? []), structuredClone({ procedure, only })];
+      const changes = await scene.setBlocks(plan.entries.map(([x, y, z, state]) => ({ pos: [x, y, z] as Position, state })), state => catalog.state(state), { ...scene.design, model, procedures });
       return { ...plan.summary(), changes, blockCount: scene.blocks.size };
     },
     analyze: (query, scene, { analyzeCells, analyzeView }) => ({
@@ -311,12 +306,13 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
       const model = modelOf(scene);
       if (action === 'clear') {
         const cleared = model.parts.size;
-        for (const table of [model.levels, model.axes, model.parts, model.claims, model.baseline]) table.clear();
+        scene.setDesign({ ...scene.design, model: new BimModel() });
         return { cleared, parts: [] };
       }
       if (action === 'import') {
-        restoreModel(model, document);
-        return { parts: partIds(model), levels: [...model.levels.keys()], axes: [...model.axes.keys()] };
+        const imported = restoreModel(new BimModel(), document);
+        scene.setDesign({ ...scene.design, model: imported });
+        return { parts: partIds(imported), levels: [...imported.levels.keys()], axes: [...imported.axes.keys()] };
       }
       if (action === 'remove') {
         if (!Array.isArray(parts) || !parts.length || parts.some((id: unknown) => typeof id !== 'string')) throw new Error('remove needs parts, the ids of the parts to take out.');
@@ -327,9 +323,10 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
           return (current ? stateKey(current) : null) !== (state ? stateKey(state) : null);
         }).map(([key, state]) => ({ pos: key.split(',').map(Number), state }));
         const catalog = editor.catalog();
-        const changes = entries.length ? await scene.setBlocks(entries, state => catalog.state(state)) : 0;
-        for (const id of parts) model.release(id);
-        return { removed: parts, changes, parts: partIds(model) };
+        const updated = model.copy();
+        for (const id of parts) updated.release(id);
+        const changes = await scene.setBlocks(entries, state => catalog.state(state), { ...scene.design, model: updated });
+        return { removed: parts, changes, parts: partIds(updated) };
       }
       throw new Error('action must be remove, import or clear.');
     },
@@ -348,7 +345,6 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
     if (['set_blocks', 'fill_box', 'remove_box', 'paste_selection', 'transform_selection', 'mirror_selection', 'array_selection', 'scatter_on_surface', 'build', 'edit_model'].includes(name) || (name === 'site_plan' && !['list', 'get'].includes(sitePlanAction(args)))) {
       const revision = scene.revision;
       const result = await (editor.editScene ? editor.editScene(run) : run());
-      // A dry run, or an edit of the ledger alone, leaves the scene as it is and says nothing.
       if (scene.revision !== revision) editor.status('MCP 修改了场景');
       return result;
     }

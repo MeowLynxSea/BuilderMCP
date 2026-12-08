@@ -29,7 +29,7 @@ export const TOUR_STEPS: TourStep[] = [
     id: 'welcome',
     title: '欢迎使用方块工坊',
     body: '这是一个面向 Minecraft 的三维建筑编辑器。它在你本机跑着一个 MCP 服务，AI 助手能直接读到这个场景，和你一起搭建。',
-    items: ['左边挑方块，中间搭，右边调属性', '全程可撤销，随时能导出成 .nbt 或 .litematic'],
+    items: ['左边挑方块，中间搭，右边调属性', '用 .builder 保存工程和历史，也能导出 Minecraft 结构'],
     placement: 'center',
   },
   {

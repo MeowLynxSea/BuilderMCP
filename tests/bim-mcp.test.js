@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { test } from 'node:test';
+import { decodeNativeProject, encodeNativeProject } from '../src/core/native-project.ts';
 import { editorMcp } from '../src/editor/editor-mcp.ts';
 import specification from '../src/mcp-tools.json' with { type: 'json' };
 import { blockAt, catalog, sceneOf } from './bim-catalog.mjs';
@@ -13,7 +19,7 @@ test('the tools warn that a weighted material mix is drawn per cell', () => {
 
 test('site plans reserve future space, support geometric regions and can be cleared', async () => {
   const scene = sceneOf();
-  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {}, setSitePlan() {} });
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
   await call('site_plan', { action: 'set', plan: { regions: [
     { id: 'road', from: [0, 64, 0], to: [2, 66, 2], rule: 'reserve', allow_parts: ['road'], shape: 'box' },
     { id: 'tower', from: [5, 64, 5], to: [9, 72, 9], rule: 'keep_clear', shape: 'ellipsoid' },
@@ -238,4 +244,94 @@ test('MCP imports ASCII DEM and interpolates contour lines, preserving no-data c
   await assert.rejects(call('build', { procedure: [{ ...grade, to: [1_000_000, 1_000_000] }] }), /columns exceed the limit/);
   await assert.rejects(call('build', { procedure: [{ ...grade, from: [99, 99], to: [99, 99], base: -5 }] }, { buildBlocks: 5 }), /more than 5 blocks/);
   assert.equal(scene.blocks.size, before);
+});
+
+test('native projects reopen the design program, model, site plan, manual blocks and both history stacks', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'builder-native-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, '学校.builder');
+  let scene = sceneOf();
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  await call('set_blocks', { blocks: [{ pos: [-2, 64, 0], state: 'dirt' }] });
+  const plan = { regions: [{ id: 'courtyard', from: [-2, 64, 0], to: [2, 66, 2], rule: 'guide' }] };
+  await call('site_plan', { plan });
+  const slab = id => ({ op: 'fill', id, from: [-2, 64, 0], to: [-1, 64, 0], material: id === 'base' ? 'stone' : 'oak_planks' });
+  const procedure = { seed: 7, templates: { cover: { steps: [slab('top')] } }, steps: [
+    { op: 'levels', levels: { ground: 64 } }, { op: 'grid', x: [-2, 0, 2] }, slab('base'), { use: 'cover' },
+  ] };
+  await call('build', { procedure, dry_run: true });
+  assert.equal(scene.design.procedures?.length ?? 0, 0);
+  await call('build', { procedure });
+  assert.equal((await call('get_model', { part: 'base' })).covered, 2);
+  assert.equal(scene.design.model.baseline.get('-2,64,0').name, 'minecraft:dirt');
+  const pos = [-3, 64, 0];
+  const blockEntity = { lootTable: 'example:chests/treasure', lootTableSeed: '-9223372036854775808' };
+  await scene.setBlocks([{ pos, state: 'chest', blockEntity }, { pos: [-2, 64, 0], state: 'air' }]);
+  scene.select([pos.join(',')]);
+  await scene.fillBox([16, 0, 0], [31, 15, 15], 'glass');
+  await scene.removeBox([16, 0, 0], [31, 15, 15]);
+  assert.equal(await scene.undo(), true);
+  const before = scene.snapshot();
+  const model = await call('get_model', { export: true });
+  const site = await call('site_plan', {});
+  const revisions = [scene.revision, scene.lastRevision];
+  await pipeline(encodeNativeProject(scene), createWriteStream(path));
+  scene = await decodeNativeProject(createReadStream(path, { highWaterMark: 57 }));
+  assert.deepEqual(scene.snapshot(), before);
+  assert.deepEqual(scene.design.procedures.map(run => run.procedure), [procedure]);
+  assert.deepEqual(await call('get_model', { export: true }), model);
+  assert.deepEqual(await call('site_plan', {}), site);
+  assert.deepEqual([...scene.selection], [pos.join(',')]);
+  assert.deepEqual([scene.revision, scene.lastRevision], revisions);
+  assert.equal(await scene.redo(), true);
+  assert.equal(scene.blocks.has('16,0,0'), false);
+  assert.equal(await scene.undo(), true);
+  assert.equal(scene.blocks.get('16,0,0').state.name, 'minecraft:glass');
+  await scene.undo();
+  await scene.undo();
+  assert.equal(scene.blocks.get('-2,64,0').state.name, 'minecraft:oak_planks');
+  assert.equal(scene.blocks.has(pos.join(',')), false);
+  await scene.undo();
+  assert.deepEqual((await call('get_model', {})).parts, []);
+  assert.equal(scene.blocks.get('-2,64,0').state.name, 'minecraft:dirt');
+  assert.equal(scene.design.procedures?.length ?? 0, 0);
+  await scene.undo();
+  assert.equal((await call('site_plan', {})).total, 0);
+  await scene.redo();
+  await scene.redo();
+  await scene.redo();
+  assert.deepEqual(scene.blocks.get(pos.join(',')).blockEntity, blockEntity);
+  assert.deepEqual(await call('get_model', { export: true }), model);
+});
+
+test('native projects stream files beyond 128 MiB and open volumes beyond the edit limit', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'builder-large-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'large.builder');
+  const scene = sceneOf();
+  await scene.fillBox([-200, 0, -250], [199, 499, 249], 'stone');
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const padding = ' '.repeat(60 * 1024);
+  function* paddedRecords() {
+    for (const chunk of encodeNativeProject(scene)) {
+      const lines = decoder.decode(chunk).trimEnd().split('\n');
+      for (const line of lines) yield encoder.encode(line + (line.includes('"type":"section"') && count++ < 2200 ? padding : '') + '\n');
+    }
+  }
+  let count = 0;
+  await pipeline(paddedRecords(), createWriteStream(path));
+  assert.ok((await stat(path)).size > 128 * 1024 ** 2);
+  const loaded = await decodeNativeProject(createReadStream(path, { highWaterMark: 1024 * 1024 }), undefined, 1);
+  assert.equal(loaded.blockLimit, 1);
+  assert.equal(loaded.blocks.size, 100_000_000);
+  assert.deepEqual(loaded.blocks.bounds, scene.blocks.bounds);
+  assert.equal(loaded.blocks.get('-200,499,249').state.name, 'minecraft:stone');
+});
+
+test('native projects reject incomplete files and unsupported versions', async () => {
+  const encoder = new TextEncoder();
+  const text = new TextDecoder().decode([...encodeNativeProject(sceneOf())][0]);
+  await assert.rejects(decodeNativeProject([encoder.encode(text.slice(0, -2))]), /不完整/);
+  await assert.rejects(decodeNativeProject([encoder.encode(text.replace('"version":1', '"version":42'))]), /版本不受支持/);
 });

@@ -2,6 +2,8 @@ import { dataVersionFor } from './minecraft-versions.ts';
 import { blockEntityOf, sameBlockEntity } from './block-entities.ts';
 import { BlockStore } from './block-store.ts';
 import type { SectionChanges } from './block-store.ts';
+import type { BimModel } from '../bim/model.ts';
+import type { SitePlan } from '../bim/site-plan.ts';
 
 export type BlockEntity =
   | { patterns: Array<{ pattern: string; color: string }> }
@@ -22,14 +24,20 @@ interface Mirror { axis?: unknown; plane?: unknown; at?: number; copy?: boolean 
 interface ArraySelection { from: unknown; to: unknown; count?: number; spacing?: number }
 interface ScatterSurface { from: unknown; to: unknown; density: number; sample: () => number; randomRotation?: boolean; minSupport?: number }
 export type BlockChanges = Map<string, { before: Block | null; after: Block | null }>;
-export interface SceneChange { reset?: boolean; selection?: boolean; changes?: BlockChanges; sections?: SectionChanges; side?: 'before' | 'after' }
+export interface SceneDesign {
+  model?: BimModel;
+  sitePlan?: SitePlan;
+  procedures?: readonly { procedure: unknown; only?: string[] }[];
+}
+export interface SceneChange { reset?: boolean; selection?: boolean; changes?: BlockChanges; sections?: SectionChanges; side?: 'before' | 'after'; design?: boolean }
 type Updates = Map<string, Block | null>;
 type MetadataChange = { before: ProjectMetadata; after: ProjectMetadata };
-interface HistoryEntry {
+export interface HistoryEntry {
   updates: Updates;
   sections?: SectionChanges;
   weight?: number;
   metadata?: MetadataChange;
+  design?: { before: SceneDesign; after: SceneDesign };
   beforeSelection: Set<string>;
   afterSelection: Set<string>;
   beforeRevision: number;
@@ -212,7 +220,7 @@ function mirrorState(state: BlockState, axis: number) {
   return stateOf({ name: state.name, properties });
 }
 
-function projectMetadata(name: unknown, dataVersion: unknown): ProjectMetadata {
+export function projectMetadata(name: unknown, dataVersion: unknown): ProjectMetadata {
   if (typeof name !== 'string' || !name.trim() || name.length > 120) throw new Error('项目名称需要 1 至 120 个字符。');
   if (typeof dataVersion !== 'number' || !Number.isInteger(dataVersion) || dataVersion < 1 || dataVersion > 2_147_483_647) throw new Error('DataVersion 必须是正整数。');
   return { name: name.trim(), dataVersion };
@@ -227,6 +235,7 @@ export class BuildScene {
   blocks = new BlockStore();
   selection = new Set<string>();
   listeners = new Set<(change: SceneChange) => void>();
+  design: SceneDesign = {};
   history: HistoryEntry[] = [];
   future: HistoryEntry[] = [];
   revision = 0;
@@ -285,6 +294,7 @@ export class BuildScene {
     this.blocks = loaded;
     Object.assign(this, metadata);
     this.selection = new Set();
+    this.design = {};
     this.history = [];
     this.future = [];
     this.revision = ++this.lastRevision;
@@ -369,9 +379,9 @@ export class BuildScene {
     return step.value;
   }
 
-  setBlocks<T>(entries: Iterable<BlockInput<T> | null>, resolveState?: (state: T) => unknown) { return this.#edit(this.#setBlocks(entries, resolveState)); }
+  setBlocks<T>(entries: Iterable<BlockInput<T> | null>, resolveState?: (state: T) => unknown, design?: SceneDesign) { return this.#edit(this.#setBlocks(entries, resolveState, design)); }
 
-  *#setBlocks<T>(entries: Iterable<BlockInput<T> | null>, resolveState?: (state: T) => unknown): Generator<void, number, unknown> {
+  *#setBlocks<T>(entries: Iterable<BlockInput<T> | null>, resolveState?: (state: T) => unknown, design?: SceneDesign): Generator<void, number, unknown> {
     const updates: Updates = new Map();
     for (const input of entries) {
       yield;
@@ -389,7 +399,12 @@ export class BuildScene {
         : before?.state.name === state.name ? before.blockEntity : undefined;
       updates.set(key, placedBlock(pos, state, entity));
     }
-    return yield* this.#apply(updates, this.selection);
+    return yield* this.#apply(updates, this.selection, design);
+  }
+
+  setDesign(design: SceneDesign) {
+    this.assertIdle();
+    this.#commit(new Map(), new Map(), this.selection, this.blocks.size, undefined, undefined, design);
   }
 
   fillBox(a: unknown, b: unknown, input: unknown, hollow = false, entity?: unknown, maxVolume = MAX_FILL_VOLUME) {
@@ -710,7 +725,7 @@ export class BuildScene {
     }
   }
 
-  *#apply(updates: Updates, selection: Iterable<string>): Generator<void, number, unknown> {
+  *#apply(updates: Updates, selection: Iterable<string>, design?: SceneDesign): Generator<void, number, unknown> {
     let count = this.blocks.size;
     for (const [key, after] of updates) {
       yield;
@@ -719,11 +734,11 @@ export class BuildScene {
       else count += Number(Boolean(after)) - Number(Boolean(before));
     }
     this.#checkBlockCount(count);
-    if (updates.size) {
+    if (updates.size || design) {
       const inverse = updates.size <= MAX_HISTORY_CHANGES ? yield* this.#invert(updates) : null;
       const staged = updates.size >= STAGED_EDIT_SIZE ? yield* this.#stage(updates) : undefined;
       this.#checkBlockCount(count);
-      this.#commit(updates, inverse, selection, count, staged);
+      this.#commit(updates, inverse, selection, count, staged, undefined, design);
     }
     return updates.size;
   }
@@ -759,13 +774,13 @@ export class BuildScene {
     }
   }
 
-  #commit(updates: Updates, inverse: Updates | null, selection: Iterable<string>, afterCount: number, staged?: BlockStore, metadata?: MetadataChange) {
+  #commit(updates: Updates, inverse: Updates | null, selection: Iterable<string>, afterCount: number, staged?: BlockStore, metadata?: MetadataChange, design?: SceneDesign) {
     const revision = ++this.lastRevision;
     const afterSelection = new Set(selection);
     this.future = [];
     if (inverse) {
       this.#pushHistory({
-        updates: inverse, metadata,
+        updates: inverse, metadata, design: design && { before: this.design, after: design },
         beforeSelection: this.selection, afterSelection,
         beforeRevision: this.revision, afterRevision: revision,
         beforeCount: this.blocks.size, afterCount,
@@ -775,18 +790,19 @@ export class BuildScene {
     }
     const changes: BlockChanges = new Map();
     for (const [key, after] of updates) changes.set(key, { before: this.blocks.get(key) ?? null, after });
-    this.#restore(changes, afterSelection, revision, staged, metadata?.after);
+    this.#restore(changes, afterSelection, revision, staged, metadata?.after, design);
   }
 
-  #restore(changes: BlockChanges, keys: Iterable<string>, revision: number, staged?: BlockStore, metadata?: ProjectMetadata) {
+  #restore(changes: BlockChanges, keys: Iterable<string>, revision: number, staged?: BlockStore, metadata?: ProjectMetadata, design?: SceneDesign) {
     if (staged) this.blocks = staged;
     else for (const { before, after } of changes.values()) this.blocks.write((after ?? before)!.pos, after);
     if (metadata) Object.assign(this, metadata);
+    if (design) this.design = design;
     this.revision = revision;
     const selection = new Set<string>();
     for (const key of keys) if (this.blocks.has(key)) selection.add(key);
     this.selection = selection;
-    this.notify({ changes, side: 'after' });
+    this.notify({ changes, side: 'after', design: Boolean(design) });
   }
 
   undo() { return this.#edit(this.#restoreHistory('before')); }
@@ -816,6 +832,7 @@ export class BuildScene {
     const updates: Updates = new Map();
     for (const [key, target] of inverse) {
       const current = this.blocks.get(key) ?? null;
+      if (!current && !target) continue;
       changes.set(key, { before: current, after: target });
       updates.set(key, target);
       nextInverse.set(key, current);
@@ -826,7 +843,7 @@ export class BuildScene {
     from.pop();
     entry.updates = nextInverse;
     to.push(entry);
-    this.#restore(changes, entry[`${side}Selection`], entry[`${side}Revision`], staged, entry.metadata?.[side]);
+    this.#restore(changes, entry[`${side}Selection`], entry[`${side}Revision`], staged, entry.metadata?.[side], entry.design?.[side]);
     return true;
   }
 }

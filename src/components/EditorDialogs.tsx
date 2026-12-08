@@ -55,10 +55,6 @@ export function EditorDialogs() {
         <div className="dlg-header"><h2 id="unsaved-title">有未保存的修改</h2></div>
         <div className="dlg-body">
           <p className="dlg-message" id="unsaved-message">{unsaved?.message}</p>
-          <div className="field" id="unsaved-format-field" hidden={!unsaved?.chooseFormat}>
-            <label htmlFor="unsaved-format">保存格式</label>
-            <select className="select" id="unsaved-format"><option value="litematic">Litematica 投影 (.litematic)</option><option value="nbt">Java 版结构 (.nbt)</option><option value="mcstructure" hidden={!desktop} disabled={!desktop}>基岩版结构 (.mcstructure)</option></select>
-          </div>
         </div>
         <div className="dlg-footer">
           <button className="btn" type="submit" value="cancel" autoFocus>取消</button>

@@ -1,15 +1,15 @@
 use crate::{
     file_io,
-    structures::{self, MAX_STRUCTURE_BYTES, Structure, StructureFormat},
+    structures::{self, Structure, StructureFormat},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
-use tauri::{AppHandle, Manager, ipc::{InvokeBody, Request}};
+use tauri::{AppHandle, Manager, ipc::{InvokeBody, Request, Response}};
 use tauri_plugin_fs::FsExt;
 use uuid::Uuid;
 
@@ -31,6 +31,40 @@ pub struct SavedStructure {
 pub struct SavedReplay {
     path: PathBuf,
     bytes: usize,
+}
+
+#[derive(Serialize)]
+pub struct SavedProject {
+    path: PathBuf,
+    format: &'static str,
+    bytes: usize,
+}
+
+fn project_path(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() { return Err("Provide an absolute .builder path.".into()); }
+    if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("builder")) {
+        return Err("Choose a .builder project file.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn read_project_chunk(path: PathBuf, offset: u64) -> Result<Response, String> {
+    project_path(&path)?;
+    file_io(move || read_project_bytes(&path, offset).map(Response::new)).await
+}
+
+fn read_project_bytes(path: &Path, offset: u64) -> Result<Vec<u8>, String> {
+    const CHUNK_BYTES: u64 = 1024 * 1024;
+    let mut file = File::open(path).map_err(|error| error.to_string())?;
+    let metadata = file.metadata().map_err(|error| error.to_string())?;
+    if !metadata.is_file() || offset > metadata.len() {
+        return Err("The project file is invalid or changed during loading.".into());
+    }
+    let mut bytes = Vec::with_capacity((metadata.len() - offset).min(CHUNK_BYTES) as usize);
+    file.seek(SeekFrom::Start(offset)).and_then(|_| file.take(CHUNK_BYTES).read_to_end(&mut bytes))
+        .map_err(|error| error.to_string())?;
+    Ok(bytes)
 }
 
 fn structure_format(path: &Path) -> Result<StructureFormat, String> {
@@ -87,20 +121,12 @@ pub async fn save_document(app: AppHandle, path: PathBuf, data: String) -> Resul
 pub async fn read_structure_file(path: PathBuf) -> Result<OpenedStructure, String> {
     let format = structure_format(&path)?;
     file_io(move || {
-        let metadata = fs::metadata(&path).map_err(|error| error.to_string())?;
-        if !metadata.is_file() {
+        let mut file = File::open(&path).map_err(|error| error.to_string())?;
+        if !file.metadata().map_err(|error| error.to_string())?.is_file() {
             return Err("The structure path must point to a file.".into());
         }
-        if metadata.len() > MAX_STRUCTURE_BYTES as u64 {
-            return Err("The structure file exceeds 128 MiB.".into());
-        }
         let mut bytes = Vec::new();
-        File::open(&path)
-            .and_then(|file| {
-                file.take(MAX_STRUCTURE_BYTES as u64 + 1)
-                    .read_to_end(&mut bytes)
-            })
-            .map_err(|error| error.to_string())?;
+        file.read_to_end(&mut bytes).map_err(|error| error.to_string())?;
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let project = structures::decode(&bytes, format, &name)?;
         Ok(OpenedStructure {
@@ -125,6 +151,32 @@ struct StructureSaveOptions {
 struct ReplaySaveOptions {
     path: Option<PathBuf>,
     overwrite: bool,
+}
+
+#[derive(Deserialize)]
+struct ProjectSaveOptions {
+    path: Option<PathBuf>,
+    overwrite: bool,
+}
+
+#[tauri::command]
+pub async fn save_project_file(app: AppHandle, request: Request<'_>) -> Result<SavedProject, String> {
+    let (ProjectSaveOptions { path, overwrite }, bytes) = binary_save_request(request)?;
+    let generate_path = path.is_none();
+    let path = match path {
+        Some(path) => path,
+        None => app.path().app_data_dir().map_err(|error| error.to_string())?
+            .join("exports").join(format!("build-{}.builder", Uuid::new_v4())),
+    };
+    project_path(&path)?;
+    file_io(move || {
+        if bytes.is_empty() { return Err("The project file is empty.".into()); }
+        if generate_path {
+            fs::create_dir_all(path.parent().ok_or("Invalid save path.")?).map_err(|error| error.to_string())?;
+        }
+        write_document(&path, &bytes, overwrite && !generate_path)?;
+        Ok(SavedProject { path, format: "builder", bytes: bytes.len() })
+    }).await
 }
 
 fn binary_save_request<T: DeserializeOwned>(request: Request<'_>) -> Result<(T, Vec<u8>), String> {

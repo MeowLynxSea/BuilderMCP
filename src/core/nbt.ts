@@ -125,7 +125,6 @@ class NbtReader {
 }
 
 async function expandNbt(bytes: Uint8Array<ArrayBuffer>) {
-  if (bytes.length > MAX_BYTES) throw new Error('结构文件超过 128 MiB。');
   if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
   const chunks = [];
   let size = 0;

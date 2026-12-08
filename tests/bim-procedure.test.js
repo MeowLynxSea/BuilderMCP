@@ -209,7 +209,7 @@ test('a model survives a round trip through the document get_model exports, and 
   // A scene loaded over drops its model with its blocks.
   const loaded = sceneOf();
   const before = modelOf(loaded);
-  loaded.notify({ reset: true });
+  loaded.load(loaded.snapshot());
   assert.notEqual(modelOf(loaded), before);
 });
 

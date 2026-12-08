@@ -13,9 +13,9 @@ import { apply as applyAppearance, subscribe as subscribeAppearance } from './ap
 import { bindDialogs, closeDialog, openDialog, runningTask, toast } from '../ui/ui.ts';
 import { blockEntityKind, defaultJigsaw } from '../core/block-entities.ts';
 import {
-  chooseStructureFiles, chooseStructureSavePath, configureMcp, connectMcp, decodeBase64, desktop, fileInfo,
-  minecraftTranslations, PACK_ARCHIVE_FORMATS, packsOnDisk, readBrowserStructureFile, readStructureFile, safeFilename,
-  saveFile, saveReplayFile, saveStructureFile, structureFileInfo, STRUCTURE_FORMATS,
+  chooseStructureFiles, chooseStructureSavePath, chooseProjectSavePath, configureMcp, connectMcp, decodeBase64, desktop, fileInfo,
+  minecraftTranslations, PACK_ARCHIVE_FORMATS, packsOnDisk, readBrowserProjectFile, readProjectFile, safeFilename,
+  saveFile, saveNativeProject, saveReplayFile, saveStructureFile, projectFileInfo, PROJECT_FORMATS,
 } from './desktop.ts';
 import type { McpStatus } from './desktop.ts';
 import { editorMcp } from './editor-mcp.ts';
@@ -854,8 +854,7 @@ async function withFileProgress<T>(title: string, action: (report: (name: string
 
 function chooseUnsavedAction(operation: string, project: ProjectTab) {
   headerMenus.close();
-  flushSync(() => unsavedView.set({ message: `在${operation}前保存「${project.scene.name}」的修改？`, chooseFormat: !project.file?.format }));
-  byId<HTMLSelectElement>('unsaved-format').value = 'litematic';
+  flushSync(() => unsavedView.set({ message: `在${operation}前保存「${project.scene.name}」的修改？` }));
   unsavedDialog.returnValue = 'cancel';
   openDialog(unsavedDialog);
   return new Promise<string>(resolve => {
@@ -867,8 +866,7 @@ async function confirmProjectClose(operation: string, project: ProjectTab) {
   if (!isProjectDirty(project)) return true;
   const choice = await chooseUnsavedAction(operation, project);
   if (choice !== 'save') return choice === 'discard';
-  const format = project.file?.format ? undefined : byId<HTMLSelectElement>('unsaved-format').value;
-  if (!await saveCurrentProject(format, project)) return false;
+  if (!await saveCurrentProject(project)) return false;
   if (isProjectDirty(project)) throw new Error('保存期间又有修改，请再保存一次。');
   return true;
 }
@@ -981,7 +979,10 @@ if (desktop) {
 
 function observeScene() {
   unobserveScene?.();
+  let plan = sitePlanOf(build);
   unobserveScene = build.onChange(change => {
+    const nextPlan = sitePlanOf(build);
+    if (plan !== nextPlan) updateSitePlanOverlay(plan = nextPlan);
     recordSceneChange(change);
     updateScene(change);
   });
@@ -1050,9 +1051,10 @@ function newProject(name?: string, dataVersion = newProjectDataVersion(), replac
 async function readProjectTab(source: string | File, report: (name: string, stage: string) => Promise<void>, position = '') {
   const path = typeof source === 'string' ? source : null;
   const filename = path === null ? (source as File).name : fileInfo(path).filename;
-  await report(filename, `读取结构${position}`);
-  const file = await (path === null ? readBrowserStructureFile(source as File) : readStructureFile(path));
+  await report(filename, `读取工程${position}`);
+  const file = await (path === null ? readBrowserProjectFile(source as File, projectClipboard, appSettings.blockLimit) : readProjectFile(path, projectClipboard, appSettings.blockLimit));
   await report(filename, `载入方块${position}`);
+  if ('scene' in file) return { scene: file.scene, file: { path: file.path, format: file.format }, placeholder: false, savedRevision: file.scene.revision };
   return createProjectTab(file.project, { path: file.path, format: file.format });
 }
 
@@ -1100,7 +1102,7 @@ function openEditorProjects(choose: () => (string | File)[] | Promise<(string | 
 function openMcpProject({ path, paths, discard_unsaved }: { path?: string; paths?: string[]; discard_unsaved?: unknown }) {
   return projectAction(async () => {
     if (paths !== undefined) return openProjectTabs(paths);
-    structureFileInfo(path!);
+    projectFileInfo(path!);
     if (discard_unsaved !== undefined && typeof discard_unsaved !== 'boolean') throw new Error('discard_unsaved must be a boolean.');
     return withFileProgress('正在打开项目', async report => {
       const filename = fileInfo(path!).filename;
@@ -1127,7 +1129,7 @@ function requireUnusedSavePath(path: string | null, project: ProjectTab) {
 }
 
 function writeStructure(scene: BuildScene, path: string | null, format: string, overwrite: boolean, { preserveOrigin = true }: { preserveOrigin?: boolean } = {}) {
-  return withFileProgress(preserveOrigin ? '正在保存项目' : '正在导出结构', async report => {
+  return withFileProgress('正在导出结构', async report => {
     const filename = path ? fileInfo(path).filename : `${safeFilename(scene.name)}.${format}`;
     await report(filename, '编码并写入文件');
     if (!preserveOrigin && !scene.blocks.size) throw new Error('Place blocks in the scene before exporting.');
@@ -1138,51 +1140,61 @@ function writeStructure(scene: BuildScene, path: string | null, format: string, 
   });
 }
 
-async function writeProject(project: ProjectTab, path: string | null, format: string, overwrite: boolean) {
-  const { saved, revision, blockCount } = await writeStructure(project.scene, path, format, overwrite);
-  project.file = { path: desktop ? saved.path : null, format: saved.format };
-  project.savedRevision = revision;
-  if (project === activeProject) updateScene();
-  else renderProjectTabs();
-  toast('已保存 .' + saved.format);
-  return { ...saved, blockCount };
+function writeProject(project: ProjectTab, path: string | null, overwrite: boolean) {
+  return withFileProgress('正在保存项目', async report => {
+    const { scene } = project;
+    await report(path ? fileInfo(path).filename : `${safeFilename(scene.name)}.builder`, '编码并写入文件');
+    const revision = scene.revision;
+    const blockCount = scene.blocks.size;
+    const saved = await saveNativeProject(scene, path, overwrite);
+    project.file = { path: desktop ? saved.path : null, format: saved.format };
+    project.savedRevision = revision;
+    if (project === activeProject) updateScene();
+    else renderProjectTabs();
+    toast('已保存 .builder');
+    return { ...saved, blockCount };
+  });
 }
 
-async function saveCurrentProject(asFormat?: string, project: ProjectTab = activeProject) {
-  const format = asFormat ?? project.file?.format;
-  if (!format) {
-    headerMenus.open(byId<HTMLButtonElement>('export-menu-button'));
-    return null;
-  }
+async function saveCurrentProject(project: ProjectTab = activeProject) {
   headerMenus.close();
-  let path = asFormat ? null : project.file!.path;
+  let path = project.file?.format === 'builder' ? project.file.path : null;
   if (desktop && !path) {
-    path = await chooseStructureSavePath(project.scene.name, format);
+    path = await chooseProjectSavePath(project.scene.name, 'builder');
     if (!path) return null;
-    requireUnusedSavePath(path, project);
   }
-  return writeProject(project, path, format, true);
+  requireUnusedSavePath(path, project);
+  return writeProject(project, path, true);
 }
 
-function saveProject(asFormat?: string) {
-  return projectAction(() => saveCurrentProject(asFormat));
+function exportCurrentStructure(format: string) {
+  return projectAction(async () => {
+    headerMenus.close();
+    const path = desktop ? await chooseStructureSavePath(build.name, format) : null;
+    if (desktop && !path) return;
+    requireUnusedSavePath(path, activeProject);
+    await writeStructure(build, path, format, true);
+    toast('已导出 .' + format);
+  });
 }
 
 function saveMcpProject({ path, format, overwrite }: { path?: string; format?: string; overwrite?: unknown }) {
-  return projectAction(() => {
+  return projectAction(async () => {
     const { file } = activeProject;
-    const explicitFile = path === undefined ? null : structureFileInfo(path);
-    if (format !== undefined && !STRUCTURE_FORMATS.includes(format)) throw new Error(`Choose a format from ${STRUCTURE_FORMATS.join(', ')}.`);
+    const explicitFile = path === undefined ? null : projectFileInfo(path);
+    if (format !== undefined && !PROJECT_FORMATS.includes(format)) throw new Error(`Choose a format from ${PROJECT_FORMATS.join(', ')}.`);
     if (overwrite !== undefined && typeof overwrite !== 'boolean') throw new Error('overwrite must be a boolean.');
-    const selectedFormat = format ?? explicitFile?.format ?? file?.format ?? 'litematic';
+    const selectedFormat = format ?? explicitFile?.format ?? 'builder';
     if (explicitFile && explicitFile.format !== selectedFormat) {
-      throw new Error('The file extension must match the selected structure format.');
+      throw new Error('The file extension must match the selected project format.');
     }
-    const currentPath = file?.format === selectedFormat ? file.path : null;
+    const currentPath = selectedFormat === 'builder' && file?.format === 'builder' ? file.path : null;
     const target = path ?? currentPath;
     const replace = overwrite ?? (path === undefined && Boolean(target));
     requireUnusedSavePath(target, activeProject);
-    return writeProject(activeProject, target, selectedFormat, replace);
+    if (selectedFormat === 'builder') return writeProject(activeProject, target, replace);
+    const { saved, blockCount } = await writeStructure(build, path ?? null, selectedFormat, overwrite ?? false);
+    return { ...saved, blockCount };
   });
 }
 
@@ -1508,7 +1520,7 @@ async function openDroppedFiles(files: (string | File)[]) {
   const unsupported: string[] = [];
   for (const file of files) {
     const { filename, extension } = fileInfo(desktop ? file as string : (file as File).name);
-    if (STRUCTURE_FORMATS.includes(extension)) structures.push(file);
+    if (PROJECT_FORMATS.includes(extension)) structures.push(file);
     else if (desktop && PACK_ARCHIVE_FORMATS.includes(extension)) archives.push(file);
     else unsupported.push(filename);
   }
@@ -1518,14 +1530,14 @@ async function openDroppedFiles(files: (string | File)[]) {
     closeDialog(byId<HTMLDialogElement>('project-dialog'));
   }
   if (unsupported.length) {
-    const formats = desktop ? '支持 ZIP、JAR、NBT 和 Litematic。' : '桌面应用可打开 MCStructure 和导入资源包。';
+    const formats = desktop ? '支持 Builder 工程、ZIP、JAR、NBT、Litematic 和 MCStructure。' : '支持 Builder 工程、NBT 和 Litematic。';
     handleError(new Error(`无法处理 ${unsupported.join('、')}。${formats}`));
   }
 }
 
 async function registerFileDrop() {
   const hint = byId<PopoverElement>('file-drop-hint');
-  const formats = STRUCTURE_FORMATS.map(format => '.' + format).join(' / ');
+  const formats = PROJECT_FORMATS.map(format => '.' + format).join(' / ');
   byId('file-drop-formats').textContent = desktop ? '.zip / .jar · ' + formats : formats;
   let queue: Promise<unknown> = Promise.resolve();
   const drop = (files: (string | File)[]) => {
@@ -1588,13 +1600,13 @@ bindDialogs();
 
 setAction('project-new', () => projectAction(() => newProject()));
 setAction('project-open', () => openEditorProjects(chooseStructureFiles));
-setAction('project-save', () => saveProject());
+setAction('project-save', () => projectAction(() => saveCurrentProject()));
 setAction('project-close', () => closeProjectTab(activeProject));
 setAction('project-settings', projectSettings);
 setAction('app-settings', category => showPreferences(category));
 setAction('scene-settings', projectSettings);
 setAction('search-blocks', () => paletteSearch.focus());
-setAction('export', format => saveProject(format));
+setAction('export', exportCurrentStructure);
 setAction('paste-selection', () => toggleTool('paste'));
 document.addEventListener('click', event => {
   const target = event.target as Node;
@@ -1853,7 +1865,6 @@ if (desktop) {
         if (!viewport) throw new Error('The viewport is unavailable.');
         return modelPreview.renderBlockStates(catalog, states, viewport.blockPreviewCamera(followCamera));
       },
-      setSitePlan: updateSitePlanOverlay,
       packs: () => [...packs.values()].map(({ id, name, kind, data }) => ({ id, name, kind, loaded: Boolean(data) })),
       catalog: () => catalog,
       status,

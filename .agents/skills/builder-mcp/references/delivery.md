@@ -2,12 +2,12 @@
 
 ## 保存项目
 
-`save_project` 直接写文件，不弹文件选择框。
+`save_project` 默认写 `.builder` 原生工程，不弹文件选择框。工程包含设计程序、BIM 部件台账、总图、体素与手工修改，以及已有的撤销/重做历史；用 `open_project` 恢复。
 
 | 参数 | 说明 |
 |---|---|
-| `path` | 运行 Builder MCP 的机器上的**绝对路径**。扩展名决定格式（`.nbt` / `.litematic` / `.mcstructure`）。省略时：当前活动文件格式匹配就回写它，否则在应用的 `exports` 目录新建，默认 `.litematic` |
-| `format` | 省略时按路径扩展名 → 当前项目格式 → `.litematic` |
+| `path` | 运行 Builder MCP 的机器上的**绝对路径**。默认使用 `.builder`。省略时：回写当前 `.builder` 工程，否则在应用的 `exports` 目录新建 |
+| `format` | 省略时按路径扩展名；无路径时为 `builder`。显式指定 `.nbt` / `.litematic` / `.mcstructure` 仅写结构副本，不标记工程已保存 |
 | `overwrite` | 替换已存在的目标文件。省略 `path` 回写活动文件时默认 `true`；显式给 `path` 时默认 `false` |
 
 返回里有 `path`、`format`、`bytes` 和方块数。**把实际输出的绝对路径交给用户**，不要只说"已保存"。

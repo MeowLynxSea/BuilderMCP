@@ -19,8 +19,7 @@ interface Region {
 }
 export interface SitePlan { regions: Region[] }
 
-const plans = new WeakMap<BuildScene, SitePlan>();
-export const sitePlanOf = (scene: BuildScene) => plans.get(scene);
+export const sitePlanOf = (scene: BuildScene) => scene.design.sitePlan;
 
 function record(value: unknown, fields: string[], label: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !fields.includes(key))) {
@@ -29,7 +28,7 @@ function record(value: unknown, fields: string[], label: string): Record<string,
   return value as Record<string, unknown>;
 }
 
-export function replaceSitePlan(scene: BuildScene, input: unknown) {
+export function parseSitePlan(input: unknown) {
   const { regions } = record(input, ['regions'], 'site plan');
   if (!Array.isArray(regions) || !regions.length || regions.length > MAX_REGIONS) throw new Error(`site plan needs 1–${MAX_REGIONS} regions.`);
   const ids = new Set<string>();
@@ -59,11 +58,18 @@ export function replaceSitePlan(scene: BuildScene, input: unknown) {
       throw new Error(`Reserve regions "${other.id}" and "${region.id}" overlap with no shared build step id. Separate their volumes or name a shared part for the intersection.`);
     }
   }
-  plans.set(scene, plan);
   return plan;
 }
 
-export const clearSitePlan = (scene: BuildScene) => plans.delete(scene);
+export function replaceSitePlan(scene: BuildScene, input: unknown) {
+  const plan = parseSitePlan(input);
+  scene.setDesign({ ...scene.design, sitePlan: plan });
+  return plan;
+}
+
+export function clearSitePlan(scene: BuildScene) {
+  if (scene.design.sitePlan) scene.setDesign({ ...scene.design, sitePlan: undefined });
+}
 
 export function spaceCheck(plan: SitePlan, scene: BuildScene) {
   const regions = plan.regions.filter(({ rule }) => rule !== 'guide').map(({ id, from: min, to: max, rule, shape, allow_parts }) => ({

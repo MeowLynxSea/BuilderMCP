@@ -69,20 +69,20 @@
       } }
     },
     {
-      "name": "open_project", "description": "Open one structure as the active project using path, or open structures in separate tabs using paths. A path that is already open activates that tab. Batch mode returns projects, failed files with errors, and the active project. Supports .nbt, .litematic and desktop .mcstructure.",
+      "name": "open_project", "description": "Open one project using path, or open projects in separate tabs using paths. A path that is already open activates that tab. Batch mode returns projects, failed files with errors, and the active project. Restores the complete BIM project from .builder; also imports .nbt, .litematic and desktop .mcstructure.",
       "annotations": { "destructiveHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "oneOf": [{ "required": ["path"] }, { "required": ["paths"] }], "additionalProperties": false, "properties": {
         "path": { "type": "string", "minLength": 1, "description": "Absolute file path on the machine running Builder MCP." },
-        "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "Absolute structure paths to open in tabs. The first successful file becomes active." },
+        "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "Absolute project or structure paths to open in tabs. The first successful file becomes active." },
         "discard_unsaved": { "$ref": "#/$defs/discard", "description": "Applies when replacing the active project in single-path mode. Set true to reload its file from disk if the path is already active." }
       } }
     },
     {
-      "name": "save_project", "description": "Save the active project as .nbt, .litematic or Bedrock .mcstructure without showing a file picker. With no path, update the active file when its format matches, or create a file in the app's exports directory. Returns the saved path, format, byte size and block count.",
+      "name": "save_project", "description": "Save the active project as .builder without a file picker. With no path, update its .builder file or create one in the app's exports directory. An explicitly requested structure format writes a copy, not a project save. Returns the saved path, format, byte size and block count.",
       "annotations": { "destructiveHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "path": { "type": "string", "minLength": 1, "description": "Absolute destination path on the machine running Builder MCP. Its extension selects the default format." },
-        "format": { "$ref": "#/$defs/format", "description": "Defaults to the path's format, then the active format, then litematic." },
+        "format": { "enum": ["builder", "nbt", "litematic", "mcstructure"], "description": "Defaults to the destination extension, or builder when no path is specified." },
         "overwrite": { "type": "boolean", "description": "Replace an existing destination. Defaults to true when saving back to the active file with no path, and false for an explicit path." }
       } }
     },

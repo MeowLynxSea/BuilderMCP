@@ -82,6 +82,16 @@ export class BimModel implements Model {
   claims = new Map<string, string[]>();
   baseline = new Map<string, BlockState | null>();
 
+  copy() {
+    const model = new BimModel();
+    model.levels = new Map(this.levels);
+    model.axes = new Map(this.axes);
+    model.parts = new Map(this.parts);
+    model.claims = new Map([...this.claims].map(([key, stack]) => [key, [...stack]]));
+    model.baseline = new Map(this.baseline);
+    return model;
+  }
+
   /**
    * What the cells of the given parts should hold once those parts are gone,
    * worked out without touching the ledger: the part beneath, or the original
@@ -188,22 +198,8 @@ export class BimModel implements Model {
   }
 }
 
-const models = new WeakMap<BuildScene, BimModel>();
-
-/** The model of a scene, created on first use and dropped when the scene is loaded anew. */
 export function modelOf(scene: BuildScene): BimModel {
-  let model = models.get(scene);
-  if (!model) {
-    model = new BimModel();
-    models.set(scene, model);
-    if (typeof scene.onChange === 'function') scene.onChange(change => { if (change.reset) models.delete(scene); });
-  }
-  return model;
-}
-
-/** Drops the model of a scene once its blocks are replaced wholesale, as when a project loads. */
-export function forgetModel(scene: BuildScene) {
-  models.delete(scene);
+  return scene.design.model ??= new BimModel();
 }
 
 /** The model as it is written to disk. */
@@ -219,7 +215,7 @@ export function serializeModel(model: Model) {
   };
 }
 
-export function restoreModel(model: Model, data: unknown) {
+export function restoreModel<T extends Model>(model: T, data: unknown) {
   const fail = notAModel;
   const list = (value: unknown): any[] => (value === undefined ? [] : Array.isArray(value) ? value : fail());
   const document: any = data && typeof data === 'object' ? data : fail();
@@ -232,6 +228,8 @@ export function restoreModel(model: Model, data: unknown) {
   model.claims = new Map();
   for (const saved of list(document.parts)) {
     if (typeof saved?.id !== 'string' || !Array.isArray(saved.palette) || !Array.isArray(saved.cells) || !Array.isArray(saved.indices) || saved.cells.length % 3 || saved.indices.length * 3 !== saved.cells.length) fail();
+    if (model.parts.has(saved.id) || saved.cells.some((n: number) => !Number.isInteger(n) || n < -2147483648 || n > 2147483647) ||
+      saved.indices.some((n: number) => !Number.isInteger(n) || n < 0 || n >= saved.palette.length)) fail();
     const palette: (BlockState | null)[] = [];
     const codes = new Map<string, number>();
     const cells = Int32Array.from(saved.cells);

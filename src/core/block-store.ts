@@ -128,8 +128,10 @@ export class BlockStore {
     return id;
   }
 
+  emptyCopy() { return new BlockStore(this.palette); }
+
   copy() {
-    const copy = new BlockStore(this.palette);
+    const copy = this.emptyCopy();
     copy.#sections = new Map(this.#sections);
     copy.#size = this.#size;
     for (const section of copy.#sections.values()) section.shared = true;
@@ -167,8 +169,7 @@ export class BlockStore {
     return block;
   }
 
-  cuboid(key: string, origin = chunkOrigin(key)) {
-    const section = this.#sections.get(key);
+  cuboid(key: string, origin = chunkOrigin(key), section = this.#sections.get(key)) {
     if (!section || section.entities?.size) return undefined;
     if (section.uniform) return { state: this.palette.states[section.uniform - 1], min: origin, max: origin.map(n => n + CHUNK_SIZE) };
     if (section.cuboid) {
@@ -260,8 +261,7 @@ export class BlockStore {
     return { section: section?.size ? section : undefined, changed };
   }
 
-  *sectionValues(key: string, boundary = false) {
-    const section = this.#sections.get(key);
+  *sectionValues(key: string, boundary = false, section = this.#sections.get(key)) {
     if (!section) return;
     const origin = chunkOrigin(key);
     for (const index of section.indices()) {
