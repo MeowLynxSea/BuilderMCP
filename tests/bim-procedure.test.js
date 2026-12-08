@@ -405,6 +405,38 @@ test('an opening is cut through existing blocks on the spot named, whatever its 
   assert.deepEqual([properties(doors, 0, 0, 4).half, properties(doors, 0, 1, 4).half, properties(doors, 0, 0, 4).facing, properties(doors, 0, 1, 4).hinge, properties(doors, 0, 1, 5).hinge], ['lower', 'upper', 'east', 'left', 'right']);
 });
 
+test('a surface height expression works in world x and z, with u and v counted from at', async () => {
+  const tops = (scene, xs, z) => xs.map(x => {
+    let top = -Infinity;
+    for (const [key] of scene.blocks) {
+      const [bx, by, bz] = key.split(',').map(Number);
+      if (bx === x && bz === z) top = Math.max(top, by);
+    }
+    return top;
+  });
+  // A ramp in u rises the same way wherever the surface stands, so u counts from at and not from the world.
+  const near = sceneOf();
+  await build(near, { steps: [{ op: 'surface', at: [10, 60, 10], size: [4, 4], height: '= u * 3', material: 'stone' }] });
+  const far = sceneOf();
+  await build(far, { steps: [{ op: 'surface', at: [1000, 60, 1000], size: [4, 4], height: '= u * 3', material: 'stone' }] });
+  const shapeOf = (scene, at) => [...scene.blocks.values()]
+    .map(block => [block.pos[0] - at[0], block.pos[1] - at[1], block.pos[2] - at[2]])
+    .sort((left, right) => left[1] - right[1] || left[0] - right[0] || left[2] - right[2]);
+  assert.deepEqual(shapeOf(far, [1000, 60, 1000]), shapeOf(near, [10, 60, 10]));
+  // u is 0 at at and grows by 1/size[0] a cell, so the ramp climbs a row a cell along +x.
+  assert.deepEqual(tops(near, [11, 12, 13], 10), [60, 61, 62]);
+  // x is a world coordinate: the same expression at another place gives another height.
+  const world = sceneOf();
+  await build(world, { steps: [{ op: 'surface', at: [200, 60, 200], size: [4, 4], height: '= x', material: 'stone' }] });
+  assert.deepEqual(tops(world, [200, 201, 202, 203], 200), [260, 261, 262, 263]);
+  // The height is relative to the Y of at, not an absolute Y.
+  const relative = sceneOf();
+  await build(relative, { steps: [{ op: 'surface', at: [0, 60, 0], size: [4, 4], height: '= 5 + u * 4', material: 'stone' }] });
+  assert.deepEqual(tops(relative, [0, 1, 2, 3], 0), [65, 66, 67, 68]);
+  // A surface height expression with no name in it says which names it knows.
+  assert.throws(() => plan(sceneOf(), { steps: [{ op: 'surface', at: [0, 0, 0], size: [4, 4], height: '= w', material: 'stone' }] }), /Unknown name "w"/);
+});
+
 test('every build step runs', async () => {
   const procedures = {
     levels: [{ op: 'levels', levels: { a: 1, b: '= @level:a + 3' }, replace: true }],

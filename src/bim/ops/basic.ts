@@ -73,7 +73,7 @@ const terrain: Step = {
     from: { type: 'plan2', required: true, description: 'Corner cell [x, z].' },
     to: { type: 'plan2', required: true, description: 'Opposite corner cell [x, z].' },
     y: { ...LEVEL, default: VANILLA_SURFACE_Y, description: 'Mean surface Y (default 63, vanilla Overworld surface above sea level 62). The expression and the noise count from it.' },
-    height: { type: 'string', raw: true, description: 'Expression for the surface Y in x, z, u, v and y, before the noise: "= y + 4 * v * v".' },
+    height: { type: 'string', raw: true, description: 'Expression for the surface Y, worked out in world x and z, in u and v (counted from 0 at the from/to corner across the region) and in y (the base Y), before the noise: "= y + 4 * v * v". The result is an absolute Y.' },
     noise: { type: 'any', description: 'Relief around it: { amplitude, scale, octaves }. true for amplitude 6 over 24 cells with 4 octaves.' },
     thickness: { type: 'integer', default: 6, description: 'Rows of ground written under the surface. Nothing below them is touched.' },
     layers: { type: 'any', description: '{ surface, filler, deep, filler_depth }. Defaults: grass_block over 3 rows of dirt over stone. Each layer takes a material or a mix; a mix is drawn per cell, so a mixed ground comes out speckled.' },

@@ -19,6 +19,7 @@
 | `build` 报超出步数/写入预算 | 一次展开太大 | 拆成多次 `build`；预算由用户设置决定 |
 | `build` 报 `Unknown build step` | op 名拼错或不存在 | 用 `list_build_steps {"op":"…"}` 查全名，29 个步骤见 `step-library.md` |
 | 变量/模板参数不生效 | 变量要写在表达式里 | 写成 `"= i"` 或 `"{{i}}"`；`@` 开头只给 `@level:`/`@grid:`/`@part.` 用 |
+| `surface` 的高度表达式冲到天上（比如坡道到了 Y=33） | 以为表达式里的 `x`, `z` 是相对 `at` 的局部坐标 | 它们是**世界坐标**；相对位置用归一化的 `u`, `v`（`"= 6 * u"` 沿 +x 起坡）。详见 `step-library.md` 的「高度表达式的坐标系」 |
 | 建筑悬空 | 没做接地检查 | `build` 加 `dry_run` 看 `terrain.unsupported`/`maxGap`；用 `support_points` 指定真实接地点；或 `grade_site` 整平 |
 | `array_selection` / `mirror_selection` 整批被拒 | 与既有方块重叠 | 改 `from`/`to` 或先 `remove_box` 清出位置——**不会部分放置** |
 | `scatter_on_surface` 跳过了很多件 | 接地比例不足 | 调小 `min_support`，或先整平地形；看返回里的 `skippedUnsupported` |
