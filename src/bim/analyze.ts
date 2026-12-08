@@ -48,28 +48,46 @@ function fail(message: string): never {
 /** One character for each block, the same across a build. Stairs, slabs and doors say which way they face. */
 function marks(): (state: BlockState | null) => string {
   const plain = new Map<string, string>();
+  const cache = new WeakMap<BlockState, string>();
   const used = new Set<string>([...Object.values(PLAIN), 'D', 'd', '-', '_', '=', 'x', 'X', 'S', ...Object.values(STRAIGHT.facing), ...Object.values(STRAIGHT.upper)]);
   return (state: BlockState | null): string => {
     if (!state) return '.';
+    const cached = cache.get(state);
+    if (cached !== undefined) return cached;
     const properties = state.properties ?? {};
     const family = FAMILIES.find(([pattern]) => pattern.test(state.name))?.[1];
+    let result: string;
     if (family === 'stairs') {
-      if (properties.shape && properties.shape !== 'straight') return properties.shape.startsWith('inner') ? 'x' : 'X';
-      return (properties.half === 'top' ? STRAIGHT.upper : STRAIGHT.facing)[properties.facing] ?? 'S';
+      if (properties.shape && properties.shape !== 'straight') result = properties.shape.startsWith('inner') ? 'x' : 'X';
+      else result = (properties.half === 'top' ? STRAIGHT.upper : STRAIGHT.facing)[properties.facing] ?? 'S';
+    } else if (family === 'slab') result = ({ bottom: '-', top: '_', double: '=' } as Record<string, string>)[properties.type] ?? '=';
+    else if (family === 'door') result = properties.half === 'upper' ? 'd' : 'D';
+    else if (family) result = PLAIN[family];
+    else {
+      const mark = plain.get(state.name);
+      if (mark !== undefined) result = mark;
+      else {
+        const chosen = [...POOL].find(candidate => !used.has(candidate)) ?? '?';
+        used.add(chosen);
+        plain.set(state.name, chosen);
+        result = chosen;
+      }
     }
-    if (family === 'slab') return ({ bottom: '-', top: '_', double: '=' } as Record<string, string>)[properties.type] ?? '=';
-    if (family === 'door') return properties.half === 'upper' ? 'd' : 'D';
-    if (family) return PLAIN[family];
-    const mark = plain.get(state.name);
-    if (mark !== undefined) return mark;
-    const chosen = [...POOL].find(candidate => !used.has(candidate)) ?? '?';
-    used.add(chosen);
-    plain.set(state.name, chosen);
-    return chosen;
+    cache.set(state, result);
+    return result;
   };
 }
 
-const isPassable = (state: BlockState | null): boolean => !state || PASSABLE.test(state.name);
+const passableCache = new WeakMap<BlockState, boolean>();
+const isPassable = (state: BlockState | null): boolean => {
+  if (!state) return true;
+  let cached = passableCache.get(state);
+  if (cached === undefined) {
+    cached = PASSABLE.test(state.name);
+    passableCache.set(state, cached);
+  }
+  return cached;
+};
 
 /**
  * Runs one audit over the scene, or over a box or a part of it, and returns it as text.
@@ -84,7 +102,8 @@ export function analyze(scene: BuildScene, query: unknown, { limits = {}, model 
   if (!scene.blocks.size) fail('The scene has no blocks to analyze.');
   const limit = Number(q.limit ?? 12);
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) fail('analyze: limit must be an integer from 1 to 100.');
-  const at = (...pos: number[]): BlockState | null => scene.blocks.get(`${pos[0]},${pos[1]},${pos[2]}`)?.state ?? null;
+  const blocks = scene.blocks;
+  const at = (x: number, y: number, z: number): BlockState | null => blocks.stateAt(x, y, z) ?? null;
   const name = (state: BlockState): string => state.name.replace(/^minecraft:/, '');
   const lines: string[] = [];
 
@@ -108,8 +127,7 @@ export function analyze(scene: BuildScene, query: unknown, { limits = {}, model 
   const within = (pos: number[]): boolean => pos.every((n, axis) => n >= box.min[axis] && n <= box.max[axis]);
 
   if (check === 'stats') {
-    const kinds = new Map<string, number>();
-    for (const { pos, state } of scene.blocks.values()) if (within(pos)) kinds.set(state.name, (kinds.get(state.name) ?? 0) + 1);
+    const kinds = blocks.countByNameInBox(box);
     const total = [...kinds.values()].reduce((sum, count) => sum + count, 0);
     const ranked = [...kinds].sort((left, right) => right[1] - left[1]);
     const volume = size[0] * size[1] * size[2];
@@ -124,14 +142,28 @@ export function analyze(scene: BuildScene, query: unknown, { limits = {}, model 
     if (q.blocks === undefined || q.blocks === null) fail('analyze: find needs blocks, a block ID or a list of them.');
     const wanted = (Array.isArray(q.blocks) ? q.blocks : [q.blocks]).map(block => String(typeof block === 'string' ? block : (block as { name?: unknown } | undefined)?.name ?? '').replace(/^(?!minecraft:)(?![a-z0-9_.-]+:)/, 'minecraft:'));
     if (wanted.some(block => !/^minecraft:[a-z0-9_.-]+$/.test(block))) fail(`analyze: find needs block IDs such as "oak_door", got ${wanted.filter(block => !/^minecraft:[a-z0-9_.-]+$/.test(block)).join(', ')}.`);
-    const found = new Map<string, string[]>(wanted.map(block => [block, [] as string[]]));
-    for (const [key, { pos, state }] of scene.blocks) if (found.has(state.name) && within(pos)) found.get(state.name)!.push(key);
-    for (const [block, keys] of found) {
-      if (!keys.length) { lines.push(`${name({ name: block })}: none`); continue; }
-      const points = keys.map(key => key.split(',').map(Number));
-      const low = [0, 1, 2].map(axis => Math.min(...points.map(point => point[axis])));
-      const high = [0, 1, 2].map(axis => Math.max(...points.map(point => point[axis])));
-      lines.push(`${name({ name: block })}: ${many(keys.length, 'block')}, ${cellText(low, high)}`, `  ${keys.slice(0, limit).map(key => `[${key}]`).join(' ')}${keys.length > limit ? ` … and ${number(keys.length - limit)} more` : ''}`);
+    const found = new Map<string, { count: number; low: number[]; high: number[]; sample: string[] }>(
+      wanted.map(block => [block, { count: 0, low: [Infinity, Infinity, Infinity], high: [-Infinity, -Infinity, -Infinity], sample: [] }])
+    );
+    for (const sectionKey of blocks.keysInBox(box)) {
+      const cuboid = blocks.cuboid(sectionKey);
+      if (cuboid && !found.has(cuboid.state.name)) continue;
+      for (const { pos, state } of blocks.sectionValues(sectionKey)) {
+        const entry = found.get(state.name);
+        if (!entry || !within(pos)) continue;
+        entry.count++;
+        if (pos[0] < entry.low[0]) entry.low[0] = pos[0];
+        if (pos[1] < entry.low[1]) entry.low[1] = pos[1];
+        if (pos[2] < entry.low[2]) entry.low[2] = pos[2];
+        if (pos[0] > entry.high[0]) entry.high[0] = pos[0];
+        if (pos[1] > entry.high[1]) entry.high[1] = pos[1];
+        if (pos[2] > entry.high[2]) entry.high[2] = pos[2];
+        if (entry.sample.length < limit) entry.sample.push(`${pos[0]},${pos[1]},${pos[2]}`);
+      }
+    }
+    for (const [block, entry] of found) {
+      if (!entry.count) { lines.push(`${name({ name: block })}: none`); continue; }
+      lines.push(`${name({ name: block })}: ${many(entry.count, 'block')}, ${cellText(entry.low, entry.high)}`, `  ${entry.sample.map(key => `[${key}]`).join(' ')}${entry.count > limit ? ` … and ${number(entry.count - limit)} more` : ''}`);
     }
     return lines.join('\n');
   }
@@ -139,7 +171,7 @@ export function analyze(scene: BuildScene, query: unknown, { limits = {}, model 
   if (check === 'connected') {
     const seen = new Set<string>();
     const pieces: { count: number; low: number[]; high: number[] }[] = [];
-    for (const start of scene.blocks.keys()) {
+    for (const start of blocks.keys()) {
       if (seen.has(start)) continue;
       seen.add(start);
       const queue = [start];
@@ -147,13 +179,23 @@ export function analyze(scene: BuildScene, query: unknown, { limits = {}, model 
       const high = [-Infinity, -Infinity, -Infinity];
       let count = 0;
       for (let index = 0; index < queue.length; index++) {
-        const pos = queue[index].split(',').map(Number);
-        if (!within(pos)) continue;
+        const key = queue[index];
+        const first = key.indexOf(',');
+        const second = key.indexOf(',', first + 1);
+        const x = Number(key.slice(0, first)), y = Number(key.slice(first + 1, second)), z = Number(key.slice(second + 1));
+        if (x < box.min[0] || x > box.max[0] || y < box.min[1] || y > box.max[1] || z < box.min[2] || z > box.max[2]) continue;
         count++;
-        pos.forEach((n, axis) => { low[axis] = Math.min(low[axis], n); high[axis] = Math.max(high[axis], n); });
+        if (x < low[0]) low[0] = x;
+        if (y < low[1]) low[1] = y;
+        if (z < low[2]) low[2] = z;
+        if (x > high[0]) high[0] = x;
+        if (y > high[1]) high[1] = y;
+        if (z > high[2]) high[2] = z;
         for (const [dx, dy, dz] of NEIGHBOURS) {
-          const next = `${pos[0] + dx},${pos[1] + dy},${pos[2] + dz}`;
-          if (scene.blocks.has(next) && !seen.has(next)) { seen.add(next); queue.push(next); }
+          const nx = x + dx, ny = y + dy, nz = z + dz;
+          if (!blocks.hasAt(nx, ny, nz)) continue;
+          const next = `${nx},${ny},${nz}`;
+          if (!seen.has(next)) { seen.add(next); queue.push(next); }
         }
       }
       if (count) pieces.push({ count, low, high });
@@ -220,17 +262,34 @@ export function analyze(scene: BuildScene, query: unknown, { limits = {}, model 
   const mark = marks();
   // What each mark stood for, to list under a view: a mark may serve two blocks, as doors of different woods.
   const seen = new Map<string, Map<string, number>>();
-  const row = (cells: number[][]): string => cells.map(position => {
-    const state = at(...position);
+  const labelCache = new WeakMap<BlockState, string>();
+  const labelOf = (state: BlockState): string => {
+    let label = labelCache.get(state);
+    if (label === undefined) {
+      const detail = state.properties && !SELF_EVIDENT.test(state.name) ? ` {${Object.entries(state.properties).map(pair => pair.join('=')).join(',')}}` : '';
+      label = `${name(state)}${detail}`;
+      labelCache.set(state, label);
+    }
+    return label;
+  };
+  const recordCell = (state: BlockState | null): string => {
     const glyph = mark(state);
     if (state) {
-      const detail = state.properties && !SELF_EVIDENT.test(state.name) ? ` {${Object.entries(state.properties).map(pair => pair.join('=')).join(',')}}` : '';
-      const label = `${name(state)}${detail}`;
-      if (!seen.has(glyph)) seen.set(glyph, new Map());
-      seen.get(glyph)!.set(label, (seen.get(glyph)!.get(label) ?? 0) + 1);
+      const label = labelOf(state);
+      let map = seen.get(glyph);
+      if (!map) seen.set(glyph, map = new Map());
+      map.set(label, (map.get(label) ?? 0) + 1);
     }
     return glyph;
-  }).join('');
+  };
+  const row = (cells: number[][]): string => {
+    let out = '';
+    for (let i = 0; i < cells.length; i++) {
+      const p = cells[i];
+      out += recordCell(at(p[0], p[1], p[2]));
+    }
+    return out;
+  };
   // A view is a grid of single characters with its coordinates on each row and a ruler above.
   const frame = (title: string, columns: number, rows: number, { from, step, name: axis }: { from: number; step: number; name: string }): void => {
     const cap = limits.view ?? limitSettings.analyzeView.default;
@@ -255,7 +314,11 @@ export function analyze(scene: BuildScene, query: unknown, { limits = {}, model 
     if (y < box.min[1] || y > box.max[1]) fail(`analyze: at ${y} is outside the box, y ${span(box.min[1], box.max[1])}.`);
     if (check === 'plan') {
       frame(`Plan at y ${y}: rows are z, columns are x; air is ".".`, size[0], size[2], { from: box.min[0], step: 1, name: 'x' });
-      for (let z = box.min[2]; z <= box.max[2]; z++) lines.push(`${String(z).padStart(5)} ${row(Array.from({ length: size[0] }, (_, index) => [box.min[0] + index, y, z]))}`);
+      for (let z = box.min[2]; z <= box.max[2]; z++) {
+        let out = `${String(z).padStart(5)} `;
+        for (let x = box.min[0]; x <= box.max[0]; x++) out += recordCell(at(x, y, z));
+        lines.push(out);
+      }
       return [...lines, ...legend()].join('\n');
     }
     frame(`Headroom of ${height} rows from y ${y}: o stands on a block, . is clear air with nothing under it, # is blocked. Rows are z, columns are x.`, size[0], size[2], { from: box.min[0], step: 1, name: 'x' });
@@ -299,7 +362,7 @@ export function analyze(scene: BuildScene, query: unknown, { limits = {}, model 
       const cells = Array.from({ length: size[across] }, (_, index) => {
         const pos = [0, y, 0];
         pos[across] = step > 0 ? box.min[across] + index : box.max[across] - index;
-        for (let depth = 0; depth < size[along] && !at(...pos); depth++) pos[along] = near === 'max' ? box.max[along] - depth : box.min[along] + depth;
+        for (let depth = 0; depth < size[along] && !at(pos[0], pos[1], pos[2]); depth++) pos[along] = near === 'max' ? box.max[along] - depth : box.min[along] + depth;
         return pos;
       });
       lines.push(`${String(y).padStart(5)} ${row(cells)}`);

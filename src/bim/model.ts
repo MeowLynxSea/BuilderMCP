@@ -5,7 +5,7 @@
 // is remembered, so re-running or removing a part puts back exactly what it
 // covered and leaves everything else, manual edits included, alone.
 
-import { stateKey } from '../core/scene.ts';
+import { sameState, stateKey } from '../core/scene.ts';
 import type { BuildScene } from '../core/scene.ts';
 import type { Anchors, AnchorValue, Axis, BlockState, Box, Level, Model, Part, Refs } from './types.ts';
 
@@ -52,20 +52,75 @@ export function anchorValue(anchors: Anchors | undefined, name: string): AnchorV
 export function partOf({ id, op, input, variables, box, entries, refs = {} }: PartInput): Part {
   const palette: (BlockState | null)[] = [];
   const codes = new Map<string, number>();
+  const stateCodes = new Map<BlockState | null, number>();
   const cells = new Int32Array(entries.length * 3);
   const indices = new Uint32Array(entries.length);
   const at = new Map<string, number>();
-  entries.forEach(([x, y, z, state], index) => {
-    const key = state ? stateKey(state) : '__air__';
-    if (!codes.has(key)) codes.set(key, palette.push(state) - 1);
-    cells.set([x, y, z], index * 3);
-    indices[index] = codes.get(key)!;
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index];
+    const x = entry[0], y = entry[1], z = entry[2], state = entry[3];
+    let code = stateCodes.get(state);
+    if (code === undefined) {
+      const key = state ? stateKey(state) : '__air__';
+      code = codes.get(key);
+      if (code === undefined) {
+        code = palette.push(state) - 1;
+        codes.set(key, code);
+      }
+      stateCodes.set(state, code);
+    }
+    const offset = index * 3;
+    cells[offset] = x;
+    cells[offset + 1] = y;
+    cells[offset + 2] = z;
+    indices[index] = code;
     at.set(`${x},${y},${z}`, index);
-  });
+  }
   return {
     id, op, input, variables, palette, cells, indices, at, refs,
     box: entries.length ? box : null,
     anchors: entries.length ? { ...anchorsOf(box as Box), ...refs } : { ...refs },
+  };
+}
+
+export function partFromCells({ id, op, input, variables, box, cellMap, resolveState, refs = {} }: Omit<PartInput, 'entries'> & {
+  cellMap: Map<string, BlockState | null>;
+  resolveState: (key: string, own: BlockState | null) => BlockState | null;
+}): Part {
+  const count = cellMap.size;
+  const palette: (BlockState | null)[] = [];
+  const codes = new Map<string, number>();
+  const stateCodes = new Map<BlockState | null, number>();
+  const cells = new Int32Array(count * 3);
+  const indices = new Uint32Array(count);
+  const at = new Map<string, number>();
+  let index = 0;
+  for (const [key, own] of cellMap) {
+    const state = resolveState(key, own);
+    let code = stateCodes.get(state);
+    if (code === undefined) {
+      const sKey = state ? stateKey(state) : '__air__';
+      code = codes.get(sKey);
+      if (code === undefined) {
+        code = palette.push(state) - 1;
+        codes.set(sKey, code);
+      }
+      stateCodes.set(state, code);
+    }
+    const first = key.indexOf(',');
+    const second = key.indexOf(',', first + 1);
+    const offset = index * 3;
+    cells[offset] = Number(key.slice(0, first));
+    cells[offset + 1] = Number(key.slice(first + 1, second));
+    cells[offset + 2] = Number(key.slice(second + 1));
+    indices[index] = code;
+    at.set(key, index);
+    index++;
+  }
+  return {
+    id, op, input, variables, palette, cells, indices, at, refs,
+    box: count ? box : null,
+    anchors: count ? { ...anchorsOf(box as Box), ...refs } : { ...refs },
   };
 }
 
@@ -81,15 +136,26 @@ export class BimModel implements Model {
   parts = new Map<string, Part>();
   claims = new Map<string, string[]>();
   baseline = new Map<string, BlockState | null>();
+  #sharedClaims = false;
 
   copy() {
     const model = new BimModel();
     model.levels = new Map(this.levels);
     model.axes = new Map(this.axes);
     model.parts = new Map(this.parts);
-    model.claims = new Map([...this.claims].map(([key, stack]) => [key, [...stack]]));
+    model.claims = new Map(this.claims);
     model.baseline = new Map(this.baseline);
+    this.#sharedClaims = true;
+    model.#sharedClaims = true;
     return model;
+  }
+
+  #mutableStack(key: string): string[] | undefined {
+    const stack = this.claims.get(key);
+    if (!stack || !this.#sharedClaims) return stack;
+    const cloned = stack.slice();
+    this.claims.set(key, cloned);
+    return cloned;
   }
 
   /**
@@ -129,7 +195,14 @@ export class BimModel implements Model {
     const restore = new Map<string, BlockState | null>();
     if (!part) return restore;
     for (const key of part.at.keys()) {
-      const stack = this.claims.get(key)!;
+      const raw = this.claims.get(key)!;
+      if (raw.length === 1 && raw[0] === id) {
+        this.claims.delete(key);
+        restore.set(key, this.baseline.get(key) ?? null);
+        this.baseline.delete(key);
+        continue;
+      }
+      const stack = this.#mutableStack(key)!;
       const at = stack.indexOf(id);
       if (at >= 0) stack.splice(at, 1);
       if (!stack.length) {
@@ -154,7 +227,12 @@ export class BimModel implements Model {
     const last = this.parts.get(part.id);
     if (last) {
       for (const key of last.at.keys()) {
-        const stack = this.claims.get(key)!;
+        const raw = this.claims.get(key)!;
+        if (raw.length === 1 && raw[0] === part.id) {
+          this.claims.delete(key);
+          continue;
+        }
+        const stack = this.#mutableStack(key)!;
         const at = stack.indexOf(part.id);
         if (at >= 0) stack.splice(at, 1);
         if (!stack.length) this.claims.delete(key);
@@ -171,7 +249,7 @@ export class BimModel implements Model {
     this.parts.delete(part.id);
     this.parts.set(part.id, part);
     for (const key of part.at.keys()) {
-      const stack = this.claims.get(key);
+      const stack = this.#mutableStack(key);
       if (!stack) { this.claims.set(key, [part.id]); continue; }
       const at = stack.indexOf(part.id);
       if (at >= 0) stack.splice(at, 1);
@@ -187,11 +265,16 @@ export class BimModel implements Model {
   standing(part: Part, scene: BuildScene): Standing {
     let intact = 0;
     let covered = 0;
-    for (const [key, index] of part.at) {
-      const block = scene.blocks.get(key);
-      const expected = part.palette[part.indices[index]];
-      if (expected ? block && stateKey(block.state) === stateKey(expected) : !block) { intact++; continue; }
-      const stack = this.claims.get(key);
+    const { cells, indices, palette } = part;
+    const count = indices.length;
+    const blocks = scene.blocks;
+    for (let index = 0; index < count; index++) {
+      const offset = index * 3;
+      const x = cells[offset], y = cells[offset + 1], z = cells[offset + 2];
+      const current = blocks.stateAt(x, y, z);
+      const expected = palette[indices[index]];
+      if (expected ? current !== undefined && sameState(current, expected) : current === undefined) { intact++; continue; }
+      const stack = this.claims.get(`${x},${y},${z}`);
       if (stack && stack.at(-1) !== part.id && this.parts.has(stack.at(-1)!)) covered++;
     }
     return { intact, covered };

@@ -189,7 +189,7 @@ export async function decodeNativeProject(source: AsyncIterable<Uint8Array> | It
       if (row.metadata !== undefined) entry.metadata = { before: metadata(row.metadata?.before), after: metadata(row.metadata?.after) };
       if (row.design !== undefined) entry.design = { before: designAt(row.design?.[0]), after: designAt(row.design?.[1]) };
       if (row.sections !== undefined) {
-        if (updates.size || entry.metadata || entry.design || !Array.isArray(row.sections)) invalid();
+        if (updates.size || entry.metadata || !Array.isArray(row.sections)) invalid();
         const sections = new Map<string, ReturnType<BlockStore['section']>>();
         const store = scene.blocks.emptyCopy();
         for (const [key, data] of row.sections) {

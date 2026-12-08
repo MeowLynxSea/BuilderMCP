@@ -1,5 +1,5 @@
-import { boundsOf, boxBetween, inBox, point, stateKey, stateOf, validateStateProperties } from '../core/scene.ts';
-import type { BuildScene, Position } from '../core/scene.ts';
+import { boundsOf, boxBetween, point, sameState, stateOf, validateStateProperties } from '../core/scene.ts';
+import type { BlockState, BuildScene } from '../core/scene.ts';
 import { compareWorkspaces, ProjectVersions, sectionDifferences, workingVersion } from '../core/project-versions.ts';
 import type { ReviewChoice, VersionReview, VersionSnapshot } from '../core/project-versions.ts';
 import { blockEntityOf } from '../core/block-entities.ts';
@@ -263,12 +263,8 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
         return { total, offset, items, nextOffset: offset + limit < total ? offset + limit : null };
       }
       const bounds = boxBetween(point(from), point(to));
-      const blocks = [];
-      for (const key of scene.blocks.keysInBox(bounds)) {
-        for (const block of scene.blocks.sectionValues(key)) if (inBox(block.pos, bounds)) blocks.push(block);
-      }
-      blocks.sort((a, b) => a.pos[1] - b.pos[1] || a.pos[2] - b.pos[2] || a.pos[0] - b.pos[0]);
-      return page(blocks, offset, limit, listBlocks);
+      const { total, items } = scene.blocks.orderedValuesInBox(bounds, offset, limit);
+      return { total, offset, items, nextOffset: offset + limit < total ? offset + limit : null };
     },
     search_palette: ({ query = '', mod_id, offset, limit }, _, { searchPalette, searchQueryLength }) => {
       if (typeof query !== 'string' || Array.from(query).length > searchQueryLength) throw new Error(`query must be a string of at most ${searchQueryLength} characters.`);
@@ -376,7 +372,7 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
       const catalog = editor.catalog();
       plan.commit();
       const procedures = [...(scene.design.procedures ?? []), structuredClone({ procedure, only })];
-      const changes = await scene.setBlocks(plan.entries.map(([x, y, z, state]) => ({ pos: [x, y, z] as Position, state })), state => catalog.state(state), { ...scene.design, model, procedures });
+      const changes = await scene.setBlockTuples(plan.entries, state => catalog.state(state), { ...scene.design, model, procedures });
       return { ...plan.summary(), changes, blockCount: scene.blocks.size };
     },
     analyze: (query, scene, { analyzeCells, analyzeView }) => ({
@@ -413,14 +409,25 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
         if (!Array.isArray(parts) || !parts.length || parts.some((id: unknown) => typeof id !== 'string')) throw new Error('remove needs parts, the ids of the parts to take out.');
         const unknown = parts.filter((id: string) => !model.parts.has(id));
         if (unknown.length) throw new Error(`There is no part ${nameParts(unknown)}. Parts: ${partIds(model).join(', ') || 'none'}.`);
-        const entries = [...model.restoresFor(parts)].filter(([key, state]) => {
-          const current = scene.blocks.get(key)?.state ?? null;
-          return (current ? stateKey(current) : null) !== (state ? stateKey(state) : null);
-        }).map(([key, state]) => ({ pos: key.split(',').map(Number), state }));
+        const entries: [number, number, number, BlockState | null][] = [];
+        for (const [key, state] of model.restoresFor(parts)) {
+          const first = key.indexOf(',');
+          const second = key.indexOf(',', first + 1);
+          const x = Number(key.slice(0, first)), y = Number(key.slice(first + 1, second)), z = Number(key.slice(second + 1));
+          const current = scene.blocks.stateAt(x, y, z) ?? null;
+          if (!sameState(current, state)) entries.push([x, y, z, state]);
+        }
         const catalog = editor.catalog();
-        const updated = model.copy();
-        for (const id of parts) updated.release(id);
-        const changes = await scene.setBlocks(entries, state => catalog.state(state), { ...scene.design, model: updated });
+        let updated: BimModel;
+        if (new Set(parts).size === model.parts.size) {
+          updated = new BimModel();
+          updated.levels = new Map(model.levels);
+          updated.axes = new Map(model.axes);
+        } else {
+          updated = model.copy();
+          for (const id of parts) updated.release(id);
+        }
+        const changes = await scene.setBlockTuples(entries, state => catalog.state(state), { ...scene.design, model: updated });
         return { removed: parts, changes, parts: partIds(updated) };
       }
       throw new Error('action must be remove, import or clear.');

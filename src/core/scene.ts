@@ -77,16 +77,26 @@ export function point(value: unknown, label = '坐标'): Position {
 export const cellKey = ([x, y, z]: readonly number[]) => `${x},${y},${z}`;
 export const samePoint = (a: readonly number[], b: readonly number[]) => a.every((n, i) => n === b[i]);
 
+const stateStringCache = new Map<string, BlockState>();
+
 export function stateOf(input: unknown): BlockState {
   if (typeof input === 'string') {
+    const cached = stateStringCache.get(input);
+    if (cached) return cached;
+    const raw = input;
+    let parsed: { name: string; properties?: Record<string, string> };
     if (input.includes('[') || input.includes(']')) {
       const match = /^([^\[\]]+)\[([^\[\]]+)\]$/.exec(input);
       const entries = match?.[2].split(',').map(pair => pair.split('=').map(part => part.trim()));
       if (!entries || entries.some(pair => pair.length !== 2 || !pair[0] || !pair[1]) || new Set(entries.map(([key]) => key)).size !== entries.length) {
         throw new Error(`无效的方块状态：${input}。使用 block_id[key=value] 或 { name, properties }。`);
       }
-      input = { name: match![1], properties: Object.fromEntries(entries) };
-    } else input = { name: input };
+      parsed = { name: match![1], properties: Object.fromEntries(entries) };
+    } else parsed = { name: input };
+    const result = stateOf(parsed);
+    if (stateStringCache.size >= 8192) stateStringCache.clear();
+    stateStringCache.set(raw, result);
+    return result;
   }
   if (!input || typeof input !== 'object' || !('name' in input) || typeof input.name !== 'string') throw new Error('方块需要一个资源 ID。');
   const name = input.name.includes(':') ? input.name : `minecraft:${input.name}`;
@@ -120,7 +130,7 @@ export function stateKey({ name, properties }: BlockState) {
   return entries.length ? `${name}[${entries.map((pair) => pair.join('=')).join(',')}]` : name;
 }
 
-function sameState(a: BlockState | null, b: BlockState | null) {
+export function sameState(a: BlockState | null | undefined, b: BlockState | null | undefined) {
   if (a === b) return true;
   if (!a || !b) return false;
   if (a.name !== b.name) return false;
@@ -255,16 +265,18 @@ export class BuildScene {
     if (this.#editing) throw new Error('批量编辑正在进行，请稍后再试。');
   }
 
-  async #edit<T>(work: Generator<void, T, unknown>) {
+  async #edit<T>(work: Generator<void | 'bulk', T, unknown>) {
     this.assertIdle();
     this.#editing = true;
     try {
       let deadline = performance.now() + 6;
       let steps = 0;
+      let yielded = false;
       let step = work.next();
       for (; !step.done; step = work.next()) {
-        if (++steps % 128 === 0 && performance.now() >= deadline) {
+        if ((step.value === 'bulk' && !yielded) || (++steps % 128 === 0 && performance.now() >= deadline)) {
           await new Promise((resolve) => setTimeout(resolve, 0));
+          yielded = true;
           deadline = performance.now() + 6;
         }
       }
@@ -396,7 +408,39 @@ export class BuildScene {
 
   setBlocks<T>(entries: Iterable<BlockInput<T> | null>, resolveState?: (state: T) => unknown, design?: SceneDesign) { return this.#edit(this.#setBlocks(entries, resolveState, design)); }
 
-  *#setBlocks<T>(entries: Iterable<BlockInput<T> | null>, resolveState?: (state: T) => unknown, design?: SceneDesign): Generator<void, number, unknown> {
+  setBlockTuples(entries: readonly [number, number, number, BlockState | null][], resolveState?: (state: BlockState) => BlockState, design?: SceneDesign) {
+    if (entries.length < 2048) {
+      return this.setBlocks(entries.map(([x, y, z, state]) => ({ pos: [x, y, z] as Position, state })), resolveState as ((state: BlockState | null) => unknown) | undefined, design);
+    }
+    return this.#edit(this.#setBlockTuplesSectioned(entries, resolveState, design));
+  }
+
+  *#setBlocks<T>(entries: Iterable<BlockInput<T> | null>, resolveState?: (state: T) => unknown, design?: SceneDesign): Generator<void | 'bulk', number, unknown> {
+    if (Array.isArray(entries) && entries.length >= 2048) {
+      return yield* this.#setBlocksSectioned(entries, resolveState, design);
+    }
+    const stringCache = new Map<string, BlockState>();
+    const objectCache = new WeakMap<object, BlockState>();
+    const resolve = (raw: T): BlockState | null => {
+      if (raw === null) return null;
+      if (typeof raw === 'string') {
+        let resolved = stringCache.get(raw);
+        if (!resolved) {
+          resolved = stateOf(resolveState ? resolveState(raw) : raw);
+          stringCache.set(raw, resolved);
+        }
+        return resolved;
+      }
+      if (typeof raw === 'object') {
+        let resolved = objectCache.get(raw as object);
+        if (!resolved) {
+          resolved = stateOf(resolveState ? resolveState(raw) : raw);
+          objectCache.set(raw as object, resolved);
+        }
+        return resolved;
+      }
+      return stateOf(resolveState ? resolveState(raw) : raw);
+    };
     const updates: Updates = new Map();
     for (const input of entries) {
       yield;
@@ -404,7 +448,7 @@ export class BuildScene {
       const pos = [...point(input?.pos)];
       if (!input) throw new Error('方块数据无效。');
       const key = cellKey(pos);
-      const state = input.state === null ? null : stateOf(resolveState ? resolveState(input.state) : input.state);
+      const state = resolve(input.state);
       if (!state || isAir(state.name)) {
         updates.set(key, null);
         continue;
@@ -417,6 +461,117 @@ export class BuildScene {
     return yield* this.#apply(updates, this.selection, design);
   }
 
+  *#setBlocksSectioned<T>(entries: readonly (BlockInput<T> | null)[], resolveState?: (state: T) => unknown, design?: SceneDesign): Generator<void | 'bulk', number, unknown> {
+    const stringCache = new Map<string, { state: BlockState; id: number }>();
+    const objectCache = new WeakMap<object, { state: BlockState; id: number }>();
+    const resolveEntry = (raw: T): { state: BlockState; id: number } | null => {
+      if (raw === null) return null;
+      if (typeof raw === 'string') {
+        let cached = stringCache.get(raw);
+        if (!cached) {
+          const state = stateOf(resolveState ? resolveState(raw) : raw);
+          cached = { state, id: isAir(state.name) ? 0 : this.blocks.paletteId(state) };
+          stringCache.set(raw, cached);
+        }
+        return cached;
+      }
+      if (typeof raw === 'object') {
+        let cached = objectCache.get(raw as object);
+        if (!cached) {
+          const state = stateOf(resolveState ? resolveState(raw) : raw);
+          cached = { state, id: isAir(state.name) ? 0 : this.blocks.paletteId(state) };
+          objectCache.set(raw as object, cached);
+        }
+        return cached;
+      }
+      const state = stateOf(resolveState ? resolveState(raw) : raw);
+      return { state, id: isAir(state.name) ? 0 : this.blocks.paletteId(state) };
+    };
+    const stager = this.blocks.stageSections();
+    for (let i = 0; i < entries.length; i++) {
+      if ((i & 4095) === 0) yield;
+      const input = entries[i];
+      if (input === null && !resolveState) continue;
+      if (!input) throw new Error('方块数据无效。');
+      const pos = input.pos;
+      if (!Array.isArray(pos) || pos.length !== 3) throw new Error(`坐标需要三个整数，每项在 ±${MAX_COORDINATE} 以内。`);
+      const x = pos[0], y = pos[1], z = pos[2];
+      if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) ||
+        x < -MAX_COORDINATE || x > MAX_COORDINATE || y < -MAX_COORDINATE || y > MAX_COORDINATE || z < -MAX_COORDINATE || z > MAX_COORDINATE) {
+        throw new Error(`坐标需要三个整数，每项在 ±${MAX_COORDINATE} 以内。`);
+      }
+      const resolved = resolveEntry(input.state);
+      if (!resolved || !resolved.id) {
+        stager.write(x, y, z, 0, undefined, false, undefined, sameBlockEntity);
+        continue;
+      }
+      const hasEntity = input.blockEntity !== undefined || Object.hasOwn(input, 'blockEntity');
+      const entity = hasEntity ? blockEntityOf(resolved.state, input.blockEntity) : undefined;
+      stager.write(x, y, z, resolved.id, entity, !hasEntity, resolved.state.name, sameBlockEntity);
+    }
+    if (entries.length >= STAGED_EDIT_SIZE) yield 'bulk';
+    return this.#commitStagedSections(stager.finish(sameBlockEntity), design);
+  }
+
+  *#setBlockTuplesSectioned(entries: readonly [number, number, number, BlockState | null][], resolveState?: (state: BlockState) => BlockState, design?: SceneDesign): Generator<void | 'bulk', number, unknown> {
+    const objectCache = new WeakMap<BlockState, { state: BlockState; id: number }>();
+    const stager = this.blocks.stageSections();
+    for (let i = 0; i < entries.length; i++) {
+      if ((i & 4095) === 0) yield;
+      const entry = entries[i];
+      const x = entry[0], y = entry[1], z = entry[2], raw = entry[3];
+      if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) ||
+        Math.abs(x) > MAX_COORDINATE || Math.abs(y) > MAX_COORDINATE || Math.abs(z) > MAX_COORDINATE) {
+        throw new Error(`坐标需要三个整数，每项在 ±${MAX_COORDINATE} 以内。`);
+      }
+      if (!raw) {
+        stager.write(x, y, z, 0, undefined, false, undefined, sameBlockEntity);
+        continue;
+      }
+      let cached = objectCache.get(raw);
+      if (!cached) {
+        const state = resolveState ? resolveState(raw) : stateOf(raw);
+        cached = { state, id: isAir(state.name) ? 0 : this.blocks.paletteId(state) };
+        objectCache.set(raw, cached);
+      }
+      if (!cached.id) {
+        stager.write(x, y, z, 0, undefined, false, undefined, sameBlockEntity);
+      } else {
+        stager.write(x, y, z, cached.id, undefined, true, cached.state.name, sameBlockEntity);
+      }
+    }
+    if (entries.length >= STAGED_EDIT_SIZE) yield 'bulk';
+    return this.#commitStagedSections(stager.finish(sameBlockEntity), design);
+  }
+
+  #commitStagedSections({ sections, inverse, changed, sizeDelta }: ReturnType<ReturnType<BlockStore['stageSections']>['finish']>, design?: SceneDesign): number {
+    if (!changed && !design) return 0;
+    const beforeCount = this.blocks.size;
+    const afterCount = beforeCount + sizeDelta;
+    this.#checkBlockCount(afterCount);
+    if (!changed && design) {
+      this.#commit(new Map(), new Map(), this.selection, beforeCount, undefined, undefined, design);
+      return 0;
+    }
+    const beforeRevision = this.revision;
+    const beforeSelection = this.selection;
+    const beforeDesign = this.design;
+    this.revision = ++this.lastRevision;
+    this.future = [];
+    this.blocks.replaceSections(sections);
+    if (design) this.design = design;
+    this.selection = beforeSelection.size ? new Set([...beforeSelection].filter(key => this.blocks.has(key))) : new Set();
+    if (changed > MAX_HISTORY_CHANGES) this.history = [];
+    else this.#pushHistory({
+      updates: new Map(), sections: inverse, weight: changed,
+      design: design && { before: beforeDesign, after: design },
+      beforeRevision, afterRevision: this.revision,
+      beforeSelection, afterSelection: this.selection, beforeCount, afterCount,
+    });
+    this.notify({ sections, side: 'after', design: Boolean(design) });
+    return changed;
+  }
+
   setDesign(design: SceneDesign) {
     this.assertIdle();
     this.#commit(new Map(), new Map(), this.selection, this.blocks.size, undefined, undefined, design);
@@ -426,7 +581,7 @@ export class BuildScene {
     return this.#edit(this.#fillBox(a, b, input, hollow, entity, maxVolume));
   }
 
-  *#fillBox(a: unknown, b: unknown, input: unknown, hollow: boolean, entity: unknown, maxVolume: number): Generator<void, number, unknown> {
+  *#fillBox(a: unknown, b: unknown, input: unknown, hollow: boolean, entity: unknown, maxVolume: number): Generator<void | 'bulk', number, unknown> {
     const { min, max, size } = boxBetween(point(a), point(b));
     const state = stateOf(input);
     if (isAir(state.name)) return yield* this.#removeBox(min, max);
@@ -435,53 +590,24 @@ export class BuildScene {
     const interior = size.reduce((n, edge) => n * Math.max(0, edge - 2), 1);
     if (volume > maxVolume) throw new Error(`填充区域超过 ${maxVolume.toLocaleString()} 格。`);
     this.#checkBlockCount(volume - (hollow ? interior : 0));
-    if (volume > MAX_HISTORY_CHANGES) return yield* this.#editSections({ min, max }, state, blockEntity, entity === undefined, hollow);
-
-    const updates: Updates = new Map();
-    if (hollow && interior) {
-      yield* this.#clearBox({ min: min.map((n) => n + 1), max: max.map((n) => n - 1) }, updates);
-    }
-    for (let y = min[1]; y <= max[1]; y++) {
-      for (let z = min[2]; z <= max[2]; z++) {
-        for (let x = min[0]; x <= max[0]; x++) {
-          yield;
-          if (hollow && x > min[0] && x < max[0] && y > min[1] && y < max[1] && z > min[2] && z < max[2]) continue;
-          const pos = [x, y, z];
-          const key = cellKey(pos);
-          const before = this.blocks.get(key);
-          const data = entity === undefined && before?.state.name === state.name ? before.blockEntity : blockEntity;
-          if (!before || !sameBlockData(before, { state, blockEntity: data })) updates.set(key, placedBlock(pos, state, data));
-        }
-      }
-    }
-    return yield* this.#apply(updates, this.selection);
+    return yield* this.#editSections({ min, max }, state, blockEntity, entity === undefined, hollow, volume >= STAGED_EDIT_SIZE);
   }
 
   removeBox(a: unknown, b: unknown) { return this.#edit(this.#removeBox(a, b)); }
 
-  *#removeBox(a: unknown, b: unknown): Generator<void, number, unknown> {
+  *#removeBox(a: unknown, b: unknown): Generator<void | 'bulk', number, unknown> {
     const box = boxBetween(point(a), point(b));
-    if (box.size.reduce((volume, edge) => volume * edge, 1) > MAX_HISTORY_CHANGES) return yield* this.#editSections(box);
-    const updates: Updates = new Map();
-    yield* this.#clearBox(box, updates);
-    return yield* this.#apply(updates, this.selection);
+    const volume = box.size[0] * box.size[1] * box.size[2];
+    return yield* this.#editSections(box, undefined, undefined, false, false, volume >= STAGED_EDIT_SIZE);
   }
 
-  *#clearBox(box: Pick<Box, 'min' | 'max'>, updates: Updates): Generator<void, void, unknown> {
-    for (const key of this.blocks.keysInBox(box)) {
-      for (const { pos } of this.blocks.sectionValues(key)) {
-        if (inBox(pos, box)) updates.set(cellKey(pos), null);
-        yield;
-      }
-    }
-  }
-
-  *#editSections(box: Pick<Box, 'min' | 'max'>, state?: BlockState, entity?: BlockEntity, preserveEntity = false, hollow = false) {
+  *#editSections(box: Pick<Box, 'min' | 'max'>, state?: BlockState, entity?: BlockEntity, preserveEntity = false, hollow = false, bulk = false): Generator<void | 'bulk', number, unknown> {
     const sections = new Map<string, ReturnType<BlockStore['section']>>();
     const inverse = new Map<string, ReturnType<BlockStore['section']>>();
     const beforeCount = this.blocks.size;
     let afterCount = beforeCount;
     let changes = 0;
+    let sectionCount = 0;
     for (const key of this.blocks.keysInBox(box, Boolean(state))) {
       const { section, changed } = this.blocks.editSection(key, box, state, entity, preserveEntity, hollow, sameBlockEntity);
       if (changed) {
@@ -490,16 +616,17 @@ export class BuildScene {
         afterCount += (section?.size ?? 0) - this.blocks.sectionSize(key);
         changes += changed;
       }
-      yield;
+      if ((++sectionCount & 255) === 0) yield;
     }
     if (!changes) return 0;
+    if (bulk) yield 'bulk';
     this.#checkBlockCount(afterCount);
     const beforeRevision = this.revision;
     const beforeSelection = this.selection;
     this.revision = ++this.lastRevision;
     this.future = [];
     this.blocks.replaceSections(sections);
-    this.selection = new Set([...beforeSelection].filter(key => this.blocks.has(key)));
+    this.selection = beforeSelection.size ? new Set([...beforeSelection].filter(key => this.blocks.has(key))) : new Set();
     if (changes > MAX_HISTORY_CHANGES) this.history = [];
     else this.#pushHistory({ updates: new Map(), sections: inverse, weight: changes, beforeRevision, afterRevision: this.revision,
       beforeSelection, afterSelection: this.selection, beforeCount, afterCount });
@@ -834,11 +961,12 @@ export class BuildScene {
       const sections = entry.sections;
       entry.sections = new Map([...sections.keys()].map(key => [key, this.blocks.section(key)]));
       this.blocks.replaceSections(sections);
+      if (entry.design) this.design = entry.design[side];
       from.pop();
       to.push(entry);
       this.selection = entry[`${side}Selection`];
       this.revision = entry[`${side}Revision`];
-      this.notify({ sections, side: 'after' });
+      this.notify({ sections, side: 'after', design: Boolean(entry.design) });
       return true;
     }
     const { updates: inverse } = entry;

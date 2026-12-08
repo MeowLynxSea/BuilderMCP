@@ -8,9 +8,9 @@
 import limitSettings from '../mcp-limits.json' with { type: 'json' };
 import { evaluate } from './expression.ts';
 import { createMaterials } from './materials.ts';
-import { anchorsOf, partOf, anchorValue } from './model.ts';
+import { anchorsOf, partFromCells, anchorValue } from './model.ts';
 import { STEP, resolveRelations } from './resolve.ts';
-import { isAir, isGroundSupport, stateKey } from '../core/scene.ts';
+import { isAir, isGroundSupport, sameState } from '../core/scene.ts';
 import { applyStep, expand, planStep, stepOf } from './ops/index.ts';
 import type { BimModel } from './model.ts';
 import { spaceCheck } from './site-plan.ts';
@@ -138,6 +138,14 @@ const describe = (variables: Variables): string => {
 const SUPPORT_SCAN_DEPTH = 32;
 const TERRAIN_EXAMPLE_LIMIT = 5;
 
+const STEP_DELTAS = Object.values(STEP);
+
+function parseTriple(key: string): [number, number, number] {
+  const first = key.indexOf(',');
+  const second = key.indexOf(',', first + 1);
+  return [Number(key.slice(0, first)), Number(key.slice(first + 1, second)), Number(key.slice(second + 1))];
+}
+
 function terrainReport(
   construction: Set<string>, overlay: Map<string, BlockState | null>,
   before: (key: string) => BlockState | null, supportPoints?: number[][],
@@ -148,9 +156,9 @@ function terrainReport(
   for (const key of construction) {
     const state = overlay.get(key);
     if (!state || isAir(state.name)) continue;
-    const [x, y, z] = key.split(',').map(Number);
+    const [x, y, z] = parseTriple(key);
     const previous = before(key);
-    if (previous && !isAir(previous.name) && stateKey(previous) !== stateKey(state)) {
+    if (previous && !isAir(previous.name) && !sameState(previous, state)) {
       replaced++;
       if (replacedExamples.length < TERRAIN_EXAMPLE_LIMIT) replacedExamples.push([x, y, z]);
     }
@@ -220,11 +228,16 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
   const terrainWrites = dryRun ? new Map<string, BlockState | null>() : undefined;
   const construction = dryRun ? new Set<string>() : undefined;
   const sceneBounds = scene.bounds;
+  const blocks = scene.blocks;
   const view: View = {
     bounds: sceneBounds,
     get: (x, y, z) => {
-      const key = `${x},${y},${z}`;
-      return overlay.has(key) ? overlay.get(key)! : gradingBase.has(key) ? gradingBase.get(key)! : scene.blocks.get(key)?.state ?? null;
+      if (overlay.size || gradingBase.size) {
+        const key = `${x},${y},${z}`;
+        if (overlay.has(key)) return overlay.get(key)!;
+        if (gradingBase.has(key)) return gradingBase.get(key)!;
+      }
+      return blocks.stateAt(x, y, z) ?? null;
     },
     top(x, z, low, high) {
       for (let y = high; y >= low; y--) if (this.get(x, y, z)) return y;
@@ -236,16 +249,20 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
       const inside = (x: number, y: number, z: number) => x >= low[0] && x <= high[0] && y >= low[1] && y <= high[1] && z >= low[2] && z <= high[2];
       if (sceneBounds && sceneBounds.min.every((value, axis) => value <= high[axis]) && sceneBounds.max.every((value, axis) => value >= low[axis])) {
         const box = { min: low.map((value, axis) => Math.max(value, sceneBounds.min[axis])), max: high.map((value, axis) => Math.min(value, sceneBounds.max[axis])) };
-        for (const section of scene.blocks.keysInBox(box)) {
-          for (const { pos: [x, y, z], state } of scene.blocks.sectionValues(section)) {
-            const key = `${x},${y},${z}`;
-            if (!overlay.has(key) && !gradingBase.has(key) && inside(x, y, z)) rows.push([x, y, z, state]);
+        for (const section of blocks.keysInBox(box)) {
+          for (const { pos: [x, y, z], state } of blocks.sectionValues(section)) {
+            if (!inside(x, y, z)) continue;
+            if (overlay.size || gradingBase.size) {
+              const key = `${x},${y},${z}`;
+              if (overlay.has(key) || gradingBase.has(key)) continue;
+            }
+            rows.push([x, y, z, state]);
           }
         }
       }
       for (const layer of [gradingBase, overlay]) for (const [key, state] of layer) {
         if (layer === gradingBase && overlay.has(key)) continue;
-        const [x, y, z] = key.split(',').map(Number);
+        const [x, y, z] = parseTriple(key);
         if (inside(x, y, z)) rows.push([x, y, z, state as BlockState]);
       }
       return rows;
@@ -270,6 +287,17 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
   const expandValue: Expander = (value, variables) => expand(ctx, value, variables);
 
   let puts = 0;
+  let hasRelationalInOverlay = false;
+  const relationalCache = new WeakMap<BlockState, boolean>();
+  const isRelational = (state: BlockState | null | undefined): boolean => {
+    if (!state) return false;
+    let cached = relationalCache.get(state);
+    if (cached === undefined) {
+      cached = materials.relational(state);
+      relationalCache.set(state, cached);
+    }
+    return cached;
+  };
   const steps: StepReport[] = [];
   const parts: PlannedPart[] = [];
   const ids = new Set<string>();
@@ -295,15 +323,16 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
           continue;
         }
         if (id !== undefined) ids.add(id);
-        const mine = new Map<string, BlockState | null>();
-        const touched = new Set<string>();
+        const mine = id !== undefined ? new Map<string, BlockState | null>() : undefined;
+        const touched = id === undefined ? new Set<string>() : undefined;
         const grade = one.op === 'grade_site';
         if (grade && id !== undefined) gradingBase = model.restoresFor([id]);
         const plan = planStep(one.op, argumentsOf(one), ctx, variables);
         for (const [key, state] of gradingBase) if (!overlay.has(key)) {
-          const [x, y, z] = key.split(',').map(Number);
+          const [x, y, z] = parseTriple(key);
           space?.check(x, y, z, key, state, `${tag} grading restore`, id);
           overlay.set(key, state);
+          if (!hasRelationalInOverlay && isRelational(state)) hasRelationalInOverlay = true;
           last.set(key, id);
           gradeWrites.add(key);
           terrainWrites?.set(key, state);
@@ -314,17 +343,18 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
           put(x, y, z, state) {
             if (++puts > blockLimit) throw new Error(`the procedure writes more than ${blockLimit.toLocaleString('en-US')} blocks. Split it into several calls.`);
             const key = `${x},${y},${z}`;
-            space?.check(x, y, z, key, state, tag, id);
-            touched.add(key);
+            if (space) space.check(x, y, z, key, state, tag, id);
+            if (mine) mine.set(key, state);
+            else touched!.add(key);
             overlay.set(key, state);
+            if (!hasRelationalInOverlay && isRelational(state)) hasRelationalInOverlay = true;
             if (grade) gradeWrites.add(key);
-            else gradeWrites.delete(key);
+            else if (gradeWrites.size) gradeWrites.delete(key);
             if (terrain) {
               terrainWrites?.set(key, state);
               construction?.delete(key);
             } else construction?.add(key);
-            last.set(key, id);
-            if (id !== undefined) mine.set(key, state);
+            if (id !== undefined || last.size) last.set(key, id);
           },
         });
         for (const guard of plan.guards ?? []) guards.push({ tag, guard });
@@ -332,9 +362,9 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
         const anchors = plan.box ? { ...anchorsOf(plan.box), ...refs } : { ...refs };
         if (id !== undefined) {
           planned.set(id, { anchors });
-          parts.push({ id, op: one.op, cells: mine, box: plan.box as Box | null, anchors, refs, input: argumentsOf(one), variables });
+          parts.push({ id, op: one.op, cells: mine!, box: plan.box as Box | null, anchors, refs, input: argumentsOf(one), variables });
         }
-        steps.push({ ...(id === undefined ? {} : { id }), op: one.op, blocks: touched.size, ...(plan.metrics && { metrics: plan.metrics }) });
+        steps.push({ ...(id === undefined ? {} : { id }), op: one.op, blocks: mine ? mine.size : touched!.size, ...(plan.metrics && { metrics: plan.metrics }) });
       } catch (error) {
         throw new Error(`${tag}: ${(error as Error).message}`, { cause: error });
       }
@@ -344,43 +374,65 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
   // A door a later step has built over would leave its other half hanging in the air.
   for (const { tag, guard: [x, y, z, state] } of guards) {
     const standing = view.get(x, y, z);
-    if ((standing ? stateKey(standing) : null) !== stateKey(state)) {
+    if (!sameState(standing, state)) {
       throw new Error(`${tag}: a later step builds over the door at [${x}, ${y}, ${z}]. Lay the floor first and start the wall one row above it, or lift the door with sill.`);
     }
   }
 
   // Stair corners and the connections of walls, fences and panes settle as a block update would settle them.
-  const relational = (state: BlockState | null | undefined): boolean => Boolean(state) && materials.relational(state as BlockState);
-  const seeds: number[][] = [];
-  for (const key of overlay.keys()) {
-    if (gradeWrites.has(key)) continue;
-    const [x, y, z] = key.split(',').map(Number);
-    // Only a relational cell, or one beside a relational cell or over a wall, can settle differently.
-    if (relational(overlay.get(key)) || relational(view.get(x, y - 1, z)) || Object.values(STEP).some(([dx, dz]) => relational(view.get(x + dx, y, z + dz)))) seeds.push([x, y, z]);
-  }
-  for (const [x, y, z, state] of resolveRelations(view, seeds)) {
-    const key = `${x},${y},${z}`;
-    if (stateKey(state) !== stateKey(view.get(x, y, z)!)) space?.check(x, y, z, key, state, 'block connections', last.get(key));
-    overlay.set(key, state);
+  const sceneHasRelational = blocks.size > 0 && blocks.paletteStates().some(isRelational);
+  if (hasRelationalInOverlay || sceneHasRelational) {
+    const seeds: number[][] = [];
+    for (const [key, state] of overlay) {
+      if (gradeWrites.size && gradeWrites.has(key)) continue;
+      if (isRelational(state)) {
+        seeds.push(parseTriple(key));
+        continue;
+      }
+      const [x, y, z] = parseTriple(key);
+      // Only a relational cell, or one beside a relational cell or over a wall, can settle differently.
+      if (isRelational(view.get(x, y - 1, z)) || STEP_DELTAS.some(([dx, dz]) => isRelational(view.get(x + dx, y, z + dz)))) seeds.push([x, y, z]);
+    }
+    if (seeds.length) {
+      for (const [x, y, z, state] of resolveRelations(view, seeds)) {
+        const key = `${x},${y},${z}`;
+        if (space && !sameState(state, view.get(x, y, z))) space.check(x, y, z, key, state, 'block connections', last.get(key));
+        overlay.set(key, state);
+      }
+    }
   }
 
   // Keep excavation claims and the earlier blocks a named grading step cut through.
-  for (const part of parts) for (const [key, state] of part.cells) {
-    if (state === null ? part.op !== 'grade_site' : !overlay.get(key) && !gradeWrites.has(key)) part.cells.delete(key);
+  for (const part of parts) {
+    const isGradePart = part.op === 'grade_site';
+    for (const [key, state] of part.cells) {
+      if (state === null ? !isGradePart : !overlay.get(key) && !(gradeWrites.size && gradeWrites.has(key))) part.cells.delete(key);
+    }
   }
   // What the cells of the new parts held before any part claimed them, as they are now, before anything is written.
-  for (const part of parts) for (const key of part.cells.keys()) if (!model.claims.has(key)) fresh.set(key, scene.blocks.get(key)?.state ?? null);
+  if (blocks.size) {
+    for (const part of parts) for (const key of part.cells.keys()) {
+      if (!model.claims.has(key)) {
+        const [x, y, z] = parseTriple(key);
+        fresh.set(key, blocks.stateAt(x, y, z) ?? null);
+      }
+    }
+  } else {
+    for (const part of parts) for (const key of part.cells.keys()) {
+      if (!model.claims.has(key)) fresh.set(key, null);
+    }
+  }
   // Cells that end as they began are left out, and parts being rebuilt first give back what they covered.
   const entries: [number, number, number, BlockState | null][] = [];
   const restores = model.restoresFor(planned.keys());
-  for (const [key, state] of new Map([...restores, ...overlay])) {
-    const current = scene.blocks.get(key)?.state ?? null;
-    if ((current ? stateKey(current) : null) === (state ? stateKey(state) : null)) continue;
-    const [x, y, z] = key.split(',').map(Number);
+  const finalCells = restores.size ? new Map([...restores, ...overlay]) : overlay;
+  for (const [key, state] of finalCells) {
+    const [x, y, z] = parseTriple(key);
+    const current = blocks.size ? (blocks.stateAt(x, y, z) ?? null) : null;
+    if (sameState(current, state)) continue;
     if (space && !overlay.has(key)) space.check(x, y, z, key, state, 'part restore', model.claims.get(key)?.at(-1));
     entries.push([x, y, z, state]);
   }
-  entries.sort((left, right) => left[1] - right[1] || left[2] - right[2] || left[0] - right[0]);
   const spaceReport = space?.report();
   if (spaceReport && !spaceReport.ok) {
     const first = spaceReport.examples[0];
@@ -389,7 +441,8 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
   const terrain = construction && terrainWrites && terrainReport(construction, overlay, key => {
     if (terrainWrites.has(key)) return terrainWrites.get(key)!;
     if (restores.has(key)) return restores.get(key)!;
-    return scene.blocks.get(key)?.state ?? null;
+    const [x, y, z] = parseTriple(key);
+    return blocks.stateAt(x, y, z) ?? null;
   }, supportPoints);
 
   return {
@@ -408,9 +461,10 @@ export function planProcedure(procedure: unknown, { model, scene, catalog, limit
     },
     /** Takes the plan into the ledger once the scene holds it. */
     commit() {
-      const rebuilt = parts.map(({ id, op, input, variables, box, refs, cells }) => partOf({
+      const rebuilt = parts.map(({ id, op, input, variables, box, refs, cells }) => partFromCells({
         id, op, input, variables, box, refs,
-        entries: [...cells].map(([key, own]) => [...key.split(',').map(Number), last.get(key) === id ? overlay.get(key) : own]) as [number, number, number, BlockState | null][],
+        cellMap: cells,
+        resolveState: (key, own) => (last.get(key) === id ? overlay.get(key) ?? null : own),
       }));
       for (const [key, state] of fresh) if (!model.claims.has(key) && !model.baseline.has(key)) model.baseline.set(key, state);
       model.levels = working.levels;

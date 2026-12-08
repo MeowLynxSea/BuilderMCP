@@ -445,7 +445,33 @@ export class BlockCatalog {
     return [...candidates].filter(block => matches(block.name, block));
   }
 
+  #stateStringCache = new Map<string, BlockState>();
+  #stateObjectCache = new WeakMap<object, BlockState>();
+
   state(input: unknown): BlockState {
+    if (typeof input === 'string') {
+      const cached = this.#stateStringCache.get(input);
+      if (cached) return cached;
+      const state = stateOf(input);
+      const base = this.blocks.get(state.name)?.state;
+      const properties = { ...base?.properties, ...state.properties };
+      if (this.#fluidProperties(state.name) && state.properties?.liquid_depth !== undefined && state.properties.level === undefined) delete properties.level;
+      const resolved = stateOf({ name: state.name, properties });
+      if (this.#stateStringCache.size >= 8192) this.#stateStringCache.clear();
+      this.#stateStringCache.set(input, resolved);
+      return resolved;
+    }
+    if (input && typeof input === 'object') {
+      const cached = this.#stateObjectCache.get(input);
+      if (cached) return cached;
+      const state = stateOf(input);
+      const base = this.blocks.get(state.name)?.state;
+      const properties = { ...base?.properties, ...state.properties };
+      if (this.#fluidProperties(state.name) && state.properties?.liquid_depth !== undefined && state.properties.level === undefined) delete properties.level;
+      const resolved = stateOf({ name: state.name, properties });
+      this.#stateObjectCache.set(input, resolved);
+      return resolved;
+    }
     const state = stateOf(input);
     const base = this.blocks.get(state.name)?.state;
     const properties = { ...base?.properties, ...state.properties };
