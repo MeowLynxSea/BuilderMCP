@@ -4,6 +4,7 @@ import { BlockStore } from './block-store.ts';
 import type { SectionChanges } from './block-store.ts';
 import type { BimModel } from '../bim/model.ts';
 import type { SitePlan } from '../bim/site-plan.ts';
+import type { ProjectVersions, Workspace } from './project-versions.ts';
 
 export type BlockEntity =
   | { patterns: Array<{ pattern: string; color: string }> }
@@ -136,7 +137,7 @@ function sameState(a: BlockState | null, b: BlockState | null) {
   return count === 0;
 }
 
-function sameBlockData(before: Omit<Block, 'pos'>, after: Omit<Block, 'pos'>) {
+export function sameBlockData(before: Omit<Block, 'pos'>, after: Omit<Block, 'pos'>) {
   return sameState(before.state, after.state) && sameBlockEntity(before.blockEntity, after.blockEntity);
 }
 
@@ -236,6 +237,7 @@ export class BuildScene {
   selection = new Set<string>();
   listeners = new Set<(change: SceneChange) => void>();
   design: SceneDesign = {};
+  versions?: ProjectVersions;
   history: HistoryEntry[] = [];
   future: HistoryEntry[] = [];
   revision = 0;
@@ -295,10 +297,23 @@ export class BuildScene {
     Object.assign(this, metadata);
     this.selection = new Set();
     this.design = {};
+    this.versions = undefined;
     this.history = [];
     this.future = [];
     this.revision = ++this.lastRevision;
     this.notify({ reset: true });
+  }
+
+  restoreWorkspace(workspace: Workspace) {
+    this.assertIdle();
+    this.blocks = workspace.blocks.copy();
+    this.name = workspace.name;
+    this.dataVersion = workspace.dataVersion;
+    this.design = { ...workspace.design };
+    this.selection = new Set();
+    this.history = [];
+    this.future = [];
+    this.revision = ++this.lastRevision;
   }
 
   snapshot(): Project {

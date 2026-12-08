@@ -7,6 +7,7 @@ import { PackList, PackProgress } from './ResourcePacks.tsx';
 import { ToastStack } from './ToastStack.tsx';
 import { Icon } from './Icon.tsx';
 import { PreferencesDialog } from './PreferencesDialog.tsx';
+import { ProjectVersionsDialog } from './ProjectVersionsDialog.tsx';
 
 export function EditorDialogs() {
   const actions = actionsView.useValue();
@@ -36,6 +37,7 @@ export function EditorDialogs() {
     </dialog>
 
     <PreferencesDialog />
+    <ProjectVersionsDialog />
     <dialog id="project-dialog" className="dlg-card dlg-card-sm">
       <form id="project-form" onSubmit={updateProject}>
         <div className="dlg-header"><h2>项目设置</h2><button className="icon-btn" type="button" data-close aria-label="关闭"><Icon name="x" /></button></div>

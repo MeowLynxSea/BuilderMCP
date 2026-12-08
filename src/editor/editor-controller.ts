@@ -3,7 +3,7 @@ import {
   brushView, paletteView, tabsView, packsView, packProgressView, selectionView,
   entityView, entityOptionsView, statusView, cursorView, fpsView, replayProgressView,
   paletteFiltersView, sceneView, viewportView, replayView, languageView, actionsView, preferencesView, editorSettingsView, mcpView,
-  projectDialogView, unsavedView, fileProgressView, windowView, onboardingView,
+  projectDialogView, versionDialogView, unsavedView, fileProgressView, windowView, onboardingView,
 } from './editor-view.ts';
 import type { McpAccess, PackInfo, PackProgressView, ToolId } from './editor-view.ts';
 import { isAbsolute } from '@tauri-apps/api/path';
@@ -52,6 +52,7 @@ interface ProjectTab {
   file: ProjectFile | null;
   placeholder: boolean;
   savedRevision: number;
+  savedVersionGeneration?: number;
   recording?: Recording | null;
   lastRecording?: Recording | null;
 }
@@ -207,7 +208,8 @@ function setAction(id: string, action: (...args: any[]) => unknown) {
 }
 
 function isProjectDirty(project: ProjectTab = activeProject) {
-  return project.scene.revision !== project.savedRevision;
+  return project.scene.revision !== project.savedRevision ||
+    project.scene.versions?.generation !== project.savedVersionGeneration;
 }
 
 function requireSavedProject(discardUnsaved: unknown = false) {
@@ -468,6 +470,7 @@ function updateSceneLimit() {
 
 function updateScene(change: SceneChange = {}) {
   if (!change.selection) {
+    if (versionDialogView.get()?.scene === build) versionDialogView.patch({ revision: build.revision, dirty: isProjectDirty() });
     renderProjectTabs();
     sceneView.patch({
       count: build.blocks.size, blockLimit: build.blockLimit, bounds: build.bounds,
@@ -1004,6 +1007,7 @@ function activateProject(project: ProjectTab) {
   observeScene();
   brushPopover.hidePopover();
   closeDialog(byId<HTMLDialogElement>('project-dialog'));
+  closeDialog(byId<HTMLDialogElement>('versions-dialog'));
   headerMenus.close();
   firstCorner = null;
   inspectedBlock = undefined;
@@ -1054,7 +1058,8 @@ async function readProjectTab(source: string | File, report: (name: string, stag
   await report(filename, `读取工程${position}`);
   const file = await (path === null ? readBrowserProjectFile(source as File, projectClipboard, appSettings.blockLimit) : readProjectFile(path, projectClipboard, appSettings.blockLimit));
   await report(filename, `载入方块${position}`);
-  if ('scene' in file) return { scene: file.scene, file: { path: file.path, format: file.format }, placeholder: false, savedRevision: file.scene.revision };
+  if ('scene' in file) return { scene: file.scene, file: { path: file.path, format: file.format }, placeholder: false,
+    savedRevision: file.scene.revision, savedVersionGeneration: file.scene.versions?.generation };
   return createProjectTab(file.project, { path: file.path, format: file.format });
 }
 
@@ -1145,10 +1150,12 @@ function writeProject(project: ProjectTab, path: string | null, overwrite: boole
     const { scene } = project;
     await report(path ? fileInfo(path).filename : `${safeFilename(scene.name)}.builder`, '编码并写入文件');
     const revision = scene.revision;
+    const versionGeneration = scene.versions?.generation;
     const blockCount = scene.blocks.size;
     const saved = await saveNativeProject(scene, path, overwrite);
     project.file = { path: desktop ? saved.path : null, format: saved.format };
     project.savedRevision = revision;
+    project.savedVersionGeneration = versionGeneration;
     if (project === activeProject) updateScene();
     else renderProjectTabs();
     toast('已保存 .builder');
@@ -1603,6 +1610,27 @@ setAction('project-open', () => openEditorProjects(chooseStructureFiles));
 setAction('project-save', () => projectAction(() => saveCurrentProject()));
 setAction('project-close', () => closeProjectTab(activeProject));
 setAction('project-settings', projectSettings);
+function editVersions<T>(scene: BuildScene, action: (scene: BuildScene) => T) {
+  return projectAction(async () => {
+    if (scene !== build) throw new Error('当前项目已切换，请重新打开版本管理。');
+    if (recording || replayView.get().locked) throw new Error('请先结束录制或回放。');
+    const result = await action(scene);
+    updateScene();
+    return result;
+  });
+}
+
+setAction('project-versions', () => {
+  build.assertIdle();
+  const project = activeProject;
+  const scene = project.scene;
+  flushSync(() => versionDialogView.set({
+    scene, revision: scene.revision, dirty: isProjectDirty(project),
+    run: action => editVersions(scene, action),
+    save: () => projectAction(() => saveCurrentProject(project)),
+  }));
+  openDialog(byId<HTMLDialogElement>('versions-dialog'));
+});
 setAction('app-settings', category => showPreferences(category));
 setAction('scene-settings', projectSettings);
 setAction('search-blocks', () => paletteSearch.focus());
@@ -1822,6 +1850,7 @@ if (desktop) {
       access: () => mcpAccess,
       importResourcePack: importMcpResourcePack,
       editScene,
+      editVersions: action => editVersions(build, action),
       applyHistory,
       copySelection,
       startRecording,

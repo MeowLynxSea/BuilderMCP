@@ -571,12 +571,15 @@ mod tests {
             [
                 "analyze",
                 "capture_screenshot",
+                "compare_project_versions",
                 "get_model",
                 "get_replay_export",
                 "get_scene",
                 "list_blocks",
                 "list_build_steps",
+                "list_project_versions",
                 "render_block_states",
+                "review_project_merge",
                 "search_palette"
             ]
         );

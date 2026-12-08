@@ -78,13 +78,16 @@ npm run tauri dev
 
 服务监听本机回环地址。桌面版可在「MCP 设置」中应用新端口并复制新地址。端口被占用时，现有地址继续可用。首次启动使用 `BUILDER_MCP_PORT` 或默认端口 `38741`，之后优先使用保存的端口。
 
-访问权限可选「不允许」「只读」「读写」，默认读写并记住选择。只读可查询场景和方块数据，获取截图、模型预览和回放导出进度。读写可编辑场景和操作文件，导入资源包另需临时授权。
+访问权限可选「不允许」「只读」「读写」，默认读写并记住选择。只读可查询场景、方块和工程版本，比较差异、审查合并，获取截图、模型预览和回放导出进度。读写可编辑场景、操作文件、创建快照和分支、切换分支及执行合并，导入资源包另需临时授权。
 
 「偏好设置 → MCP → 调用超时与上限」可修改并保存超时、请求体大小、等待请求数及各工具的批量、分页和图片尺寸上限。普通调用默认等待 120 秒，导入资源包默认等待 300 秒。排队时间计入超时，超时后操作仍可能完成。大批量写入默认每次最多 10 万条，填充包围盒最多 400 万格，两种操作也受场景方块上限约束。设置应用后对新请求立即生效。若客户端缓存了工具参数，重新连接即可获取新的参数范围。
 
 | 操作 | MCP 工具 |
 | --- | --- |
-| 新建、打开和保存结构 | `new_project`、`open_project`、`save_project` |
+| 新建、打开和保存工程 | `new_project`、`open_project`、`save_project` |
+| 查询版本历史与差异 | `list_project_versions`、`compare_project_versions` |
+| 建立快照、创建和切换分支 | `create_project_snapshot`、`create_project_branch`、`checkout_project_branch` |
+| 审查、逐项审批和合并分支 | `review_project_merge`、`merge_project_branch` |
 | 读取场景、方块及状态 | `get_scene`、`list_blocks`、`search_palette` |
 | 导入全局资源包 | `import_resource_pack` |
 | 放置、替换、填充、删除 | `set_blocks`、`fill_box`、`remove_box` |

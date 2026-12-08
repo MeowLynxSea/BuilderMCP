@@ -21,6 +21,7 @@ export function EditorHeader() {
             <button id="project-open" onClick={() => actions['project-open']?.()} className="ctx-item" aria-keyshortcuts="Control+O Meta+O"><span className="ctx-icon"><Icon name="folder-open" /></span><span className="ctx-label">打开文件…</span><kbd className="ctx-shortcut">Ctrl+O</kbd></button>
             <button id="project-save" onClick={() => actions['project-save']?.()} className="ctx-item" aria-keyshortcuts="Control+S Meta+S"><span className="ctx-icon"><Icon name="save" /></span><span className="ctx-label">保存</span><kbd className="ctx-shortcut">Ctrl+S</kbd></button>
             <div className="ctx-sep" role="separator"></div>
+            <button id="project-versions" onClick={() => actions['project-versions']?.()} className="ctx-item" aria-haspopup="dialog" aria-controls="versions-dialog"><span className="ctx-icon"><Icon name="layers" /></span><span className="ctx-label">工程版本管理…</span></button>
             <button id="project-settings" onClick={() => actions['project-settings']?.()} className="ctx-item"><span className="ctx-icon"><Icon name="sliders-horizontal" /></span><span className="ctx-label">项目设置…</span></button>
             <button id="project-close" onClick={() => actions['project-close']?.()} className="ctx-item" aria-keyshortcuts="Control+W Meta+W"><span className="ctx-icon"><Icon name="x" /></span><span className="ctx-label">关闭当前标签页</span><kbd className="ctx-shortcut">Ctrl+W</kbd></button>
           </div>

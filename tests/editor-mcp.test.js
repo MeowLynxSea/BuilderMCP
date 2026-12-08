@@ -171,3 +171,59 @@ test('MCP mirrors a prop, spaces copies and scatters them on a stepped roof', as
   assert.deepEqual(await call('scatter_on_surface', args), scatter);
   assert.deepEqual(scene.selected, placed);
 });
+
+test('MCP version tools review, apply and persist partial and full merges', async () => {
+  let scene = new BuildScene(emptyProject());
+  let access = 'read_write';
+  const call = editorMcp(() => scene, {
+    access: () => access,
+    catalog: () => ({ state: stateOf }),
+    editVersions: async action => action(scene),
+    status() {},
+  });
+  const set = (x, state) => call('set_blocks', { blocks: [{ pos: [x, 0, 0], state }] });
+  const commit = message => call('create_project_snapshot', { message });
+  const checkout = branch => call('checkout_project_branch', { branch });
+  const review = source_branch => call('review_project_merge', { source_branch });
+  const merge = (review_id, decisions) => call('merge_project_branch', { review_id, decisions });
+  const list = args => call('list_project_versions', args);
+
+  assert.equal((await list({})).head, null);
+  await set(0, 'stone');
+  assert.equal((await commit('Base')).id, 1);
+  await call('create_project_branch', { name: 'option', snapshot_id: 1 });
+  await checkout('option');
+  await set(0, 'glass');
+  await set(16, 'gold_block');
+  assert.equal((await commit('Option')).id, 2);
+  await checkout('主分支');
+  await set(0, 'bricks');
+  await assert.rejects(checkout('option'), /建立快照/);
+  await commit('Target');
+
+  access = 'read_only';
+  const difference = await call('compare_project_versions', { from_snapshot: 1, to_snapshot: 2, limit: 1 });
+  assert.equal(difference.total, 2);
+  assert.equal(difference.nextOffset, 1);
+  const first = await review('option');
+  assert.equal(first.total, 2);
+  const detail = await call('review_project_merge', { review_id: first.reviewId, row_id: 'blocks:0,0,0' });
+  assert.equal(detail.cells.items[0].conflict, true);
+  assert.equal(detail.cells.items[0].source.state.name, 'minecraft:glass');
+  await assert.rejects(merge(first.reviewId, { 'blocks:1,0,0': 'source' }), /read-only/);
+  assert.equal((await list({})).head, 3);
+
+  access = 'read_write';
+  assert.equal((await merge(first.reviewId, { 'blocks:1,0,0': 'source' })).partial, true);
+  await assert.rejects(merge(first.reviewId, {}), /stale/);
+  assert.deepEqual((await list({ snapshot_id: 4 })).decisions.items, [['blocks:1,0,0', 'source']]);
+  const { encodeNativeProject, decodeNativeProject } = await import('../src/core/native-project.ts');
+  scene = await decodeNativeProject(encodeNativeProject(scene));
+  const next = await review('option');
+  assert.deepEqual(next.items.map(item => item.id), ['blocks:0,0,0']);
+  const result = await merge(next.reviewId, { 'blocks:0,0,0': 'source' });
+  assert.equal(result.partial, false);
+  assert.deepEqual(result.snapshot.parents, [4, 2]);
+  assert.equal(scene.blocks.at(0, 0, 0).state.name, 'minecraft:glass');
+  assert.equal(scene.blocks.at(16, 0, 0).state.name, 'minecraft:gold_block');
+});

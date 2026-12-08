@@ -1,5 +1,7 @@
 import { boundsOf, boxBetween, inBox, point, stateKey, stateOf, validateStateProperties } from '../core/scene.ts';
 import type { BuildScene, Position } from '../core/scene.ts';
+import { compareWorkspaces, ProjectVersions, sectionDifferences, workingVersion } from '../core/project-versions.ts';
+import type { ReviewChoice, VersionReview, VersionSnapshot } from '../core/project-versions.ts';
 import { blockEntityOf } from '../core/block-entities.ts';
 import { analyze } from '../bim/analyze.ts';
 import { BimModel, modelOf, restoreModel, serializeModel } from '../bim/model.ts';
@@ -49,6 +51,7 @@ export interface EditorApi {
   access(): McpAccess;
   importResourcePack(args: McpArgs): any;
   editScene(action: (scene: BuildScene) => any): Promise<any>;
+  editVersions?(action: (scene: BuildScene) => unknown): Promise<unknown>;
   applyHistory(action: 'undo' | 'redo'): Promise<any>;
   copySelection(): any;
   startRecording(): any;
@@ -97,8 +100,100 @@ function placementState(catalog: BlockCatalog, input: unknown, label: string) {
   return catalog.state(state);
 }
 
+function snapshotInfo({ id, message, date, parents, merge }: VersionSnapshot) {
+  return { id, message, date, parents, ...(merge && { merge: { source: merge.source, base: merge.base, decisions: merge.decisions.length } }) };
+}
+
+function versionHandlers(editor: EditorApi): Record<string, McpHandler> {
+  const reviews = new WeakMap<BuildScene, { id: string; revision: number; generation: number; review: VersionReview }>();
+  const repository = (scene: BuildScene) => {
+    if (!scene.versions) throw new Error('Create an initial snapshot first.');
+    return scene.versions;
+  };
+  const snapshot = (scene: BuildScene, id: unknown) => {
+    if (!Number.isSafeInteger(id) || Number(id) < 1) throw new Error('Snapshot ID must be a positive integer.');
+    return repository(scene).snapshotAt(Number(id));
+  };
+  const edit = (scene: BuildScene, action: () => unknown) => editor.editVersions ? editor.editVersions(current => {
+    if (current !== scene) throw new Error('The active project changed.');
+    return action();
+  }) : action();
+  function reviewed(scene: BuildScene, id: unknown) {
+    const cached = reviews.get(scene);
+    if (!cached || cached.id !== id || cached.revision !== scene.revision || cached.generation !== scene.versions?.generation) {
+      throw new Error('The merge review is unavailable or stale. Request a new review.');
+    }
+    return cached;
+  }
+  function diffPage(diff: Pick<VersionReview, 'base' | 'source' | 'target' | 'rows'> | Awaited<ReturnType<typeof compareWorkspaces>>, args: McpArgs, limits: McpLimits) {
+    const max = Math.min(256, limits.listBlocks);
+    if (args.row_id === undefined) {
+      const summary = page(diff.rows, args.offset, args.limit, max);
+      return { ...summary, items: (summary.items as typeof diff.rows).map(row => row.kind === 'blocks' ? row : { id: row.id, kind: row.kind, conflicts: row.conflicts }) };
+    }
+    const row = diff.rows.find(item => item.id === args.row_id);
+    if (!row) throw new Error('Unknown difference row.');
+    if (row.kind === 'blocks') return { row, cells: page([...sectionDifferences(diff, row.section)], args.offset, args.limit, max) };
+    if (row.id !== 'model') return { row };
+    const summarize = (value: unknown) => {
+      if (!value) return null;
+      const model = value as ReturnType<typeof serializeModel>;
+      return { levels: model.levels, axes: model.axes, baselineCells: model.baseline.length,
+        parts: page(model.parts.map(({ id, op, box, cells }) => ({ id, op, box, cellCount: cells.length / 3 })), args.offset, args.limit, max) };
+    };
+    return { row: { ...row, base: summarize(row.base), target: summarize(row.target), source: summarize(row.source) } };
+  }
+  return {
+    list_project_versions: (args, scene) => {
+      const repo = scene.versions;
+      const selected = args.snapshot_id === undefined ? undefined : snapshot(scene, args.snapshot_id);
+      return { branch: repo?.currentBranch ?? null, head: repo?.head.id ?? null, hasUnsnapshottedChanges: repo ? !repo.isClean(scene) : null,
+        branches: [...(repo?.branches ?? [])].map(([name, head]) => ({ name, head })),
+        ...(selected ? { snapshot: snapshotInfo(selected), decisions: page(selected.merge?.decisions ?? [], args.offset, args.limit, 256) }
+          : { snapshots: page([...(repo?.snapshots ?? [])].reverse().map(snapshotInfo), args.offset, args.limit, 256) }) };
+    },
+    create_project_snapshot: ({ message }, scene) => edit(scene, () => snapshotInfo(ProjectVersions.saveSnapshot(scene, message))),
+    create_project_branch: ({ name, snapshot_id }, scene) => edit(scene, () => {
+      const head = snapshot(scene, snapshot_id).id;
+      repository(scene).createBranch(name, head);
+      return { name: name.trim(), head };
+    }),
+    checkout_project_branch: ({ branch }, scene) => edit(scene, () => {
+      const repo = repository(scene);
+      repo.checkout(scene, branch);
+      return { branch: repo.currentBranch, snapshot: snapshotInfo(repo.head) };
+    }),
+    compare_project_versions: async (args, scene, limits) => {
+      const before = snapshot(scene, args.from_snapshot);
+      const after = args.to_snapshot === undefined ? workingVersion(scene) : snapshot(scene, args.to_snapshot);
+      const revision = scene.revision;
+      return { fromSnapshot: before.id, toSnapshot: args.to_snapshot ?? null, revision,
+        ...diffPage(await compareWorkspaces(before, after), args, limits) };
+    },
+    review_project_merge: async (args, scene, limits) => {
+      if ((args.source_branch === undefined) === (args.review_id === undefined)) throw new Error('Supply exactly one of source_branch or review_id.');
+      if (args.review_id === undefined) {
+        const review = await repository(scene).reviewMerge(scene, args.source_branch);
+        reviews.set(scene, { id: crypto.randomUUID(), revision: scene.revision, generation: repository(scene).generation, review });
+      }
+      const cached = reviewed(scene, args.review_id ?? reviews.get(scene)?.id);
+      const { review } = cached;
+      return { reviewId: cached.id, base: review.base.id, target: review.target.id, source: review.source.id,
+        sourceBranch: review.sourceBranch, ...diffPage(review, args, limits) };
+    },
+    merge_project_branch: ({ review_id, decisions }, scene) => edit(scene, async () => {
+      const { review } = reviewed(scene, review_id);
+      if (!decisions || typeof decisions !== 'object' || Array.isArray(decisions)) throw new Error('decisions must map row IDs to explicit choices.');
+      const merged = await repository(scene).merge(scene, review, new Map<string, ReviewChoice>(Object.entries(decisions)));
+      reviews.delete(scene);
+      return { snapshot: snapshotInfo(merged), partial: merged.parents.length === 1 };
+    }),
+  };
+}
+
 export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
   const handlers: Record<string, McpHandler> = {
+    ...versionHandlers(editor),
     get_scene: (_, scene) => ({
       sitePlan: sitePlanOf(scene) ? { total: sitePlanOf(scene)!.regions.length } : null,
       ...editor.projectInfo(), blockLimit: scene.blockLimit, language: editor.catalog().locale, bounds: scene.bounds,

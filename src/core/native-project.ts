@@ -5,6 +5,8 @@ import { CHUNK_SIZE, chunkKey, chunkOrigin } from './block-store.ts';
 import type { BlockStore } from './block-store.ts';
 import { BuildScene, cellKey, isAir, point, projectMetadata, stateOf } from './scene.ts';
 import type { Block, Clipboard, HistoryEntry, SceneDesign } from './scene.ts';
+import { ProjectVersions, versionLabel } from './project-versions.ts';
+import type { MergeRecord, VersionSnapshot } from './project-versions.ts';
 
 export const NATIVE_PROJECT_FORMAT = 'builder';
 const MAGIC = 'buildermcp.project';
@@ -28,7 +30,8 @@ export function* encodeNativeProject(scene: BuildScene) {
     yield { type: 'design', model: model && models.get(model), sitePlan, procedures };
   }
   function* records() {
-    yield { type: MAGIC, version: 1, name: scene.name, dataVersion: scene.dataVersion,
+    const repo = scene.versions;
+    yield { type: MAGIC, version: repo ? 2 : 1, name: scene.name, dataVersion: scene.dataVersion,
       revision: scene.revision, lastRevision: scene.lastRevision, selection: [...scene.selection] };
     for (const key of scene.blocks.sectionKeys()) {
       yield { type: 'section', key, data: sectionData(scene.blocks, key, scene.blocks.section(key)) };
@@ -44,6 +47,18 @@ export function* encodeNativeProject(scene: BuildScene) {
           design: design && [designs.get(design.before), designs.get(design.after)],
           sections: sections && [...sections].map(([key, section]) => [key, sectionData(scene.blocks, key, section)]) };
       }
+    }
+    if (repo) {
+      for (const { blocks, design, ...snapshot } of repo.snapshots) {
+        yield* designRecords(design);
+        yield { type: 'snapshot', ...snapshot, design: designs.get(design) };
+        const parent = snapshot.parents.length ? repo.snapshotAt(snapshot.parents[0]).blocks : undefined;
+        for (const key of new Set([...blocks.sectionKeys(), ...(parent?.sectionKeys() ?? [])])) {
+          const section = blocks.section(key);
+          if (section !== parent?.section(key)) yield { type: 'snapshot-section', key, data: sectionData(blocks, key, section) };
+        }
+      }
+      yield { type: 'branches', branches: [...repo.branches], current: repo.currentBranch, headRevision: repo.headRevision };
     }
     yield { type: 'end', blocks: scene.blocks.size };
   }
@@ -134,6 +149,9 @@ export async function decodeNativeProject(source: AsyncIterable<Uint8Array> | It
   let lastYield = performance.now();
   const designs: SceneDesign[] = [];
   const models: BimModel[] = [];
+  const snapshots: VersionSnapshot[] = [];
+  let snapshotSections = new Set<string>();
+  let versioned = false;
   const designAt = (index: unknown) => designs[integer(index, 0, designs.length - 1)];
   const metadata = (value: { name?: unknown; dataVersion?: unknown }) => projectMetadata(value?.name, value?.dataVersion);
   for await (const line of lines(source)) {
@@ -141,7 +159,8 @@ export async function decodeNativeProject(source: AsyncIterable<Uint8Array> | It
     let row;
     try { row = JSON.parse(line); } catch { invalid(); }
     if (!scene) {
-      if (row?.type !== MAGIC || row.version !== 1) throw new Error('工程文件版本不受支持。');
+      if (row?.type !== MAGIC || (row.version !== 1 && row.version !== 2)) throw new Error('工程文件版本不受支持。');
+      versioned = row.version === 2;
       scene = new BuildScene({ version: 1, ...metadata(row), blocks: [] }, clipboard, blockLimit);
       scene.lastRevision = integer(row.lastRevision, 1);
       scene.revision = integer(row.revision, 1, scene.lastRevision);
@@ -183,8 +202,57 @@ export async function decodeNativeProject(source: AsyncIterable<Uint8Array> | It
         entry.weight = integer(row.weight, 1);
       }
       (row.type === 'history' ? scene.history : scene.future).push(entry);
+    } else if (versioned && !scene.versions && row?.type === 'snapshot') {
+      const id = snapshots.length + 1;
+      if (row.id !== id || !Array.isArray(row.parents) || row.parents.length > 2 || (id === 1) !== (row.parents.length === 0)) invalid();
+      const parents = row.parents.map((value: unknown) => integer(value, 1, id - 1)) as number[];
+      if (new Set(parents).size !== parents.length) invalid();
+      let merge: MergeRecord | undefined;
+      if (row.merge !== undefined) {
+        if (!row.merge || !parents.length || !Array.isArray(row.merge.decisions)) invalid();
+        const source = integer(row.merge.source, 1, id - 1);
+        const base = integer(row.merge.base, 1, Math.min(source, parents[0]));
+        if (source === parents[0] || (parents.length === 2 && parents[1] !== source)) invalid();
+        const seen = new Set<string>();
+        const decisions = row.merge.decisions.map((entry: unknown) => {
+          if (!Array.isArray(entry) || entry.length !== 2) invalid();
+          const [key, choice] = entry;
+          if (typeof key !== 'string' || seen.has(key) || !['target', 'source', 'clean'].includes(choice)) invalid();
+          if (key.startsWith('blocks:')) keyPoint(key.slice(7), CHUNK_SIZE);
+          else if (!['name', 'dataVersion', 'model', 'sitePlan', 'procedures'].includes(key) || choice === 'clean') invalid();
+          if (choice === 'clean' && parents.length === 2) invalid();
+          seen.add(key);
+          return [key, choice];
+        });
+        merge = { source, base, decisions };
+      } else if (parents.length === 2) invalid();
+      const blocks = parents.length ? snapshots[parents[0] - 1].blocks.copy() : scene.blocks.emptyCopy();
+      snapshots.push({ id, parents, date: integer(row.date), message: versionLabel(row.message, 120),
+        ...metadata(row), blocks, design: designAt(row.design), merge });
+      snapshotSections = new Set();
+    } else if (versioned && !scene.versions && row?.type === 'snapshot-section') {
+      const snapshot = snapshots.at(-1);
+      if (!snapshot) invalid();
+      keyPoint(row.key, CHUNK_SIZE);
+      if (snapshotSections.has(row.key)) invalid();
+      snapshotSections.add(row.key);
+      const store = snapshot.blocks.emptyCopy();
+      if (row.data !== null) readSection(store, row.key, row.data);
+      else if (!snapshot.blocks.hasSection(row.key)) invalid();
+      snapshot.blocks.replaceSections(new Map([[row.key, store.section(row.key)]]));
+    } else if (versioned && !scene.versions && row?.type === 'branches') {
+      if (!snapshots.length || !Array.isArray(row.branches)) invalid();
+      const branches = new Map<string, number>();
+      for (const entry of row.branches) {
+        if (!Array.isArray(entry) || entry.length !== 2) invalid();
+        const name = versionLabel(entry[0], 60);
+        if (branches.has(name)) invalid();
+        branches.set(name, integer(entry[1], 1, snapshots.length));
+      }
+      if (!branches.has(row.current)) invalid();
+      scene.versions = new ProjectVersions(snapshots, branches, row.current, integer(row.headRevision, 1, scene.lastRevision));
     } else if (row?.type === 'end') {
-      if (row.blocks !== scene.blocks.size) invalid();
+      if (row.blocks !== scene.blocks.size || versioned !== Boolean(scene.versions)) invalid();
       ended = true;
     } else invalid();
     if (performance.now() - lastYield > 12) {

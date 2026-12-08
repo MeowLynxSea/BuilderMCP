@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { DEFAULT_LOCALE } from '../packs/locales.ts';
 import { DEFAULT_BLOCK_LIMIT } from '../core/scene.ts';
-import type { Block, BlockState, Box, Position } from '../core/scene.ts';
+import type { Block, BlockState, Box, BuildScene, Position } from '../core/scene.ts';
 import type { BlockEntry } from '../core/blocks.ts';
 import type { BlockCatalog, ResourcePack } from '../packs/resource-pack.ts';
 import type { ModelPreview } from '../rendering/model-preview.ts';
@@ -319,6 +319,13 @@ export const cursorView = viewState<Position | null>(null);
 export const fpsView = viewState<string>('— FPS');
 export const replayProgressView = viewState<ReplayProgressView | null>(null);
 export const projectDialogView = viewState<ProjectDialogView | null>(null);
+export const versionDialogView = viewState<{
+  scene: BuildScene;
+  revision: number;
+  dirty: boolean;
+  run: <T>(action: (scene: BuildScene) => T) => Promise<Awaited<T>>;
+  save: () => Promise<unknown>;
+} | null>(null);
 export const unsavedView = viewState<UnsavedView | null>(null);
 export const fileProgressView = viewState<FileProgressView | null>(null);
 export const fileDropView = viewState<boolean>(false);
