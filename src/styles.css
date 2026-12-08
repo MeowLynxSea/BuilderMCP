@@ -256,12 +256,45 @@ html.mac .app-shell.fullscreen .drag-region { padding-left: 12px; }
 .workspace {
   flex: 1;
   min-height: 0;
+  position: relative;
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr) 272px;
+  /* 两侧栏宽度由 JS 注入：可拖动调节并持久化 */
+  grid-template-columns: var(--library-w, 240px) minmax(0, 1fr) var(--inspector-w, 272px);
   isolation: isolate;
 }
 .library, .inspector { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 /* 侧栏直接落在窗口框上：与画布卡片之间靠留缝分开，不画分割线 */
+
+/* 侧栏与画布之间的拖拽分隔条：默认隐形，悬停时才显形 */
+.panel-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 3;
+  width: 11px;
+  margin-left: -5.5px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  background: transparent;
+  transition: background-color var(--motion-transition-fast);
+}
+.panel-resizer-left { left: var(--library-w, 240px); }
+.panel-resizer-right { left: auto; right: var(--inspector-w, 272px); margin-left: 0; margin-right: -5.5px; }
+.panel-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  margin-left: -0.5px;
+  background: transparent;
+  transition: background-color var(--motion-transition-fast);
+}
+.panel-resizer:hover::after,
+.panel-resizer:focus-visible::after { background: var(--accent); }
+.panel-resizer:focus-visible { outline: none; }
 .library-top { flex: none; padding: 0 12px 12px; }
 .panel-heading {
   display: flex;
@@ -922,11 +955,9 @@ dialog.st-card { width: min(740px, calc(100vw - 48px)); height: min(560px, 85vh)
   .view-actions .toolbar-divider { margin-inline: 1px; }
 }
 @media (max-width: 1150px) {
-  .workspace { grid-template-columns: 224px minmax(0, 1fr) 244px; }
   .inspector-section { padding: 10px 12px; }
 }
 @media (max-width: 780px) {
-  .workspace { grid-template-columns: 168px minmax(0, 1fr) 184px; }
   .palette { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .drag-region { padding-left: 8px; }
   .edition, .viewport-fps { display: none; }
