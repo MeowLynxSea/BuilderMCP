@@ -29,9 +29,11 @@
 | `read_only` | 所有写工具报 `This tool requires read/write MCP access.` |
 | `disabled` | 所有工具都报 `MCP access is disabled in the editor's settings.` |
 
-`read_only` 下**可以**用：`get_scene`、`search_palette`、`list_blocks`、`list_build_steps`、`analyze`、`get_model`、`capture_screenshot`、`render_block_states`、`get_replay_export`。
+`read_only` 下**可以**用：`get_scene`、`search_palette`、`list_blocks`、`list_build_steps`、`analyze`、`get_model`、`capture_screenshot`、`render_block_states`、`get_replay_export`、`select_box`、`copy_selection`、`set_camera`。
 
-`read_only` 下**不能**用：`set_blocks`、`fill_box`、`remove_box`、`select_box`、`copy_selection`、`paste_selection`、`transform_selection`、`mirror_selection`、`array_selection`、`scatter_on_surface`、`build`、`edit_model`、`site_plan`（连只读的 `list`/`get` 也会被拒）、`save_project`、`export_structure`、`new_project`、`open_project`、`import_resource_pack`、`undo_redo`、录制与回放导出。
+`read_only` 下**不能**用：`set_blocks`、`fill_box`、`remove_box`、`paste_selection`、`transform_selection`、`mirror_selection`、`array_selection`、`scatter_on_surface`、`build`、`edit_model`、`site_plan`（连只读的 `list`/`get` 也会被拒）、`save_project`、`export_structure`、`new_project`、`open_project`、`import_resource_pack`、`undo_redo`、录制与回放导出。
+
+哪些工具归入「只读」由工具声明的 MCP 注解 `readOnlyHint` 决定：只读工具同时声明 `destructiveHint: false` 与 `idempotentHint: true`。取选区、复制选区和移动相机都算只读，因为它们只动视图和剪贴板，不改工程数据。
 
 遇到只读模式：先把能做的检查和截图做完，告诉用户需要切到读写模式，而不是反复重试写工具。
 

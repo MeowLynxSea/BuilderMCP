@@ -572,6 +572,7 @@ mod tests {
                 "analyze",
                 "capture_screenshot",
                 "compare_project_versions",
+                "copy_selection",
                 "get_model",
                 "get_replay_export",
                 "get_scene",
@@ -581,7 +582,9 @@ mod tests {
                 "list_project_versions",
                 "render_block_states",
                 "review_project_merge",
-                "search_palette"
+                "search_palette",
+                "select_box",
+                "set_camera"
             ]
         );
         assert!(tools.iter().all(|tool| !Access::Disabled.permits(tool)));
@@ -607,6 +610,42 @@ mod tests {
         assert!(state.tool_error(import).is_none());
         state.preferences.access = Access::ReadOnly;
         assert!(state.tool_error(import).unwrap().contains("read-only"));
+    }
+
+    #[test]
+    fn every_tool_declares_its_annotations() {
+        for tool in load_tools() {
+            let name = tool.name.as_ref();
+            let hints = tool
+                .annotations
+                .as_ref()
+                .unwrap_or_else(|| panic!("{name} declares no annotations"));
+            assert!(
+                hints.read_only_hint.is_some(),
+                "{name} declares no readOnlyHint"
+            );
+            assert!(
+                hints.destructive_hint.is_some(),
+                "{name} declares no destructiveHint"
+            );
+            assert!(
+                hints.idempotent_hint.is_some(),
+                "{name} declares no idempotentHint"
+            );
+            assert_eq!(hints.open_world_hint, Some(false), "{name} opens the world");
+            if hints.read_only_hint == Some(true) {
+                assert_eq!(
+                    hints.destructive_hint,
+                    Some(false),
+                    "{name} reads only but is marked destructive"
+                );
+                assert_eq!(
+                    hints.idempotent_hint,
+                    Some(true),
+                    "{name} reads only but is not marked idempotent"
+                );
+            }
+        }
     }
 
     #[test]

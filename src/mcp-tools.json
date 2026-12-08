@@ -35,7 +35,7 @@
   "tools": [
     {
       "name": "list_project_versions", "description": "List branches and page through snapshots of the active project, newest first. Supply snapshot_id to read that snapshot and page through its recorded merge decisions.",
-      "annotations": { "readOnlyHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "snapshot_id": { "type": "integer", "minimum": 1 },
         "offset": { "type": "integer", "minimum": 0 }, "limit": { "type": "integer", "minimum": 1, "maximum": 256 }
@@ -43,28 +43,28 @@
     },
     {
       "name": "create_project_snapshot", "description": "Create a snapshot of the active working copy, initializing the version history on the first call. Use save_project to persist the history in the .builder file.",
-      "annotations": { "destructiveHint": false, "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "required": ["message"], "properties": {
         "message": { "type": "string", "minLength": 1, "maxLength": 120 }
       } }
     },
     {
       "name": "create_project_branch", "description": "Create a branch at an existing snapshot without switching to it.",
-      "annotations": { "destructiveHint": false, "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "required": ["name", "snapshot_id"], "properties": {
         "name": { "type": "string", "minLength": 1, "maxLength": 60 }, "snapshot_id": { "type": "integer", "minimum": 1 }
       } }
     },
     {
       "name": "checkout_project_branch", "description": "Switch the active project to a named branch. Requires a clean working copy and resets undo and redo history.",
-      "annotations": { "destructiveHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "required": ["branch"], "properties": {
         "branch": { "type": "string", "minLength": 1, "maxLength": 60 }
       } }
     },
     {
       "name": "compare_project_versions", "description": "Compare a snapshot to another snapshot or the current working copy. Page through difference rows, then supply row_id to inspect a row. In a block row, offset and limit page through cells. In a BIM row, they page through part summaries.",
-      "annotations": { "readOnlyHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "required": ["from_snapshot"], "properties": {
         "from_snapshot": { "type": "integer", "minimum": 1 }, "to_snapshot": { "type": "integer", "minimum": 1 },
         "row_id": { "type": "string" }, "offset": { "type": "integer", "minimum": 0 }, "limit": { "type": "integer", "minimum": 1, "maximum": 256 }
@@ -72,7 +72,7 @@
     },
     {
       "name": "review_project_merge", "description": "Review a three-way merge from source_branch into the current branch. Start with source_branch and reuse the returned reviewId as review_id to page through rows or inspect row_id. Only the latest review for this project is retained. The working copy must match its branch snapshot.",
-      "annotations": { "readOnlyHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "oneOf": [{ "required": ["source_branch"] }, { "required": ["review_id"] }], "properties": {
         "source_branch": { "type": "string", "minLength": 1, "maxLength": 60 }, "review_id": { "type": "string" },
         "row_id": { "type": "string" }, "offset": { "type": "integer", "minimum": 0 }, "limit": { "type": "integer", "minimum": 1, "maximum": 256 }
@@ -80,19 +80,19 @@
     },
     {
       "name": "merge_project_branch", "description": "Apply explicit approval decisions from a current review_project_merge result and create a merge snapshot. Use source to adopt the source change, target to keep the target row, or clean to adopt only non-conflicting cells in a block row. Omitted rows are deferred. Save the .builder project to persist the merge.",
-      "annotations": { "destructiveHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "required": ["review_id", "decisions"], "properties": {
         "review_id": { "type": "string" }, "decisions": { "type": "object", "additionalProperties": { "enum": ["source", "target", "clean"] } }
       } }
     },
     {
       "name": "get_scene", "description": "Read the active project, open project tabs, unsaved status, Minecraft Java release, DataVersion, 64-bit world seed, bounds, block and selection counts, camera, the MCP access mode (read_write, read_only or disabled), and globally installed resource packs.",
-      "annotations": { "readOnlyHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false }
     },
     {
       "name": "site_plan", "description": "Manages an optional project site plan of geometric volumes, not blocks. list pages through regions, get reads one by id, add creates one region, update replaces one region by its id, remove deletes one region, set replaces the plan and clear removes it. Shapes: box, vertical cylinder, ellipsoid. Rules: guide (visual only), reserve (only named build part ids may enter), keep_clear (reject placement), preserve (reject changes to existing blocks). Use the editor's overlay toggle to control display.",
-      "annotations": { "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "action": { "enum": ["list", "get", "add", "update", "remove", "set", "clear"], "description": "Defaults to list, or set when plan is supplied." },
         "id": { "type": "string", "description": "Region id for get or remove." },
@@ -112,7 +112,7 @@
     },
     {
       "name": "new_project", "description": "Start a new empty project in the editor. Returns its name, the Minecraft Java release if known, DataVersion, 64-bit world seed and block count.",
-      "annotations": { "destructiveHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "minecraft_version": { "type": "string", "description": "Minecraft Java release, e.g. 1.21.1 or 26.3. Takes precedence over data_version. Defaults to the current project if neither is supplied." },
@@ -123,7 +123,7 @@
     },
     {
       "name": "open_project", "description": "Open one project using path, or open projects in separate tabs using paths. A path that is already open activates that tab. Batch mode returns projects, failed files with errors, and the active project. Restores the complete BIM project from .builder; also imports .nbt, .litematic and desktop .mcstructure.",
-      "annotations": { "destructiveHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "oneOf": [{ "required": ["path"] }, { "required": ["paths"] }], "additionalProperties": false, "properties": {
         "path": { "type": "string", "minLength": 1, "description": "Absolute file path on the machine running Builder MCP." },
         "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "Absolute project or structure paths to open in tabs. The first successful file becomes active." },
@@ -132,7 +132,7 @@
     },
     {
       "name": "save_project", "description": "Save the active project as .builder without a file picker. With no path, update its .builder file or create one in the app's exports directory. An explicitly requested structure format writes a copy, not a project save. Returns the saved path, format, byte size and block count.",
-      "annotations": { "destructiveHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "path": { "type": "string", "minLength": 1, "description": "Absolute destination path on the machine running Builder MCP. Its extension selects the default format." },
         "format": { "enum": ["builder", "nbt", "litematic", "mcstructure"], "description": "Defaults to the destination extension, or builder when no path is specified." },
@@ -141,7 +141,7 @@
     },
     {
       "name": "list_blocks", "description": "Read placed blocks and their states, including banner patterns, jigsaw settings, and chest loot tables when present. Results are ordered by Y, Z, X and paginated.",
-      "annotations": { "readOnlyHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "from": { "$ref": "#/$defs/cell" }, "to": { "$ref": "#/$defs/cell" },
         "offset": { "type": "integer", "minimum": 0 }, "limit": { "type": "integer", "minimum": 1, "default": 50 }
@@ -149,7 +149,7 @@
     },
     {
       "name": "search_palette", "description": "Search the loaded block catalog by display name or resource ID, optionally limited to one mod ID. Returns default states and allowed property values.",
-      "annotations": { "readOnlyHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "query": { "type": "string" },
         "mod_id": { "type": "string", "pattern": "^[a-z0-9_.-]+$", "description": "Exact block namespace, such as minecraft or create." },
@@ -159,14 +159,14 @@
     },
     {
       "name": "import_resource_pack", "description": "Add a local resource pack to the global library at highest priority. The desktop app links to its original path. Requires the user to enable resource pack imports in the editor's MCP settings. Returns the pack and its block state count after the catalog is updated.",
-      "annotations": { "destructiveHint": false, "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["path"], "additionalProperties": false, "properties": {
         "path": { "type": "string", "minLength": 1, "description": "Absolute path on the machine running the editor. Accepts .zip, .jar, or an unpacked resource pack directory containing assets." }
       } }
     },
     {
       "name": "set_blocks", "description": "Set individual cells in one undoable operation. Optionally set blockEntity for a banner, jigsaw, or an ordinary, trapped, or copper chest. Omit it to preserve existing data for the same block ID, or use null to clear it. Use a null state or minecraft:air to remove a cell.",
-      "annotations": { "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["blocks"], "additionalProperties": false, "properties": {
         "blocks": { "type": "array", "items": { "type": "object", "required": ["pos", "state"], "additionalProperties": false,
           "properties": { "pos": { "$ref": "#/$defs/cell" }, "state": { "anyOf": [{ "$ref": "#/$defs/state" }, { "type": "null" }] },
@@ -175,47 +175,47 @@
     },
     {
       "name": "fill_box", "description": "Fill an inclusive box with a block state. If hollow is true, fill the shell and clear the interior. Undo restores all affected cells.",
-      "annotations": { "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["from", "to", "state"], "additionalProperties": false, "properties": {
         "from": { "$ref": "#/$defs/cell" }, "to": { "$ref": "#/$defs/cell" }, "state": { "$ref": "#/$defs/state" }, "hollow": { "type": "boolean" }
       } }
     },
     {
       "name": "remove_box", "description": "Remove blocks inside an inclusive box. This operation can be undone.",
-      "annotations": { "destructiveHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["from", "to"], "additionalProperties": false, "properties": {
         "from": { "$ref": "#/$defs/cell" }, "to": { "$ref": "#/$defs/cell" }
       } }
     },
     {
       "name": "select_box", "description": "Select all existing blocks inside an inclusive box in the editor.",
-      "annotations": { "destructiveHint": false, "openWorldHint": false },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["from", "to"], "additionalProperties": false, "properties": {
         "from": { "$ref": "#/$defs/cell" }, "to": { "$ref": "#/$defs/cell" }
       } }
     },
     {
       "name": "copy_selection", "description": "Copy the currently selected blocks to the editor's clipboard. Returns the number of copied blocks and the bounding box dimensions [width, height, depth].",
-      "annotations": { "destructiveHint": false, "openWorldHint": false },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false }
     },
     {
       "name": "paste_selection", "description": "Paste the clipboard with its minimum corner at origin and select the pasted blocks. Copied blocks replace any blocks at their destination cells. Empty cells in the copy leave the destination intact. Undo reverts a paste in one step.",
-      "annotations": { "destructiveHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["origin"], "additionalProperties": false, "properties": {
         "origin": { "$ref": "#/$defs/cell" }
       } }
     },
     {
       "name": "transform_selection", "description": "Move, rotate about the Y axis clockwise as viewed from above, and resize the current selection. Rotation precedes resizing. The minimum corner stays fixed unless origin is specified. Cells outside the selection are preserved.",
-      "annotations": { "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "origin": { "$ref": "#/$defs/cell" }, "rotation": { "enum": [-270, -180, -90, 0, 90, 180, 270] }, "size": { "$ref": "#/$defs/size" }
       } }
     },
     {
       "name": "mirror_selection", "description": "Mirror the selected blocks across a coordinate axis plane or an explicit plane. By default replaces the selection; set copy to keep the original and create a mirrored copy. Block-facing properties are mirrored when supported.",
-      "annotations": { "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "axis": { "enum": ["x", "y", "z"], "description": "Mirror across the plane perpendicular to this axis, through the selected bounds center unless at is supplied." },
         "plane": { "enum": ["xy", "xz", "yz"], "description": "Mirror across this coordinate plane, through the selected bounds center unless at is supplied." },
@@ -225,7 +225,7 @@
     },
     {
       "name": "array_selection", "description": "Repeat the selection from the start point toward the end point, using each point as the copy's minimum corner. Count includes both endpoints; spacing steps along the segment without forcing an end copy. Positions are rounded to block cells. The source is preserved and counts as an instance if its minimum corner matches an array point. Overlaps abort the whole edit.",
-      "annotations": { "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["from", "to"], "additionalProperties": false, "properties": {
         "from": { "$ref": "#/$defs/cell" }, "to": { "$ref": "#/$defs/cell" },
         "count": { "type": "integer", "minimum": 2 }, "spacing": { "type": "number", "minimum": 1 }
@@ -233,7 +233,7 @@
     },
     {
       "name": "scatter_on_surface", "description": "Scatter the selected blocks as a rigid object above the highest supporting cell in each X/Z column inside the search region. density is the probability per sampled column. seed makes the result reproducible. Skip whole instances on collision or insufficient ground contact. skippedUnsupported counts instances skipped for insufficient contact.",
-      "annotations": { "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["from", "to", "density"], "additionalProperties": false, "properties": {
         "from": { "$ref": "#/$defs/cell" }, "to": { "$ref": "#/$defs/cell" },
         "density": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
@@ -243,24 +243,24 @@
     },
     {
       "name": "undo_redo", "description": "Undo or redo the last project edit, including edits made in the editor.",
-      "annotations": { "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["action"], "additionalProperties": false, "properties": {
         "action": { "enum": ["undo", "redo"] }
       } }
     },
     {
       "name": "start_recording", "description": "Record block edits from the current project state, including edits made in the editor or through MCP. A repeat call keeps the current recording and returns its initialBlockCount and stepCount.",
-      "annotations": { "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false }
     },
     {
       "name": "stop_recording", "description": "Stop the active block edit recording. Check stopped and stepCount to confirm this take contains edits. An empty take preserves the previous replay, if one exists.",
-      "annotations": { "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false }
     },
     {
       "name": "export_replay", "description": "Start exporting the last finished recording to a WebM video. The current camera pose stays fixed, and each recorded block edit takes 200 ms. Returns exportId immediately. Call get_replay_export with that ID to obtain the saved path or error.",
-      "annotations": { "destructiveHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "path": { "type": "string", "minLength": 1, "description": "Absolute destination .webm path on the machine running Builder MCP. Omit to generate a path in the app's exports directory." },
         "overwrite": { "type": "boolean", "default": false, "description": "Replace an existing destination file." },
@@ -269,14 +269,14 @@
     },
     {
       "name": "get_replay_export", "description": "Read an export's status and frame progress. Status is rendering, saving, completed, failed, or cancelled. Completed exports include path and bytes. Failed exports include an error message.",
-      "annotations": { "readOnlyHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["export_id"], "additionalProperties": false, "properties": {
         "export_id": { "type": "string", "minLength": 1, "description": "The exportId returned by export_replay." }
       } }
     },
     {
       "name": "set_camera", "description": "Switch projection or set a camera pose. The isometric preset uses orthographic projection by default. Returns the camera position, target, projection and its field of view or orthographic height.",
-      "annotations": { "destructiveHint": false, "openWorldHint": false },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "preset": { "enum": ["angled", "isometric", "front", "right", "top"] },
         "position": { "$ref": "#/$defs/vector" }, "target": { "$ref": "#/$defs/vector" },
@@ -289,7 +289,7 @@
     },
     {
       "name": "capture_screenshot", "description": "Return a PNG using the current camera and viewport aspect ratio. Set transparent to render the building alone on a transparent background.",
-      "annotations": { "readOnlyHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "width": { "type": "integer", "minimum": 256, "default": 1440, "description": "Maximum screenshot width or transparent render longest edge." },
         "transparent": { "type": "boolean", "default": false }
@@ -297,7 +297,7 @@
     },
     {
       "name": "render_block_states", "description": "Preview placed block models using the active resource packs. Wrap a state with blockEntity to show banner patterns. Returns one 256×256 transparent PNG per state in input order. Missing models or textures use a purple and black checkerboard. Air returns an empty image. Each image frames its block independently.",
-      "annotations": { "readOnlyHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["states"], "additionalProperties": false, "properties": {
         "states": { "type": "array", "minItems": 1, "items": { "anyOf": [
           { "$ref": "#/$defs/state" },
@@ -309,12 +309,12 @@
     },
     {
       "name": "export_structure", "description": "Export a copy of the current project as .nbt, .litematic or Bedrock .mcstructure with its minimum corner at [0,0,0]. Returns the local absolute path under the app's exports directory.",
-      "annotations": { "destructiveHint": false, "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["format"], "additionalProperties": false, "properties": { "format": { "$ref": "#/$defs/format" } } }
     },
     {
       "name": "list_build_steps", "description": "Describes the three-tier building system (Primitive steps, parametric Components, and Assemblies/reusable assets) and the build procedure syntax: each primitive step's arguments with their types, defaults and meaning, and how loops, conditions, templates, components, assemblies, expressions, references and part ids are written. Read it before the first build of a session. The materials section explains blocks, families and weighted mixes, and warns that a mix is drawn per cell and leaves a surface speckled. The library is too long to return in one go: without arguments it returns the hierarchy overview and table of contents, and a section is read at a time with the section argument. Every answer also names the directory of the skill the app ships with, which holds the workflow and the step references: read it before the first build of a session.",
-      "annotations": { "readOnlyHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "section": { "type": "string", "description": "Read only this section of the library, by the id given in the table of contents." },
         "op": { "type": "string", "description": "Describe only the primitive step with this name." }
@@ -322,7 +322,7 @@
     },
     {
       "name": "list_assets", "description": "Browse or inspect parametric Components (Tier 2) and Assemblies / reusable architectural assets (Tier 3) across the active project, the persistent global asset library, and built-in definitions. Call with no id to search or filter; call with id (e.g. \"porch\", \"builtin:timber_cottage\", \"library:my_house\", \"project:bay\") to read its full parameter schema, anchors, size and metadata.",
-      "annotations": { "readOnlyHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "id": { "type": "string", "minLength": 1, "description": "Inspect one asset in full detail by bare ID or scoped ref (builtin:ID, library:ID, project:ID)." },
         "kind": { "enum": ["component", "assembly"], "description": "Filter by tier: component (parametric object of primitives) or assembly (room, building, cluster, or reusable voxel asset)." },
@@ -337,7 +337,7 @@
     },
     {
       "name": "manage_assets", "description": "Create, capture, copy, import, export or delete parametric Components (Tier 2) and Assemblies / reusable architectural assets (Tier 3) in the active project (.builder) or persistent global asset library. define stores a parametric component or assembly; capture turns the current selection, a box, model parts or the whole scene into a reusable voxel assembly (preserving banners, chests and jigsaws); copy clones an asset between scopes; import loads a .json asset or converts a .nbt/.litematic/.mcstructure file into a reusable voxel assembly; export writes or returns an asset JSON document; delete removes a user asset.",
-      "annotations": { "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["action"], "additionalProperties": false, "properties": {
         "action": { "enum": ["define", "capture", "copy", "import", "export", "delete"], "description": "Asset management operation." },
         "scope": { "enum": ["project", "library"], "description": "Target scope. Defaults to project for define, library for capture/import, or inferred for copy/delete." },
@@ -362,7 +362,7 @@
     },
     {
       "name": "build", "description": "Runs a build procedure combining three architectural tiers: Primitives ({ op, ... }), parametric Components ({ component, at?, facing?/rotation?, mirror?, params?, material_map? }), and Assemblies / reusable voxel assets ({ assembly, ... }). Steps support repeat loops, when conditions, templates and references to earlier parts/datums. Curved surfaces are compiled into stairs, slabs and full blocks. Every step is planned and checked before anything is written, then the whole procedure lands as one undoable change; a fault before the write leaves the scene untouched. Named steps, components and assemblies form a hierarchical building model, which later calls can count from, rebuild through only, re-parameterize through edit_model(update), or remove through edit_model(remove). list_build_steps describes every primitive step and syntax; list_assets lists available components and assemblies. A material given as a { block: weight } mix is drawn per cell, so a wall, floor or ground of mixed blocks comes out speckled and blotchy instead of clean: give a single block for a plain surface, and keep a mix for accents or for blocks that are clearly different from each other. The default write budget is 3,000,000 put operations per call, including repeated writes to the same cell, rather than net new blocks. The user can adjust it in the editor's MCP settings.",
-      "annotations": { "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["procedure"], "additionalProperties": false, "properties": {
         "procedure": { "anyOf": [{ "type": "object" }, { "type": "array", "minItems": 1 }], "description": "{ seed?, templates?, components?, assemblies?, steps: [step, …] }, or just the steps. A step is { op, …arguments, id?, repeat?, when? }, { component, id?, at?, facing?/rotation?, mirror?, params?, material_map?, repeat?, when? }, { assembly, ... }, or { use: TEMPLATE, args?: {…}, repeat?, when? }." },
         "dry_run": { "type": "boolean", "default": false, "description": "Plan without writing. The terrain report counts changed existing blocks and unsupported contacts, with example coordinates. By default it checks the lowest construction block in each X/Z column. It searches 32 blocks down and reports contacts with no support in that distance separately." },
@@ -372,7 +372,7 @@
     },
     {
       "name": "analyze", "description": "Reports on the build as text: bounds, counts and materials, where given blocks are, and plans, sections and elevations drawn in ASCII, with the checks a builder would make by eye: which rooms are closed, which pieces stand apart from the rest, and where there is headroom to walk. ASCII views default to a budget of 100,000 cells (columns × rows), adjustable by the user in the editor's MCP settings. Supply from and to to inspect a smaller box.",
-      "annotations": { "readOnlyHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["check"], "additionalProperties": false, "properties": {
         "check": { "enum": ["stats", "find", "plan", "section", "elevation", "slope", "enclosure", "connected", "clearance"], "description": "stats: bounds, counts and materials. find: where blocks are. plan: one Y row seen from above. section: a vertical cut. elevation: surface height distribution, or an ASCII facade with view. slope: surface slopes and downhill aspects. enclosure: enclosed rooms. connected: separate pieces. clearance: room to stand." },
         "from": { "$ref": "#/$defs/cell" },
@@ -388,7 +388,7 @@
     },
     {
       "name": "get_model", "description": "Reads the hierarchical building model of the scene: the named levels and grid axes, and the Primitives, Components and Assemblies placed by build procedures, each with how much of it still stands as built. Parts keep their parameters, transform and arguments so they can be rebuilt with build(only) or re-parameterized with edit_model(update).",
-      "annotations": { "readOnlyHint": true, "openWorldHint": false },
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
         "part": { "type": "string", "description": "One part, component or assembly in full, with its tier, transform, params, anchors and arguments." },
         "tier": { "enum": ["primitive", "component", "assembly"], "description": "Filter listed parts to a single architectural tier." },
@@ -398,7 +398,7 @@
     },
     {
       "name": "edit_model", "description": "Removes model parts (including whole Component/Assembly subtrees), updates a placed Component or Assembly in place with new parameters/position/orientation/material_map, imports a model exported by get_model, or clears the model. remove and update touch blocks as one undoable change.",
-      "annotations": { "openWorldHint": false },
+      "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["action"], "additionalProperties": false, "properties": {
         "action": { "enum": ["remove", "update", "import", "clear"], "description": "remove: take parts (and any nested children) out of the scene and model. update: re-parameterize, move, rotate, mirror or re-skin a placed component or assembly in place. import: replace the model with an exported one. clear: forget every part, level and axis, leaving the blocks." },
         "parts": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "remove: the ids of the parts, components or assemblies to take out." },

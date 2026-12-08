@@ -17,7 +17,7 @@ test('MCP checks current permissions and targets the active project for every re
   await assert.rejects(call('list_blocks', {}), /disabled/);
   access = 'read_only';
   assert.equal((await call('list_blocks', {})).total, 0);
-  for (const name of ['set_blocks', 'set_camera', 'select_box', 'open_project', 'save_project', 'export_structure', 'import_resource_pack']) {
+  for (const name of ['set_blocks', 'open_project', 'save_project', 'export_structure', 'import_resource_pack']) {
     await assert.rejects(call(name, { blocks }), /read-only/);
   }
   assert.equal(first.blocks.size, 0);
@@ -28,6 +28,23 @@ test('MCP checks current permissions and targets the active project for every re
   await call('set_blocks', { blocks: [{ ...blocks[0], state: 'minecraft:glass' }] });
   assert.equal(first.blocks.values().next().value.state.name, 'minecraft:stone');
   assert.equal(second.blocks.values().next().value.state.name, 'minecraft:glass');
+});
+
+test('read-only mode keeps the low-risk view tools available', async () => {
+  const scene = new BuildScene({ ...emptyProject(), blocks: [{ pos: [0, 0, 0], state: 'minecraft:stone' }] });
+  let framed = null;
+  const call = editorMcp(() => scene, {
+    access: () => 'read_only',
+    catalog: () => ({ state: stateOf }),
+    frame: preset => { framed = preset; },
+    cameraInfo: () => ({ preset: framed }),
+    copySelection: () => scene.copySelection(),
+    status() {},
+  });
+  assert.equal((await call('select_box', { from: [0, 0, 0], to: [0, 0, 0] })).count, 1);
+  assert.equal((await call('copy_selection', {})).count, 1);
+  assert.deepEqual(await call('set_camera', { preset: 'top' }), { preset: 'top' });
+  assert.equal(scene.blocks.size, 1);
 });
 
 test('bulk MCP edits yield without exposing partial results and undo as one change', async () => {

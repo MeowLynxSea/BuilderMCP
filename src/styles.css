@@ -1027,6 +1027,7 @@ dialog.st-card { width: min(740px, calc(100vw - 48px)); height: min(560px, 85vh)
   font-size: var(--fs-caption);
 }
 .asset-card {
+  flex: 0 0 auto;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--bg-elev) 72%, transparent);
