@@ -119,6 +119,15 @@ export class BlockTextureArrays {
     }
     this.#pages.clear();
   }
+
+  /** Every material the pages draw with, so the editor can clip them. */
+  materials(): THREE.Material[] {
+    const list: THREE.Material[] = [];
+    for (const pages of this.#pages.values()) {
+      for (const page of pages) list.push(page.material, page.tiledMaterial);
+    }
+    return list;
+  }
 }
 
 function useTextureArray(shader: THREE.WebGLProgramParametersWithUniforms) {

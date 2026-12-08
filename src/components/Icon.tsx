@@ -4,7 +4,7 @@ import {
   Box, Boxes, BoxSelect, Check, ChevronDown, CircleAlert, CircleDot, CircleHelp, ClipboardPaste, Copy,
   Download, Eraser, FileBox, FilePlus, FolderArchive, FolderOpen, Grid3x3, GripVertical, ImageDown, Languages, Layers, Mouse, MousePointer2,
   Move3d, Package, PackagePlus, PaintBucket, Pipette, Play, Plus, Redo2, RefreshCw, Replace, RotateCcw, RotateCw,
-  Minus, Save, Scan, ScanLine, Search, Settings2, SlidersHorizontal, Square, SquareDashedMousePointer, Star, Trash2, Undo2, X,
+  Minus, Save, Scan, ScanLine, Search, Settings2, SlidersHorizontal, Square, SquareDashedMousePointer, SquareScissors, Star, Trash2, Undo2, X,
   Image, Info, Keyboard, Palette, Plug,
 } from 'lucide';
 import type { IconNode } from 'lucide';
@@ -18,6 +18,7 @@ const icons: Record<string, IconNode> = {
   'package-plus': PackagePlus, 'paint-bucket': PaintBucket, pipette: Pipette, play: Play, plus: Plus, 'redo-2': Redo2, 'refresh-cw': RefreshCw, replace: Replace,
   minus: Minus, 'rotate-ccw': RotateCcw, 'rotate-cw': RotateCw, save: Save, scan: Scan, 'scan-line': ScanLine, search: Search,
   'settings-2': Settings2, 'sliders-horizontal': SlidersHorizontal, square: Square, 'square-dashed-mouse-pointer': SquareDashedMousePointer,
+  'square-scissors': SquareScissors,
   star: Star, 'trash-2': Trash2, 'undo-2': Undo2, x: X, image: Image, info: Info, keyboard: Keyboard, palette: Palette, plug: Plug,
 };
 

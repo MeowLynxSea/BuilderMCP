@@ -504,7 +504,7 @@ html.mac .app-shell.fullscreen .drag-region { padding-left: 12px; }
 .viewport > canvas { display: block; width: 100%; height: 100%; position: absolute; inset: 0; touch-action: none; }
 /* 画布聚焦不显示任何描边。 */
 .viewport > canvas:focus-visible { box-shadow: none; outline: none; }
-.viewport[inert] :is(.view-presets, .help-button) { visibility: hidden; }
+.viewport[inert] :is(.view-presets, .help-button, .section-panel) { visibility: hidden; }
 .view-error { position: absolute; inset: 40% 15px auto; text-align: center; color: var(--red); }
 .view-widget {
   position: absolute;
@@ -543,6 +543,40 @@ html.mac .app-shell.fullscreen .drag-region { padding-left: 12px; }
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 }
+
+/* ============ 剖切平面 ============ */
+/* 画布左下角的浮层：切哪一半、剖面朝哪、放在哪里 */
+.section-panel {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  width: 244px;
+  display: grid;
+  gap: 7px;
+  padding: 10px 12px 11px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-chip);
+  box-shadow: var(--shadow-float), 0 0 0 0.5px var(--hairline);
+  pointer-events: auto;
+  font-size: var(--fs-caption);
+}
+:root[data-material="frosted"] .section-panel {
+  background: var(--glass-surface);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+.section-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.section-panel-title { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-body); font-weight: 500; color: var(--fg); }
+.section-panel-title svg { width: 15px; height: 15px; color: var(--accent); }
+.section-panel .icon-btn { width: 22px; height: 22px; }
+.section-row { display: flex; align-items: center; gap: 8px; }
+.section-row-label { flex: none; width: 28px; color: var(--fg-dim); }
+.section-row-value { flex: none; min-width: 42px; text-align: right; font-family: var(--font-mono); color: var(--fg); }
+.section-row .t-slider { flex: 1 1 auto; }
+.section-presets { flex: 1 1 auto; }
+.section-presets .t-seg-item { padding: 2px 4px; font-size: var(--fs-caption); }
+.section-center { justify-self: start; }
+.section-hint { margin: 1px 0 0; color: var(--fg-faint); line-height: 1.5; }
 
 /* ============ 检查器 ============ */
 

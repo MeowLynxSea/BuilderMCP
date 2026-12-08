@@ -3,9 +3,9 @@ import {
   brushView, paletteView, tabsView, packsView, packProgressView, selectionView,
   entityView, entityOptionsView, statusView, cursorView, fpsView, replayProgressView,
   paletteFiltersView, sceneView, viewportView, replayView, languageView, actionsView, preferencesView, editorSettingsView, mcpView,
-  projectDialogView, versionDialogView, unsavedView, fileProgressView, windowView, onboardingView,
+  projectDialogView, versionDialogView, unsavedView, fileProgressView, windowView, onboardingView, sectionView,
 } from './editor-view.ts';
-import type { McpAccess, PackInfo, PackProgressView, ToolId } from './editor-view.ts';
+import type { McpAccess, PackInfo, PackProgressView, SectionView, ToolId } from './editor-view.ts';
 import { isAbsolute } from '@tauri-apps/api/path';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { revealWhenReady } from '../core/boot.ts';
@@ -33,6 +33,7 @@ import type { Block, BlockEntity, BlockState, Clipboard, Position, Project, Scen
 import type { BlockEntry } from '../core/blocks.ts';
 import { DEFAULT_CAMERA_PRESET, drawCompass, Viewport } from '../rendering/viewport.ts';
 import type { ViewportHit } from '../rendering/viewport.ts';
+import { sectionDirection } from '../rendering/section-plane.ts';
 import type { Quaternion } from 'three';
 
 /** A popover the editor opens over the palette or the status bar. */
@@ -488,6 +489,20 @@ function updateScene(change: SceneChange = {}) {
 function updateSitePlanOverlay(plan: SitePlan | undefined) {
   viewport?.setSitePlan(plan);
   viewportView.patch({ hasSitePlan: Boolean(plan), sitePlan: Boolean(plan && viewport?.sitePlanVisible) });
+}
+
+/** 建筑中心：剖切平面绕着它转，切口始终留在建筑里。 */
+function sectionCenter(): [number, number, number] {
+  const bounds = build.bounds;
+  if (!bounds) return [0, 0, 0];
+  return bounds.min.map((n, i) => n + bounds.size[i] / 2) as [number, number, number];
+}
+
+/** 当前被藏起来的是哪一侧：法线方向或它的反面。 */
+function sectionHiddenSide(state: SectionView) {
+  return state.hidePositive
+    ? sectionDirection(state.azimuth, state.elevation)
+    : sectionDirection((state.azimuth + 180) % 360, -state.elevation);
 }
 
 function updateProjectionButtons() {
@@ -1673,6 +1688,42 @@ setAction('projection', setProjection);
 setAction('axis-view', view => frame(view, viewport?.projection));
 setAction('grid-toggle', () => viewportView.patch({ grid: viewport?.toggleGrid() ?? false }));
 setAction('site-plan-toggle', () => viewportView.patch({ sitePlan: viewport?.toggleSitePlan() ?? false }));
+setAction('section-toggle', () => {
+  if (!viewport) throw new Error('三维视图不可用。');
+  const state = viewport.sectionState();
+  if (state.enabled) {
+    viewport.setSection({ enabled: false });
+    status('已关闭剖切平面');
+    return;
+  }
+  // 打开时先把剖面落在建筑中心，一打开就能看见内部。
+  viewport.setSection({ enabled: true, anchor: sectionCenter() });
+  status('剖切平面已开启 · 拖动箭头移动剖面，拖动圆球旋转');
+});
+setAction('section-set', patch => {
+  if (!viewport) throw new Error('三维视图不可用。');
+  viewport.setSection(patch);
+});
+setAction('section-flip', () => {
+  if (!viewport) throw new Error('三维视图不可用。');
+  const state = viewport.sectionState();
+  const hidePositive = !state.hidePositive;
+  viewport.setSection({ hidePositive });
+  status(`已改为隐藏${sectionHiddenSide({ ...state, hidePositive })}一侧`);
+});
+setAction('section-preset', preset => {
+  if (!viewport) throw new Error('三维视图不可用。');
+  const angles: Record<string, [number, number]> = { horizontal: [0, 90], x: [90, 0], z: [0, 0] };
+  const angle = angles[preset];
+  if (!angle) throw new Error('未知的剖切朝向。');
+  // 只改朝向，剖面仍绕着锚点转，切口留在建筑里。
+  viewport.setSection({ azimuth: angle[0], elevation: angle[1] });
+});
+setAction('section-center', () => {
+  if (!viewport) throw new Error('三维视图不可用。');
+  viewport.setSection({ anchor: sectionCenter() });
+  status('剖面已移到建筑中心');
+});
 
 function renderMcp() {
   const online = Boolean(mcp.url && !mcp.error);
@@ -1791,9 +1842,10 @@ document.addEventListener('keydown', event => {
   }
   if (replayViewLocked() || editing || event.altKey) return;
   const shortcut: Record<string, ToolId> = { v: 'select', p: 'place', r: 'replace', e: 'erase', b: 'box', g: 'fill', i: 'pick' };
-  if (Object.hasOwn(shortcut, key) || ['f', 'delete', '/'].includes(key)) headerMenus.close(true);
+  if (Object.hasOwn(shortcut, key) || ['f', 'x', 'delete', '/'].includes(key)) headerMenus.close(true);
   if (shortcut[key]) toggleTool(shortcut[key]);
   if (key === 'f') frame();
+  if (key === 'x') actionsView.get()['section-toggle']?.();
   if (key === 'delete' && !build.editing && build.selection.size) actionsView.get()['delete-selection']?.();
   if (key === '/') { event.preventDefault(); actionsView.get()['search-blocks']?.(); }
 });
@@ -1811,6 +1863,10 @@ try {
       if (compassOrientation?.equals(quaternion)) return;
       compassOrientation = quaternion.clone();
       drawCompass(compass, quaternion, compassEndpoints);
+    },
+    section: state => {
+      sectionView.set(state);
+      viewportView.patch({ section: state.enabled });
     },
   });
   viewportView.patch({ ready: true });

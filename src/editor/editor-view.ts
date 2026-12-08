@@ -208,8 +208,26 @@ export interface ViewportView {
   grid: boolean;
   hasSitePlan: boolean;
   sitePlan: boolean;
+  section: boolean;
   ready: boolean;
   error: string;
+}
+
+/** The section plane that cuts the scene in half. */
+export interface SectionView {
+  enabled: boolean;
+  /** The normal's azimuth in degrees, measured around the Y axis from +Z. */
+  azimuth: number;
+  /** The normal's elevation in degrees: 90 points up, -90 points down. */
+  elevation: number;
+  /** The distance from the origin along the normal, in blocks. */
+  offset: number;
+  /** The point the plane pivots around; it always lies on the plane. */
+  anchor: [number, number, number];
+  /** Whether the half on the normal's side is hidden. */
+  hidePositive: boolean;
+  /** How opaque the drawn grid is, from 0 to 1. */
+  gridOpacity: number;
 }
 
 /** The replay controls. */
@@ -312,7 +330,8 @@ export const sceneView = viewState<SceneView>({
 export const selectionView = viewState<SelectionView>({ selected: [], properties: [] });
 export const entityView = viewState<EntityView>({ revision: 0 });
 export const entityOptionsView = viewState<EntityOptionsView>({ patterns: [], lootTables: [] });
-export const viewportView = viewState<ViewportView>({ tool: 'select', hasBrush: false, projection: 'perspective', grid: true, hasSitePlan: false, sitePlan: false, ready: false, error: '' });
+export const viewportView = viewState<ViewportView>({ tool: 'select', hasBrush: false, projection: 'perspective', grid: true, hasSitePlan: false, sitePlan: false, section: false, ready: false, error: '' });
+export const sectionView = viewState<SectionView>({ enabled: false, azimuth: 0, elevation: 90, offset: 0, anchor: [0, 0, 0], hidePositive: true, gridOpacity: 1 });
 export const replayView = viewState<ReplayView>({ recording: false, locked: false, canRecord: false, canReplay: false, replayLabel: '回放操作' });
 export const statusView = viewState<StatusView>({ message: '就绪', busy: false });
 export const cursorView = viewState<Position | null>(null);

@@ -78,6 +78,7 @@ export function PreferencesDialog() {
               <div className="row-item"><span className="row-label">移动镜头</span><span className="row-keys"><kbd className="key">W</kbd><kbd className="key">A</kbd><kbd className="key">S</kbd><kbd className="key">D</kbd> / <kbd className="key">↑</kbd><kbd className="key">←</kbd><kbd className="key">↓</kbd><kbd className="key">→</kbd></span></div>
               <div className="row-item"><span className="row-label">升 / 降镜头</span><span className="row-keys"><kbd className="key">空格</kbd> / <kbd className="key">Shift</kbd></span></div>
               <div className="row-item"><span className="row-label">框选 / 批量放置</span><span className="row-keys"><kbd className="key">B</kbd><kbd className="key">G</kbd></span></div>
+              <div className="row-item"><span className="row-label">剖切平面</span><span className="row-keys"><kbd className="key">X</kbd> · 拖箭头移动 · 拖圆球旋转</span></div>
               <div className="row-item"><span className="row-label">复制 / 粘贴选区</span><span className="row-keys"><kbd className="key">Ctrl+C</kbd><kbd className="key">Ctrl+V</kbd></span></div>
               <div className="row-item"><span className="row-label">全选 / 删除选区</span><span className="row-keys"><kbd className="key">Ctrl+A</kbd><kbd className="key">Del</kbd></span></div>
               <div className="row-item"><span className="row-label">聚焦 / 搜索</span><span className="row-keys"><kbd className="key">F</kbd><kbd className="key">/</kbd></span></div>

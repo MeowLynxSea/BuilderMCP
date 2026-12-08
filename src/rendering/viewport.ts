@@ -13,6 +13,9 @@ import { CARDINAL_SHADE, GreedyMesher } from './greedy-mesher.ts';
 import type { GreedyFaceSpec } from './greedy-mesher.ts';
 import { createTexturePlayer } from './texture-animation.ts';
 import type { DecodedTexture, TexturePlayer } from './texture-animation.ts';
+import { SectionPlane } from './section-plane.ts';
+import type { SectionState } from './section-plane.ts';
+import { sectionAngles } from './section-plane.ts';
 import type { ModelPart, RenderCatalog } from './types.ts';
 import type { BlockCatalog } from '../packs/resource-pack.ts';
 import type { SitePlan } from '../bim/site-plan.ts';
@@ -69,6 +72,7 @@ export interface ViewportCallbacks {
   click?: (hit: ViewportHit | null, event: PointerEvent) => void;
   fps?: (fps: number) => void;
   orientation?: (quaternion: THREE.Quaternion) => void;
+  section?: (state: SectionState) => void;
 }
 
 /** One texture the viewport draws with: its GPU texture, its player and how many meshes use it. */
@@ -136,6 +140,28 @@ interface ViewportTheme {
   center: string;
   edge: string;
   label: string;
+}
+
+/** 点是否落在被藏起来的那一半里。 */
+function sectionHidden(section: SectionPlane | undefined, point: THREE.Vector3 | [number, number, number]): boolean {
+  if (!section?.state.enabled) return false;
+  const vector = Array.isArray(point) ? new THREE.Vector3(point[0], point[1], point[2]) : point;
+  return section.clipPlane.distanceToPoint(vector) < 0;
+}
+
+/** 正在拖动的剖切平面或手柄。 */
+interface SectionDrag {
+  kind: 'move' | 'rotate';
+  id: number;
+  x: number;
+  y: number;
+  moved: boolean;
+  anchor: THREE.Vector3;
+  start: THREE.Vector3;
+  offset: number;
+  /** 旋转时记下起手方向与当时的法线，转向是相对量，不会突然跳一下。 */
+  startDir?: THREE.Vector3;
+  startNormal?: THREE.Vector3;
 }
 
 function presetDirection(preset: string): THREE.Vector3 {
@@ -291,10 +317,20 @@ export class Viewport {
   samplePointer: [number, number] | null = null;
   /** 当前按住的飞行键位，空格与 Shift 也在其中。 */
   flightKeys = new Set<string>();
+  /** 剖切平面：把场景切成两半并藏起其中一半。 */
+  section = new SectionPlane();
+  /** 建筑材质共用的裁剪平面数组：为空时不裁剪。 */
+  sectionPlanes: THREE.Plane[] = [];
 
   #fpsFrames = 0;
   #fpsSampleStart: number | null = null;
   #flightTime = 0;
+  /** 建筑材质原本的渲染状态，剖切时临时改成双面。 */
+  #materialState = new WeakMap<THREE.Material, { side: THREE.Side; forceSinglePass: boolean }>();
+  /** 导出与回放时暂时关掉裁剪。 */
+  #sectionSuspended = 0;
+  /** 正在拖动的剖切平面或手柄。 */
+  #sectionDrag: SectionDrag | null = null;
 
   constructor(host: HTMLElement, build: BuildScene, catalog: BlockCatalog, callbacks: ViewportCallbacks) {
     this.host = host;
@@ -310,6 +346,8 @@ export class Viewport {
     this.renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    // 建筑材质各自带裁剪平面，剖切时由材质自己决定裁不裁。
+    this.renderer.localClippingEnabled = true;
     this.canvas = this.renderer.domElement;
     this.canvas.tabIndex = 0;
     this.canvas.setAttribute('aria-label', '3D 方块场景');
@@ -338,7 +376,7 @@ export class Viewport {
     this.hoverOutline = outline('#ff9f0a');
     this.selectionOutline = outline('#4c8dff');
     this.sitePlanGroup.renderOrder = 2;
-    this.world.add(this.grid, this.group, this.sitePlanGroup, this.hoverOutline, this.selectionOutline);
+    this.world.add(this.grid, this.group, this.sitePlanGroup, this.section.group, this.section.handles, this.hoverOutline, this.selectionOutline);
     this.textureArrays = new BlockTextureArrays(this.renderer);
 
     let pinchScale: number | null = null;
@@ -392,6 +430,8 @@ export class Viewport {
         if (Math.hypot(event.clientX - start.x, event.clientY - start.y) <= CLICK_TOLERANCE) event.stopPropagation();
         else this.pointerStart = null;
       }
+      this.dragSection(event);
+      this.hoverSectionHandle(event);
       this.pointerDirty = true;
       this.requestFrame();
     });
@@ -411,9 +451,11 @@ export class Viewport {
       }
       if (event.button === 1) event.preventDefault();
       this.pointerStart = { id: event.pointerId, button: event.button, x: event.clientX, y: event.clientY };
+      if (event.button === 0) this.beginSectionDrag(event);
     });
     this.canvas.addEventListener('pointerup', event => {
       const start = this.pointerStart;
+      if (this.#sectionDrag?.id === event.pointerId) this.#sectionDrag = null;
       if (!start || start.id !== event.pointerId) return;
       this.pointerStart = null;
       if (start.button === event.button && Math.hypot(event.clientX - start.x, event.clientY - start.y) <= CLICK_TOLERANCE) {
@@ -422,6 +464,7 @@ export class Viewport {
     });
     this.canvas.addEventListener('pointercancel', event => {
       if (this.pointerStart?.id === event.pointerId) this.pointerStart = null;
+      if (this.#sectionDrag?.id === event.pointerId) this.#sectionDrag = null;
     });
 
     if (callbacks.fps) {
@@ -590,6 +633,7 @@ export class Viewport {
     this.grid.scale.setScalar(Math.max(25, distance * 1.25));
     this.grid.material.uniforms.anchor.value.set(this.grid.position.x, this.grid.position.z);
     this.grid.material.uniforms.distance.value = this.grid.scale.x;
+    this.section.updateView(this.controls.target, distance);
     this.renderer.render(this.world, this.camera);
     this.callbacks.orientation?.(this.camera.quaternion);
   }
@@ -812,6 +856,7 @@ export class Viewport {
 
   private textureArrayLayer(source: TextureSource, translucent: boolean): TextureLayer | null {
     if (!source.image) return null;
+    let layer: TextureLayer | null;
     if (translucent) {
       if (source.translucentLayer === undefined) {
         source.translucentLayer = this.textureArrays.add(
@@ -821,17 +866,24 @@ export class Viewport {
           true,
         );
       }
-      return source.translucentLayer;
+      layer = source.translucentLayer;
+    } else {
+      if (source.layer === undefined) {
+        source.layer = this.textureArrays.add(
+          source.player?.image ?? source.image.image,
+          source.texture.generateMipmaps,
+          source.player?.pixels,
+          false,
+        );
+      }
+      layer = source.layer;
     }
-    if (source.layer === undefined) {
-      source.layer = this.textureArrays.add(
-        source.player?.image ?? source.image.image,
-        source.texture.generateMipmaps,
-        source.player?.pixels,
-        false,
-      );
+    // 图集页是新建的，剖切平面要补挂到它的材质上。
+    if (layer) {
+      this.applySectionMaterial(layer.page.material, this.section.state.enabled && !this.#sectionSuspended);
+      this.applySectionMaterial(layer.page.tiledMaterial, this.section.state.enabled && !this.#sectionSuspended);
     }
-    return source.layer;
+    return layer;
   }
 
   private getStateInfo(state: BlockState, chunkKey: string): StateRenderInfo {
@@ -1552,6 +1604,7 @@ export class Viewport {
     const { forceTranslucent, doubleSided } = batch;
     applyTexture({ material, texture: source.texture, forceTranslucent, doubleSided },
       { ...source.image!, image: source.player?.image ?? source.image!.image });
+    this.applySectionMaterial(material, this.section.state.enabled && !this.#sectionSuspended);
     this.materials.set(key, material);
     return material;
   }
@@ -1704,6 +1757,8 @@ export class Viewport {
     this.theme = theme;
     this.grid.material.uniforms.fine.value.set(fine);
     this.grid.material.uniforms.major.value.set(major);
+    const accent = color('--accent');
+    this.section.setTheme(fine, accent || major);
     this.callbacks.orientation?.(this.camera.quaternion);
     this.invalidate();
   }
@@ -1732,6 +1787,178 @@ export class Viewport {
     this.layer = layer;
     this.floor.constant = -layer;
     this.invalidate();
+  }
+
+  /** 剖切平面的当前状态。 */
+  sectionState(): SectionState {
+    return { ...this.section.state };
+  }
+
+  /** 更新剖切平面：位置、朝向与藏起哪一半。 */
+  setSection(patch: Partial<SectionState>) {
+    this.section.set(patch);
+    this.syncSection();
+    this.callbacks.section?.(this.sectionState());
+    this.invalidate();
+  }
+
+  /** 导出与回放时临时关掉裁剪，导出完整的建筑。 */
+  suspendSectionClipping() {
+    this.#sectionSuspended++;
+    this.syncSection();
+  }
+
+  resumeSectionClipping() {
+    this.#sectionSuspended = Math.max(0, this.#sectionSuspended - 1);
+    this.syncSection();
+  }
+
+  /** 让建筑材质跟着剖切平面走：裁掉一半，并渲染出被剖开的内壁。 */
+  private syncSection() {
+    const cutting = this.section.state.enabled && this.#sectionSuspended === 0;
+    if (cutting && !this.sectionPlanes.length) this.sectionPlanes.push(this.section.clipPlane);
+    else if (!cutting && this.sectionPlanes.length) this.sectionPlanes.length = 0;
+    this.section.group.visible = this.section.state.enabled;
+    this.section.handles.visible = this.section.state.enabled;
+    for (const material of this.buildingMaterials()) this.applySectionMaterial(material, cutting);
+  }
+
+  /** 建筑用到的全部材质：直绘的实例与纹理图集页。 */
+  private buildingMaterials(): THREE.Material[] {
+    const list: THREE.Material[] = [...this.materials.values()];
+    for (const material of this.textureArrays.materials()) list.push(material);
+    return list;
+  }
+
+  /** 给一个建筑材质挂上裁剪平面，并在剖切时改成双面以显示内壁。 */
+  private applySectionMaterial(material: THREE.Material, cutting: boolean) {
+    const mesh = material as THREE.MeshBasicMaterial;
+    material.clippingPlanes = this.sectionPlanes;
+    let state = this.#materialState.get(material);
+    if (!state) {
+      state = { side: mesh.side, forceSinglePass: mesh.forceSinglePass };
+      this.#materialState.set(material, state);
+    }
+    const side = cutting ? THREE.DoubleSide : state.side;
+    if (mesh.side !== side) {
+      mesh.side = side;
+      // 单双面会换着色器，得让材质重新编译。
+      mesh.needsUpdate = true;
+    }
+    const singlePass = cutting ? true : state.forceSinglePass;
+    if (mesh.forceSinglePass !== singlePass) mesh.forceSinglePass = singlePass;
+  }
+
+  /** 屏幕上的点对应的相机射线。 */
+  private pointerRay(x: number, y: number): THREE.Ray | null {
+    const rect = this.canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    const cursor = new THREE.Vector2((x - rect.left) / rect.width * 2 - 1, -(y - rect.top) / rect.height * 2 + 1);
+    this.camera.updateMatrixWorld();
+    this.raycaster.setFromCamera(cursor, this.camera);
+    return this.raycaster.ray;
+  }
+
+  /** 与视线平行的拖动平面：鼠标在它上面滑动，剖面就能沿着法线跟手。 */
+  private dragPlaneThrough(point: THREE.Vector3): THREE.Plane {
+    const view = new THREE.Vector3();
+    this.camera.getWorldDirection(view);
+    return new THREE.Plane().setFromNormalAndCoplanarPoint(view, point);
+  }
+
+  /** 屏幕位置换算成绕锚点的旋转方向：像轨迹球，鼠标离锚点越远转得越多。 */
+  private arcballDirection(x: number, y: number): THREE.Vector3 {
+    const rect = this.canvas.getBoundingClientRect();
+    this.camera.updateMatrixWorld();
+    const center = this.section.anchorPoint.clone().project(this.camera);
+    const radius = Math.max(1, Math.min(rect.width, rect.height) * 0.5);
+    let dx = x - (rect.left + (center.x + 1) / 2 * rect.width);
+    let dy = y - (rect.top + (-center.y + 1) / 2 * rect.height);
+    const length = Math.hypot(dx, dy);
+    if (length > radius) { dx *= radius / length; dy *= radius / length; }
+    const depth = Math.sqrt(Math.max(0, 1 - (dx * dx + dy * dy) / (radius * radius)));
+    // 相机空间：x 向右、y 向上、z 朝向观众。
+    return new THREE.Vector3(dx / radius, -dy / radius, depth).applyQuaternion(this.camera.quaternion).normalize();
+  }
+
+  /** 鼠标下是不是压着剖切手柄。 */
+  private pickSectionHandle(x: number, y: number): 'move' | 'rotate' | null {
+    const ray = this.pointerRay(x, y);
+    if (!ray) return null;
+    // 手柄刚被拖动过时矩阵还没更新，先算一遍，免得抓到上一帧的位置。
+    this.section.handles.updateMatrixWorld(true);
+    const hits = this.raycaster.intersectObjects(this.section.handles.children, true);
+    for (const hit of hits) {
+      let object: THREE.Object3D | null = hit.object;
+      while (object) {
+        const kind = object.userData?.handle;
+        if (kind === 'move' || kind === 'rotate') return kind;
+        object = object.parent;
+      }
+    }
+    return null;
+  }
+
+  /** 主键按下时准备拖动剖切平面或手柄。 */
+  private beginSectionDrag(event: PointerEvent) {
+    this.#sectionDrag = null;
+    if (!this.section.state.enabled || event.altKey || event.ctrlKey || event.metaKey) return;
+    // 只有抓住手柄才动剖面，否则左键还要留给放方块、选方块用。
+    const handle = this.pickSectionHandle(event.clientX, event.clientY);
+    if (!handle) return;
+    const anchor = this.section.anchorPoint.clone();
+    const plane = this.dragPlaneThrough(anchor);
+    const ray = this.pointerRay(event.clientX, event.clientY);
+    const start = ray ? ray.intersectPlane(plane, new THREE.Vector3()) : null;
+    if (!start) return;
+    const drag: SectionDrag = {
+      kind: handle,
+      id: event.pointerId, x: event.clientX, y: event.clientY, moved: false,
+      anchor, start, offset: this.section.state.offset,
+    };
+    if (drag.kind === 'rotate') {
+      // 记下起手时的轨迹球方向，转向按这个相对量来算。
+      drag.startDir = this.arcballDirection(event.clientX, event.clientY);
+      drag.startNormal = this.section.normal.clone();
+    }
+    this.#sectionDrag = drag;
+  }
+
+  /** 指针压到手柄上时换个光标，提示这里可以抓。 */
+  private hoverSectionHandle(event: PointerEvent) {
+    if (!this.section.state.enabled) {
+      if (this.canvas.style.cursor) this.canvas.style.cursor = '';
+      return;
+    }
+    this.canvas.style.cursor = this.pickSectionHandle(event.clientX, event.clientY) ? 'grab' : '';
+  }
+
+  /** 拖动剖切平面：手柄沿法线滑动，Shift 或旋转球改变朝向。 */
+  private dragSection(event: PointerEvent) {
+    const drag = this.#sectionDrag;
+    if (!drag || drag.id !== event.pointerId) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) <= CLICK_TOLERANCE) return;
+    drag.moved = true;
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    const ray = this.pointerRay(event.clientX, event.clientY);
+    if (!ray) return;
+    if (drag.kind === 'rotate') {
+      // 鼠标在轨迹球上走，把这段相对转动加到法线上。
+      const dir = this.arcballDirection(event.clientX, event.clientY);
+      if (!drag.startDir || !drag.startNormal) return;
+      const turn = new THREE.Quaternion().setFromUnitVectors(drag.startDir, dir);
+      const normal = drag.startNormal.clone().applyQuaternion(turn).normalize();
+      const angles = sectionAngles(normal);
+      this.setSection({ azimuth: angles.azimuth, elevation: angles.elevation });
+      return;
+    }
+    const point = ray.intersectPlane(this.dragPlaneThrough(drag.anchor), new THREE.Vector3());
+    if (!point) return;
+    const shift = point.sub(drag.start).dot(this.section.normal);
+    this.setSection({ offset: drag.offset + shift });
   }
 
   toggleGrid() {
@@ -1835,7 +2062,9 @@ export class Viewport {
       const candidate = candidates[i];
       if (candidate.distance > bestDist * bestDist) break;
       if (candidate.group) {
-        const first = this.raycaster.intersectObjects(candidate.group.children, false)[0];
+        // 被剖掉的一半不算命中，接着找下面那一层。
+        const first = this.raycaster.intersectObjects(candidate.group.children, false)
+          .find(hit => !sectionHidden(this.section, hit.point));
         if (first && first.distance < bestDist) {
           bestDist = first.distance;
           groupHit = first;
@@ -1847,7 +2076,7 @@ export class Viewport {
           const data = meshes[m];
           if (!ray.intersectsBox(data.bounds)) continue;
           const hit = intersectChunkMeshData(ray, data, bestDist);
-          if (hit && hit.distance < bestDist) {
+          if (hit && hit.distance < bestDist && !sectionHidden(this.section, hit.point)) {
             bestDist = hit.distance;
             meshHit = hit;
             groupHit = undefined;
@@ -1899,6 +2128,7 @@ export class Viewport {
     }
     const floor = this.raycaster.ray.intersectPlane(this.floor, new THREE.Vector3());
     if (!floor || floor.distanceTo(this.camera.position) > 350 && floor.distanceTo(this.controls.target) > this.viewDistance * 2) return null;
+    if (sectionHidden(this.section, floor)) return null;
     const place = [Math.floor(floor.x), this.layer, Math.floor(floor.z)];
     return place.every(n => Math.abs(n) <= MAX_COORDINATE) ? { cell: null, place } : null;
   }
@@ -2013,23 +2243,29 @@ export class Viewport {
     if (!Number.isInteger(maxWidth) || maxWidth < 256 || maxWidth > maxEdge) throw new Error(`截图宽度需要是 256 至 ${maxEdge} 的整数。`);
     await this.finishChunkUpdates();
     this.advanceTextures();
-    if (transparent) return this.captureBuilding(maxWidth);
-    this.hoverOutline.visible = false;
-    this.render();
-    const scale = Math.min(1, maxWidth / this.canvas.width);
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(this.canvas.width * scale));
-    canvas.height = Math.max(1, Math.round(this.canvas.height * scale));
-    const ctx = canvas.getContext('2d')!;
-    const [w, h] = [canvas.width, canvas.height];
-    const bg = ctx.createRadialGradient(w * 0.53, h * 0.44, 0, w * 0.5, h * 0.5, Math.hypot(w, h) * 0.62);
-    bg.addColorStop(0, this.theme?.center ?? '#1f2125');
-    bg.addColorStop(1, this.theme?.edge ?? '#0e0f11');
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, w, h);
-    ctx.drawImage(this.canvas, 0, 0, w, h);
-    this.invalidate();
-    return { data: canvas.toDataURL('image/png').split(',')[1], width: w, height: h };
+    // 导出的是完整的建筑，剖切平面不参与。
+    this.suspendSectionClipping();
+    try {
+      if (transparent) return this.captureBuilding(maxWidth);
+      this.hoverOutline.visible = false;
+      this.render();
+      const scale = Math.min(1, maxWidth / this.canvas.width);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(this.canvas.width * scale));
+      canvas.height = Math.max(1, Math.round(this.canvas.height * scale));
+      const ctx = canvas.getContext('2d')!;
+      const [w, h] = [canvas.width, canvas.height];
+      const bg = ctx.createRadialGradient(w * 0.53, h * 0.44, 0, w * 0.5, h * 0.5, Math.hypot(w, h) * 0.62);
+      bg.addColorStop(0, this.theme?.center ?? '#1f2125');
+      bg.addColorStop(1, this.theme?.edge ?? '#0e0f11');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(this.canvas, 0, 0, w, h);
+      this.invalidate();
+      return { data: canvas.toDataURL('image/png').split(',')[1], width: w, height: h };
+    } finally {
+      this.resumeSectionClipping();
+    }
   }
 
   captureBuilding(maxEdge: number) {
@@ -2057,7 +2293,9 @@ export class Viewport {
       await this.finishChunkUpdates();
       signal.throwIfAborted();
       this.advanceTextures(start + elapsed);
-      this.drawBuilding(canvas, camera, '#202934');
+      this.suspendSectionClipping();
+      try { this.drawBuilding(canvas, camera, '#202934'); }
+      finally { this.resumeSectionClipping(); }
     };
     return { canvas, draw };
   }

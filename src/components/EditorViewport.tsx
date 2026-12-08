@@ -1,5 +1,6 @@
 import { Icon } from './Icon.tsx';
 import { actionsView, replayView, sceneView, viewportView } from '../editor/editor-view.ts';
+import { SectionPanel } from './SectionPanel.tsx';
 
 export function EditorViewport() {
   const actions = actionsView.useValue();
@@ -30,6 +31,7 @@ export function EditorViewport() {
           <div className="view-actions" role="group" aria-label="视图操作">
             <button className="icon-btn" id="grid-toggle" title="显示网格" aria-label="显示网格" aria-pressed={view.grid} onClick={() => actions['grid-toggle']?.()}><Icon name="grid-3x3" /></button>
             {view.hasSitePlan && <button className="icon-btn" id="site-plan-toggle" title="显示总图覆盖层" aria-label="显示总图覆盖层" aria-pressed={view.sitePlan} onClick={() => actions['site-plan-toggle']?.()}><Icon name="layers" /></button>}
+            <button className="icon-btn" id="section-toggle" title="剖切平面 (X)" aria-label="剖切平面" aria-pressed={view.section} aria-keyshortcuts="X" onClick={() => actions['section-toggle']?.()}><Icon name="square-scissors" /></button>
             <button className="icon-btn" id="frame" onClick={() => actions['frame']?.()} inert={replay.locked} title="聚焦建筑 (F)" aria-label="聚焦建筑"><Icon name="scan" /></button>
             <span className="toolbar-divider"></span>
             <button type="button" className="icon-btn view-preset" id="view-angled" data-preset="angled" disabled={!view.ready} onClick={() => actions['preset']?.('angled')} inert={replay.locked} title="旋转到斜视角">斜视</button>
@@ -54,6 +56,7 @@ export function EditorViewport() {
             </div>
           </div>
           <button className="icon-btn help-button" id="help" onClick={() => actions['help']?.()} aria-label="操作快捷键" title="操作快捷键 (F1)"><Icon name="circle-help" /></button>
+          <SectionPanel />
         </div>
       </section>
   );
