@@ -469,7 +469,8 @@ html.mac .app-shell.fullscreen .drag-region { padding-left: 12px; }
   transition: background var(--motion-transition-base);
 }
 .viewport > canvas { display: block; width: 100%; height: 100%; position: absolute; inset: 0; touch-action: none; }
-.viewport > canvas:focus-visible { box-shadow: inset 0 0 0 1.5px var(--accent); }
+/* 画布聚焦不显示任何描边。 */
+.viewport > canvas:focus-visible { box-shadow: none; outline: none; }
 .viewport[inert] :is(.view-presets, .help-button) { visibility: hidden; }
 .view-error { position: absolute; inset: 40% 15px auto; text-align: center; color: var(--red); }
 .view-widget {
