@@ -1,13 +1,50 @@
 import { Icon } from './Icon.tsx';
 import { actionsView, replayView, sceneView, viewportView } from '../editor/editor-view.ts';
 import { SectionPanel } from './SectionPanel.tsx';
+import { useContextMenu, type ContextMenuEntry } from './ContextMenu.tsx';
 
 export function EditorViewport() {
   const actions = actionsView.useValue();
   const view = viewportView.useValue();
   const scene = sceneView.useValue();
   const replay = replayView.useValue();
+  const menu = useContextMenu();
   const recordLabel = replay.recording ? '结束录制' : '录制操作';
+  const locked = replay.locked;
+
+  // 画布右键菜单：编辑操作、工具切换、视图开关。右键在画布上同时是
+  // 「相机平移」的拖拽手势，所以等鼠标松开、没有位移才弹菜单。
+  const menuItems = (): ContextMenuEntry[] => [
+    { key: 'undo', label: '撤销', icon: <Icon name="undo-2" />, shortcut: 'Ctrl+Z', disabled: locked || !scene.canUndo, onSelect: () => actions['undo']?.() },
+    { key: 'redo', label: '重做', icon: <Icon name="redo-2" />, shortcut: 'Ctrl+Y', disabled: locked || !scene.canRedo, onSelect: () => actions['redo']?.() },
+    { key: 'edit-sep', separator: true },
+    { key: 'copy', label: '复制选区', icon: <Icon name="copy" />, shortcut: 'Ctrl+C', disabled: locked || !scene.selectionCount, onSelect: () => actions['copy-selection']?.() },
+    { key: 'paste', label: '粘贴选区', icon: <Icon name="clipboard-paste" />, shortcut: 'Ctrl+V', disabled: locked || !view.ready || !scene.hasClipboard, onSelect: () => actions['paste-selection']?.() },
+    { key: 'delete', label: '删除选区', icon: <Icon name="trash-2" />, shortcut: 'Del', danger: true, disabled: locked || !scene.selectionCount, onSelect: () => actions['delete-selection']?.() },
+    { key: 'select-all', label: '全选', icon: <Icon name="box-select" />, shortcut: 'Ctrl+A', disabled: locked || !scene.count, onSelect: () => actions['select-all']?.() },
+    { key: 'tool-sep', separator: true },
+    { key: 'tool-header', header: true, label: '工具' },
+    { key: 'tool-select', label: '选择', icon: <Icon name="mouse-pointer-2" />, shortcut: 'V', checked: view.tool === 'select', onSelect: () => actions.tool?.('select') },
+    { key: 'tool-place', label: '放置', icon: <Icon name="plus" />, shortcut: 'P', checked: view.tool === 'place', disabled: !view.hasBrush, onSelect: () => actions.tool?.('place') },
+    { key: 'tool-replace', label: '替换方块', icon: <Icon name="replace" />, shortcut: 'R', checked: view.tool === 'replace', disabled: !view.hasBrush, onSelect: () => actions.tool?.('replace') },
+    { key: 'tool-erase', label: '擦除', icon: <Icon name="eraser" />, shortcut: 'E', checked: view.tool === 'erase', onSelect: () => actions.tool?.('erase') },
+    { key: 'tool-box', label: '框选', icon: <Icon name="square-dashed-mouse-pointer" />, shortcut: 'B', checked: view.tool === 'box', onSelect: () => actions.tool?.('box') },
+    { key: 'tool-fill', label: '批量放置', icon: <Icon name="paint-bucket" />, shortcut: 'G', checked: view.tool === 'fill', disabled: !view.hasBrush, onSelect: () => actions.tool?.('fill') },
+    { key: 'tool-pick', label: '吸取方块', icon: <Icon name="pipette" />, shortcut: 'I', checked: view.tool === 'pick', onSelect: () => actions.tool?.('pick') },
+    { key: 'view-sep', separator: true },
+    { key: 'view-header', header: true, label: '视图' },
+    { key: 'grid', label: '显示网格', icon: <Icon name="grid-3x3" />, checked: view.grid, onSelect: () => actions['grid-toggle']?.() },
+    ...(view.hasSitePlan ? [{ key: 'site-plan', label: '显示总图覆盖层', icon: <Icon name="layers" />, checked: view.sitePlan, onSelect: () => actions['site-plan-toggle']?.() }] : []),
+    { key: 'section', label: '剖切平面', icon: <Icon name="square-scissors" />, shortcut: 'X', checked: view.section, onSelect: () => actions['section-toggle']?.() },
+    { key: 'frame', label: '聚焦建筑', icon: <Icon name="scan" />, shortcut: 'F', disabled: locked, onSelect: () => actions['frame']?.() },
+    { key: 'angled', label: '斜视角', icon: <Icon name="box" />, disabled: locked || !view.ready, onSelect: () => actions.preset?.('angled') },
+    { key: 'isometric', label: '等轴视角', icon: <Icon name="box" />, disabled: locked || !view.ready, onSelect: () => actions.preset?.('isometric') },
+    { key: 'perspective', label: '透视投影', icon: <Icon name="square" />, checked: view.projection === 'perspective', disabled: !view.ready, onSelect: () => actions.projection?.('perspective') },
+    { key: 'orthographic', label: '正交投影', icon: <Icon name="square" />, checked: view.projection === 'orthographic', disabled: !view.ready, onSelect: () => actions.projection?.('orthographic') },
+    { key: 'export-sep', separator: true },
+    { key: 'export-image', label: '导出透明图片', icon: <Icon name="image-down" />, detail: '.png', disabled: !view.ready || !scene.count, onSelect: () => actions['export-image']?.() },
+  ];
+
   return (
       <section className="editor" aria-label="三维视图">
         <div className="viewbar">
@@ -41,7 +78,7 @@ export function EditorViewport() {
             <button className={`icon-btn${replay.locked ? ' playing' : ''}`} id="replay-edits" onClick={() => actions['replay-edits']?.()} title={replay.replayLabel} aria-label={replay.replayLabel} disabled={!replay.canReplay}><Icon name={replay.locked ? 'square' : 'play'} /></button>
           </div>
         </div>
-        <div className="viewport" id="viewport">
+        <div className="viewport" id="viewport" onContextMenu={event => menu.openOnRelease(event, menuItems())}>
           <div id="view-error" className="view-error" hidden={!view.error}>{view.error}</div>
           <div className="view-widget">
             <div className="view-compass" role="group" aria-label="坐标轴">
@@ -58,6 +95,7 @@ export function EditorViewport() {
           <button className="icon-btn help-button" id="help" onClick={() => actions['help']?.()} aria-label="操作快捷键" title="操作快捷键 (F1)"><Icon name="circle-help" /></button>
           <SectionPanel />
         </div>
+        {menu.menu}
       </section>
   );
 }

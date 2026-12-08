@@ -6,6 +6,7 @@ import { BlockLibrary } from './BlockLibrary.tsx';
 import { EditorDialogs } from './EditorDialogs.tsx';
 import { EditorHeader } from './EditorHeader.tsx';
 import { EditorViewport } from './EditorViewport.tsx';
+import { GlobalContextMenu } from './GlobalContextMenu.tsx';
 import { Inspector } from './Inspector.tsx';
 import { Onboarding } from './Onboarding.tsx';
 import { PanelResizer } from './PanelResizer.tsx';
@@ -46,6 +47,7 @@ export function App() {
         </main>
       </div>
       <EditorDialogs />
+      <GlobalContextMenu />
       <Onboarding />
     </>
   );

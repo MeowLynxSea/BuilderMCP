@@ -1,11 +1,14 @@
 import { actionsView } from '../editor/editor-view.ts';
 import { useLayoutEffect, useRef } from 'react';
-import type { KeyboardEvent } from 'react';
+import type { KeyboardEvent, MouseEvent } from 'react';
 import Sortable from 'sortablejs';
 import { desktop } from '../editor/desktop.ts';
 import { localeName } from '../packs/locales.ts';
 import { Icon } from './Icon.tsx';
-import { packsView, packProgressView, type PackProgressView } from '../editor/editor-view.ts';
+import { packsView, packProgressView, type PackInfo, type PackProgressView } from '../editor/editor-view.ts';
+import { useContextMenu } from './ContextMenu.tsx';
+import { copyText } from '../ui/clipboard.ts';
+import { toast } from '../ui/ui.ts';
 
 export function PackFooter() {
   const actions = actionsView.useValue();
@@ -24,6 +27,7 @@ export function PackList() {
   const { packs, busy, onOrder, onReload, onRemove } = packsView.useValue();
   const list = useRef<HTMLDivElement | null>(null);
   const sortable = useRef<Sortable | null>(null);
+  const menu = useContextMenu();
   const canSort = desktop && !busy && packs.length > 1;
   useLayoutEffect(() => {
     if (!desktop) return;
@@ -52,14 +56,36 @@ export function PackList() {
     const step = steps[event.key];
     if (!step) return;
     event.preventDefault();
+    shift(id, step);
+  }
+
+  /** 把资源包挪动一格：键盘方向键与右键菜单共用。 */
+  function shift(id: string, step: number) {
     if (!canSort || Sortable.active) return;
     const order = packs.map(pack => pack.id);
     const from = order.indexOf(id);
     const to = from + step;
-    if (to < 0 || to >= order.length) return;
+    if (from < 0 || to < 0 || to >= order.length) return;
     order.splice(from, 1);
     order.splice(to, 0, id);
     void onOrder(order, id);
+  }
+
+  // 资源包行右键：调顺序、重新加载、复制路径、移除。
+  function openMenu(event: MouseEvent<HTMLDivElement>, pack: PackInfo) {
+    const index = packs.findIndex(item => item.id === pack.id);
+    menu.open(event, [
+      { key: 'up', label: '上移', icon: <Icon name="arrow-up" />, disabled: busy || index <= 0, onSelect: () => shift(pack.id, -1) },
+      { key: 'down', label: '下移', icon: <Icon name="arrow-down" />, disabled: busy || index < 0 || index >= packs.length - 1, onSelect: () => shift(pack.id, 1) },
+      { key: 'move-sep', separator: true },
+      { key: 'reload', label: '重新加载', icon: <Icon name="refresh-cw" />, disabled: busy, onSelect: () => onReload(pack.id) },
+      ...(pack.path ? [{
+        key: 'copy-path', label: '复制路径', icon: <Icon name="copy" />,
+        onSelect: () => { void copyText(pack.path!).then(copied => toast(copied ? '已复制资源包路径' : '复制失败', !copied)); },
+      }] : []),
+      { key: 'remove-sep', separator: true },
+      { key: 'remove', label: '移除资源包', icon: <Icon name="trash-2" />, danger: true, disabled: busy, onSelect: () => onRemove(pack) },
+    ]);
   }
 
   return <div id="pack-list" className="pack-list" ref={list}>
@@ -69,7 +95,7 @@ export function PackList() {
       const summary = [kind];
       if (pack.data?.states.size) summary.push(`${pack.data.states.size.toLocaleString()} 个方块定义`);
       if (pack.data?.languages.size) summary.push(`${pack.data.languages.size.toLocaleString()} 种语言`);
-      return <div className="pack-row" key={pack.id} data-pack-id={pack.id}>
+      return <div className="pack-row" key={pack.id} data-pack-id={pack.id} onContextMenu={event => openMenu(event, pack)}>
         <button className="icon-btn icon-btn-sm pack-handle" disabled={!canSort} title="拖动排序，也可使用方向键"
           aria-label={`调整 ${pack.name} 的顺序`} aria-keyshortcuts="ArrowUp ArrowDown" onKeyDown={event => move(event, pack.id)}><Icon name="grip-vertical" /></button>
         <div>
@@ -83,6 +109,7 @@ export function PackList() {
         <button type="button" className="icon-btn icon-btn-sm danger pack-remove" disabled={busy} title="从资源包列表移除" aria-label={`移除 ${pack.name}`} onClick={() => onRemove(pack)}><Icon name="trash-2" /></button>
       </div>;
     })}
+    {menu.menu}
   </div>;
 }
 
