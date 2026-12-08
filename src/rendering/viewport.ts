@@ -19,6 +19,7 @@ import { sectionAngles } from './section-plane.ts';
 import type { ModelPart, RenderCatalog } from './types.ts';
 import type { BlockCatalog } from '../packs/resource-pack.ts';
 import type { SitePlan } from '../bim/site-plan.ts';
+import { sitePlanShape } from './site-plan-shapes.ts';
 
 const Y_UP = new THREE.Vector3(0, 1, 0);
 const ZERO = new THREE.Vector3();
@@ -1981,16 +1982,13 @@ export class Viewport {
     if (plan) for (const region of plan.regions) {
       const [x0, y0, z0] = region.from;
       const [x1, y1, z1] = region.to;
-      const size = [x1 - x0 + 1, y1 - y0 + 1, z1 - z0 + 1];
-      const geometry = region.shape === 'cylinder'
-        ? new THREE.CylinderGeometry(0.5, 0.5, 1, 32)
-        : region.shape === 'ellipsoid' ? new THREE.SphereGeometry(0.5, 24, 12) : new THREE.BoxGeometry(1, 1, 1);
+      const size: [number, number, number] = [x1 - x0 + 1, y1 - y0 + 1, z1 - z0 + 1];
+      const { geometry, scale } = sitePlanShape(region.shape, size);
       const color = region.rule === 'reserve' ? 0x3fb27f : region.rule === 'keep_clear' ? 0xe5534b : region.rule === 'preserve' ? 0xd9a13b : 0x4c8dff;
-      const material = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.08, depthWrite: false });
+      const material = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.08, depthWrite: false, side: THREE.DoubleSide });
       const mesh = new THREE.Mesh(geometry, material);
       mesh.position.set((x0 + x1 + 1) / 2, (y0 + y1 + 1) / 2, (z0 + z1 + 1) / 2);
-      mesh.scale.set(size[0], size[1], size[2]);
-      if (region.shape === 'cylinder') mesh.scale.set(size[0], size[1], size[2]);
+      mesh.scale.set(scale[0], scale[1], scale[2]);
       const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geometry), new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.75, depthWrite: false }));
       edges.position.copy(mesh.position);
       edges.scale.copy(mesh.scale);

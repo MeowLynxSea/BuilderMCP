@@ -97,7 +97,16 @@ build {"procedure":…,"dry_run":true,"support_points":[[10,64,10],[12,64,12]]}
   - `preserve`：里面已有的方块不许改动——拆它、换材质都算冲突，原样放回同样的方块不算。**保护既有建筑和既有地形用这个。**
   - `reserve`：只有 `allow_parts` 里列出的 build 步骤 id 可以进入，其他步骤一律冲突（包括拆除）。给某条车道、某个出入口留专属空间用这个。
   - `guide`：只画给用户看的参考体量，**不参与任何校验**。
-- `shape`：`box`（默认）、`cylinder`（竖直圆柱）、`ellipsoid`。
+- `shape`：体量形状，全部**内接**在 `from`/`to` 框出的盒子里：
+  - `box`（默认）：整个盒子。
+  - `cylinder`：竖直圆柱，截面是撑住盒子的椭圆。
+  - `sphere`：内切球，半径取盒子最短边的一半。
+  - `ellipsoid`：三轴撑满盒子的椭球。
+  - `cone`：底面在下的圆锥，顶点在盒顶。
+  - `pyramid`：底面在下的方锥，顶点在盒顶。
+  - `wedge`：沿 **+X 方向升高**的斜坡体，斜面以下填实。
+
+  形状与 `solid` 步骤的体量词汇一致（`box`/`cylinder`/`sphere`/`ellipsoid`/`cone`/`pyramid`/`wedge`），所以可以用总图给同形状的建筑划专属空间。
 - `allow_parts` 只对 `reserve` 有意义，最多 128 个 build 步骤 id。
 - `note`：不超过 200 字的备注，给人看。
 

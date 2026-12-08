@@ -49,6 +49,35 @@ test('site plans reserve future space, support geometric regions and can be clea
   }
 });
 
+test('site plan regions take solid shapes that are inscribed in their box', async () => {
+  const scene = sceneOf();
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  const region = { id: 'volume', from: [0, 64, 0], to: [8, 72, 8], rule: 'keep_clear' };
+  let probes = 0;
+  const place = (pos) => call('build', { procedure: [{ op: 'fill', id: `probe${probes++}`, from: pos, to: pos, material: 'stone' }] });
+  const inside = async (shape, pos) => {
+    await call('site_plan', { action: 'set', plan: { regions: [{ ...region, shape }] } });
+    await assert.rejects(place(pos), /space plan conflict/);
+  };
+  const outside = async (shape, pos) => {
+    await call('site_plan', { action: 'set', plan: { regions: [{ ...region, shape }] } });
+    assert.equal((await place(pos)).changes, 1);
+    await call('site_plan', { action: 'clear' });
+  };
+  await inside('sphere', [4, 68, 4]);
+  await outside('sphere', [0, 68, 0]);
+  await inside('cone', [4, 64, 4]);
+  await outside('cone', [8, 64, 8]);
+  await inside('pyramid', [4, 64, 4]);
+  await outside('pyramid', [0, 72, 0]);
+  await inside('wedge', [4, 68, 4]);
+  await outside('wedge', [4, 72, 0]);
+  await inside('cylinder', [4, 64, 4]);
+  await outside('cylinder', [8, 72, 8]);
+  await inside('box', [0, 64, 0]);
+  await assert.rejects(call('site_plan', { action: 'set', plan: { regions: [{ ...region, shape: 'torus' }] } }), /shape must be/);
+});
+
 test('default budgets allow repeated build writes above 300,000 and ASCII views above 12,000 cells', async () => {
   const scene = sceneOf();
   const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });

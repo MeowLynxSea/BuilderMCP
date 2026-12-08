@@ -4,6 +4,10 @@
     { "id": "driveway", "from": [ 12, 60, -2 ], "to": [ 30, 72, 4 ], "rule": "reserve", "shape": "box", "allow_parts": [ "driveway" ], "note": "只有 driveway 这条 build 步骤能进" },
     { "id": "keep_existing_wall", "from": [ -12, 60, 14 ], "to": [ -6, 68, 30 ], "rule": "preserve", "shape": "box", "note": "既有的石墙不许拆也不许换材质" },
     { "id": "well_circle", "from": [ 20, 60, 20 ], "to": [ 28, 72, 28 ], "rule": "keep_clear", "shape": "cylinder", "note": "水井范围，圆柱" },
+    { "id": "dome_volume", "from": [ 34, 60, 20 ], "to": [ 46, 72, 32 ], "rule": "reserve", "shape": "sphere", "allow_parts": [ "dome" ], "note": "圆顶馆，sphere 内切于盒子" },
+    { "id": "spire_volume", "from": [ 52, 60, 20 ], "to": [ 60, 78, 28 ], "rule": "reserve", "shape": "cone", "allow_parts": [ "spire" ], "note": "尖塔，锥体底面在下" },
+    { "id": "stepped_mass", "from": [ -30, 60, 20 ], "to": [ -18, 74, 32 ], "rule": "reserve", "shape": "pyramid", "allow_parts": [ "massing" ], "note": "金字塔体量" },
+    { "id": "ramp_volume", "from": [ -44, 60, -8 ], "to": [ -30, 70, 6 ], "rule": "keep_clear", "shape": "wedge", "note": "斜坡体，沿 +X 升高" },
     { "id": "guide_massing", "from": [ -20, 60, -20 ], "to": [ 20, 80, 20 ], "rule": "guide", "shape": "ellipsoid", "note": "体量参考，不参与校验" }
   ]
 }

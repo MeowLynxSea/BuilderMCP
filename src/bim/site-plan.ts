@@ -6,8 +6,8 @@ const MAX_PARTS = 128;
 const ID = /^[A-Za-z0-9_-]{1,80}$/;
 const RULES = ['guide', 'reserve', 'keep_clear', 'preserve'] as const;
 type Rule = typeof RULES[number];
-const SHAPES = ['box', 'cylinder', 'ellipsoid'] as const;
-type Shape = typeof SHAPES[number];
+const SHAPES = ['box', 'cylinder', 'sphere', 'ellipsoid', 'cone', 'pyramid', 'wedge'] as const;
+export type Shape = typeof SHAPES[number];
 interface Region {
   id: string;
   from: Position;
@@ -18,6 +18,50 @@ interface Region {
   note?: string;
 }
 export interface SitePlan { regions: Region[] }
+
+/**
+ * Every shape is inscribed in the region's box. Coordinates are cell centres:
+ * the box spans [min - 0.5, max + 0.5] on each axis and a block sits at its
+ * integer coordinate. The same maths drives the conflict check and the overlay.
+ * `shapeMeasure` is the signed, normalised distance to the surface: zero on the
+ * surface, negative inside and positive outside.
+ */
+export function shapeMeasure(shape: Shape, min: Position, max: Position, x: number, y: number, z: number): number {
+  const sx = max[0] - min[0] + 1, sy = max[1] - min[1] + 1, sz = max[2] - min[2] + 1;
+  const cx = (min[0] + max[0]) / 2, cy = (min[1] + max[1]) / 2, cz = (min[2] + max[2]) / 2;
+  switch (shape) {
+    case 'box':
+      return Math.max(Math.abs(x - cx) / (sx / 2), Math.abs(y - cy) / (sy / 2), Math.abs(z - cz) / (sz / 2)) - 1;
+    case 'cylinder':
+      return Math.hypot((x - cx) / (sx / 2), (z - cz) / (sz / 2)) - 1;
+    case 'ellipsoid':
+      return Math.hypot((x - cx) / (sx / 2), (y - cy) / (sy / 2), (z - cz) / (sz / 2)) - 1;
+    case 'sphere': {
+      const r = Math.min(sx, sy, sz) / 2;
+      return Math.hypot(x - cx, y - cy, z - cz) / r - 1;
+    }
+    case 'cone': {
+      const radius = Math.min(sx, sz) / 2;
+      const up = Math.max(0, 1 - (y - min[1] + 0.5) / sy);
+      return Math.hypot(x - cx, z - cz) / radius - up;
+    }
+    case 'pyramid': {
+      const half = Math.min(sx, sz) / 2;
+      const up = Math.max(0, 1 - (y - min[1] + 0.5) / sy);
+      return Math.max(Math.abs(x - cx), Math.abs(z - cz)) / half - up;
+    }
+    case 'wedge': {
+      const slope = (min[1] - 0.5) + sy * (x - (min[0] - 0.5)) / sx;
+      return (y - slope) / sy;
+    }
+    default:
+      return 1;
+  }
+}
+
+export function shapeContains(shape: Shape, min: Position, max: Position, x: number, y: number, z: number): boolean {
+  return shapeMeasure(shape, min, max, x, y, z) <= 0;
+}
 
 export const sitePlanOf = (scene: BuildScene) => scene.design.sitePlan;
 
@@ -74,8 +118,6 @@ export function clearSitePlan(scene: BuildScene) {
 export function spaceCheck(plan: SitePlan, scene: BuildScene) {
   const regions = plan.regions.filter(({ rule }) => rule !== 'guide').map(({ id, from: min, to: max, rule, shape, allow_parts }) => ({
     id, min, max, rule, shape, allowed: new Set(allow_parts),
-    center: min.map((n, i) => (n + max[i]) / 2),
-    radius: min.map((n, i) => (max[i] - n + 1) / 2),
   }));
   if (!regions.length) return undefined;
   const sections = new Map<string, typeof regions>();
@@ -98,8 +140,7 @@ export function spaceCheck(plan: SitePlan, scene: BuildScene) {
       const reportPart = partList.at(-1);
       for (const region of nearby) {
         if (!inBox(pos, region)) continue;
-        if (region.shape !== 'box' && pos.reduce((sum, n, axis) =>
-          region.shape === 'cylinder' && axis === 1 ? sum : sum + ((n - region.center[axis]) / region.radius[axis]) ** 2, 0) > 1) continue;
+        if (!shapeContains(region.shape, region.min, region.max, pos[0], pos[1], pos[2])) continue;
         if (region.rule === 'reserve') {
           if (partList.some(id => region.allowed.has(id))) continue;
         } else if (region.rule === 'keep_clear') {
