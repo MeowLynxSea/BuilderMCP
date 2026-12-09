@@ -39,6 +39,20 @@ export function cell(value: unknown, label = 'position'): number[] {
   return value.map(n => integer(n, label));
 }
 
+/**
+ * A point that may sit between cells: three finite numbers, whole or not. A whole
+ * coordinate names a cell; a fractional one lies between cells, so the centre of an
+ * even-width run (1.5, halfway between cells 1 and 2) can be named exactly. The step
+ * that takes it rounds each sample to the nearest cell when it lays the blocks.
+ */
+export function point(value: unknown, label = 'point'): number[] {
+  if (!Array.isArray(value) || value.length !== 3 || !value.every(n => typeof n === 'number' && Number.isFinite(n))) {
+    throw new Error(`${label} must be [x, y, z] with three numbers, got ${shown(value)}.`);
+  }
+  for (const n of value) if (Math.abs(n) > LIMIT) throw new Error(`${label} must be within ±${LIMIT}, got ${shown(value)}.`);
+  return [...(value as number[])];
+}
+
 /** Accepts [x, z] or [x, y, z]; a plan point always comes back as [x, z, y] with y undefined for a pair. */
 export function plan(value: unknown, label = 'plan point'): [number, number, number | undefined] {
   if (isPair(value)) return [integer(value[0], label), integer(value[1], label), undefined];
@@ -251,7 +265,7 @@ export function footprint(args: StepArgs, label = 'footprint'): number[][] {
       return [[minX, minZ], [maxX, minZ], [maxX, maxZ], [minX, maxZ]];
     }
     if (!Array.isArray(given) || given.length < 3) throw new Error(`${label} needs at least three [x, z] points.`);
-    return given.map((point, index) => planOnly(point, `${label} point ${index + 1}`));
+    return given.map((entry, index) => planOnly(entry, `${label} point ${index + 1}`));
   }
   if (args.from !== undefined || args.to !== undefined) {
     if (args.from === undefined || args.to === undefined) throw new Error(`${label} needs both from and to, or a polygon of [x, z] points.`);
@@ -268,7 +282,7 @@ export function rectangle([ax, az]: number[], [bx, bz]: number[]): number[][] {
 
 export function pointBounds(points: number[][]) {
   const xs = points.map(([x]) => x);
-  const zs = points.map(point => point[point.length - 1]);
+  const zs = points.map(entry => entry[entry.length - 1]);
   return { minX: Math.min(...xs), maxX: Math.max(...xs), minZ: Math.min(...zs), maxZ: Math.max(...zs) };
 }
 

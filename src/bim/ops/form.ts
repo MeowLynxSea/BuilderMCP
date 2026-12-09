@@ -7,7 +7,7 @@ import { clamp, lerp, sampleCurve } from '../math.ts';
 import { FULL, SLAB_BOTTOM } from '../shapes.ts';
 import { compileField, emitShapes } from '../surface.ts';
 import { picker } from '../materials.ts';
-import { boxOfPoints, boxOver, cell, compiled, coordinate, count, direction, extentOf, footprint, HORIZONTAL, MATERIAL_DESCRIPTION, planAt, pointBounds, positive, railMaterial, unionBox } from './common.ts';
+import { boxOfPoints, boxOver, cell, compiled, coordinate, count, direction, extentOf, footprint, HORIZONTAL, MATERIAL_DESCRIPTION, planAt, point, pointBounds, positive, railMaterial, unionBox } from './common.ts';
 import type { Compiled, CompiledOptions } from './common.ts';
 import type { BlockState, EmittedShape, Step, StepArgs, SurfaceField } from '../types.ts';
 
@@ -1032,7 +1032,7 @@ const surface: Step = {
           triangles.push({ a, b, c, minX: Math.min(a[0], b[0], c[0]), maxX: Math.max(a[0], b[0], c[0]), minZ: Math.min(a[2], b[2], c[2]), maxZ: Math.max(a[2], b[2], c[2]) });
         }
       });
-      const axes = [0, 1, 2].map(axis => points.map(point => point[axis]));
+      const axes = [0, 1, 2].map(axis => points.map(entry => entry[axis]));
       const reach = thickness / 2;
       field = {
         bounds: {
@@ -1140,7 +1140,7 @@ const curve: Step = {
   summary: 'A line of blocks along a polyline, Bézier curve, spline or catenary, with an optional thickness.',
   part: true,
   args: {
-    points: { type: 'any', required: true, description: 'Two or more cells [x, y, z]: the corners of a polyline, the control points of a bezier or spline, or the two ends of a catenary.' },
+    points: { type: 'any', required: true, description: 'Two or more points [x, y, z]: the corners of a polyline, the control points of a bezier or spline, or the two ends of a catenary. Coordinates may be fractional: a whole coordinate names a cell, 3.5 sits between cells 3 and 4. Each sample is rounded to the nearest cell when the blocks are laid.' },
     kind: { type: 'polyline|catenary|bezier|spline', default: 'polyline', description: 'How the line runs between the points: straight stretches, a drooping catenary, a bezier through its control points, or a smooth spline.' },
     radius: { type: 'scalar', default: 0, description: 'Thickness: every cell whose centre lies within it of the curve. 0 for one cell per sample.' },
     sag: { type: 'scalar', description: 'Catenary: how far it droops in the middle. Default a fifth of its length.' },
@@ -1148,8 +1148,8 @@ const curve: Step = {
     material: { ...MATERIAL, required: true },
   },
   plan(args, ctx) {
-    if (!Array.isArray(args.points) || args.points.length < 2) throw new Error('curve: points must list at least two cells.');
-    const points: number[][] = args.points.map((point, index) => cell(point, `points[${index}]`));
+    if (!Array.isArray(args.points) || args.points.length < 2) throw new Error('curve: points must list at least two points.');
+    const points: number[][] = args.points.map((entry, index) => point(entry, `points[${index}]`));
     const kind = args.kind ?? 'polyline';
     if (!CURVE_KINDS.includes(kind)) throw new Error(`curve: kind must be one of ${CURVE_KINDS.join(', ')}.`);
     const radius = args.radius ?? 0;
@@ -1161,6 +1161,7 @@ const curve: Step = {
     const reach = Math.ceil(radius + 0.5);
     for (const { pos } of samples) {
       // A cell is named by its min corner and its centre lies half a block on, as does the point `pos` names.
+      // A sample that falls between two cells rounds to the nearer one, so a fractional point settles into a cell.
       const base = pos.map(value => Math.floor(value + 0.5));
       const offset = pos.map((value, axis) => base[axis] - value);
       for (let dy = -reach; dy <= reach; dy++) {

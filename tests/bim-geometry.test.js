@@ -166,6 +166,29 @@ test('a dome shell closes all round, stands only around its curve and leaves the
   assert.ok([...scene.blocks.keys()].every(key => Number(key.split(',')[1]) <= 16));
 });
 
+test('a curve takes fractional control points and rounds every sample to the nearest cell', async () => {
+  // A whole coordinate names a cell; half a cell over sits between two of them, as the middle of an
+  // even-width run does, and each sample settles into the nearer cell.
+  const scene = sceneOf();
+  await build(scene, { steps: [{ op: 'curve', points: [[1.5, 66, 0], [4.5, 66, 0]], material: 'stone' }] });
+  const blocks = [...scene.blocks.keys()].map(key => key.split(',').map(Number));
+  assert.deepEqual(blocks.map(([x]) => x).sort((a, b) => a - b), [2, 3, 4, 5]);
+  assert.ok(blocks.every(([, y, z]) => y === 66 && z === 0));
+  // Whole points still name the very cells they did before.
+  const whole = sceneOf();
+  await build(whole, { steps: [{ op: 'curve', points: [[1, 66, 0], [4, 66, 0]], material: 'stone' }] });
+  assert.deepEqual([...whole.blocks.keys()].map(key => Number(key.split(',')[0])).sort((a, b) => a - b), [1, 2, 3, 4]);
+  // A bezier over fractional control points keeps its shape, rounding as it lays the blocks.
+  const smooth = sceneOf();
+  await build(smooth, { steps: [{ op: 'curve', kind: 'bezier', points: [[1.5, 66, 0], [2.5, 72, 0], [3.5, 78, 0]], material: 'stone' }] });
+  const curved = [...smooth.blocks.keys()].map(key => key.split(',').map(Number));
+  const ys = curved.map(([, y]) => y);
+  assert.equal(Math.min(...ys), 66);
+  assert.equal(Math.max(...ys), 78);
+  assert.ok(curved.every(([x]) => x >= 2 && x <= 4), 'the curve stays between its ends');
+  await assert.rejects(() => build(sceneOf(), { steps: [{ op: 'curve', points: [[1, 66, 0], ['half', 66, 0]], material: 'stone' }] }), /three numbers/);
+});
+
 test('relations follow the vanilla rules for stair corners, walls, fences and panes', () => {
   const stair = (facing, half = 'bottom') => ({ name: 'minecraft:oak_stairs', properties: { facing, half, shape: 'straight' } });
   const scene = new Map();
