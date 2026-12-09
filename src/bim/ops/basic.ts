@@ -4,10 +4,11 @@
 import { fbm2, hashSeed, noise2 } from '../math.ts';
 import { classify, isFullCube, picker } from '../materials.ts';
 import { createResolver } from '../resolve.ts';
-import { exclusionsOf } from '../exclusion.ts';
+import { exclusionsOf, holeAt, worldMapper } from '../exclusion.ts';
+import { boxBetween } from '../../core/scene.ts';
 import { parseWorldSeed, VANILLA_SURFACE_Y } from '../../core/world-seed.ts';
 import { boxOf, boxOfPoints, cell, cellsOf, coordinate, count, expand, fraction, integerOf, matches, MATERIAL_DESCRIPTION, namesOf, plan, planOnly, positive, shown } from './common.ts';
-import type { ArgSpec, BlockState, Box, Step, StepArgs } from '../types.ts';
+import type { ArgSpec, BlockState, Step, StepArgs } from '../types.ts';
 
 const LEVEL: ArgSpec = { type: 'scalar', description: 'Y. "@level:NAME" refers to a named level.' };
 const MATERIAL: ArgSpec = { type: 'material', description: MATERIAL_DESCRIPTION };
@@ -81,6 +82,7 @@ function terrainFootprints(args: StepArgs): Footprint[] {
     return { minX: Math.min(a[0], b[0]), maxX: Math.max(a[0], b[0]), minZ: Math.min(a[1], b[1]), maxZ: Math.max(a[1], b[1]) };
   };
   if (args.regions !== undefined) {
+    if (args.from !== undefined || args.to !== undefined) throw new Error('terrain: regions is an alternative to from/to. Give only one footprint.');
     const list = Array.isArray(args.regions) ? args.regions : [args.regions];
     if (!list.length) throw new Error('terrain: regions needs at least one rectangle.');
     return list.map((entry, index) => {
@@ -93,6 +95,32 @@ function terrainFootprints(args: StepArgs): Footprint[] {
   return [rectangle(args.from, args.to, 'terrain')];
 }
 
+/** Sweep the rectangle edges and merge X intervals within each band of Z rows. */
+function* footprintBands(footprints: Footprint[]) {
+  const edges = footprints.flatMap(rect => [
+    { z: rect.minZ, rect, starts: true },
+    { z: rect.maxZ + 1, rect, starts: false },
+  ]).sort((a, b) => a.z - b.z);
+  const active = new Set<Footprint>();
+  for (let i = 0; i < edges.length;) {
+    const start = edges[i].z;
+    do {
+      const { rect, starts } = edges[i++];
+      if (starts) active.add(rect);
+      else active.delete(rect);
+    } while (i < edges.length && edges[i].z === start);
+    if (!active.size) continue;
+
+    const intervals: [number, number][] = [];
+    for (const { minX, maxX } of [...active].sort((a, b) => a.minX - b.minX)) {
+      const last = intervals.at(-1);
+      if (last && minX <= last[1] + 1) last[1] = Math.max(last[1], maxX);
+      else intervals.push([minX, maxX]);
+    }
+    yield { start, end: edges[i].z, intervals };
+  }
+}
+
 const terrain: Step = {
   op: 'terrain',
   summary: 'A stretch of ground: a height field of noise and an expression, layered like a world, with water and shores. The footprint may be several rectangles, and parts of it may be left out.',
@@ -102,10 +130,10 @@ const terrain: Step = {
     to: { type: 'plan2', description: 'Opposite corner cell [x, z].' },
     regions: { type: 'any', description: 'The footprint as several rectangles: [{ from: [x, z], to: [x, z] }, …]. They share one height field and one surface, so the ground runs across them without a seam. An alternative to from/to.' },
     exclude: { type: 'any', description: 'Parts of the plan left alone: [{ from: [x, z], to: [x, z], shape?: "box"|"ellipse"|"circle" }, …]. Nothing is written there and nothing above the surface is cleared either. The height field still runs through, so the ground around the hole fits it.' },
-    exclude_plan: { type: 'any', description: 'Take the holes from the project site plan: "preserve", "keep_clear", "reserve", "all", or a list of those rules. The footprint of every matching region is left alone.' },
+    exclude_plan: { type: 'any', description: 'Leave the world-space footprint of site plan regions selected by rule: "preserve", "keep_clear", "reserve", "guide", "all", or a list of those rules.' },
     exclude_regions: { type: 'any', description: 'Leave the footprint of these site plan regions alone, by id: "base" or ["base", "yard"].' },
     y: { ...LEVEL, default: VANILLA_SURFACE_Y, description: 'Mean surface Y (default 63, vanilla Overworld surface above sea level 62). The expression and the noise count from it.' },
-    height: { type: 'string', raw: true, description: 'Expression for the surface Y, worked out in world x and z, in u and v (counted from 0 at the from/to corner across the region) and in y (the base Y), before the noise: "= y + 4 * v * v". The result is an absolute Y.' },
+    height: { type: 'string', raw: true, description: 'Expression for surface Y before noise: "= y + 4 * v * v". x and z are column centers in the current frame (world at the top level, local inside a component or assembly). u and v run across the footprint’s bounding rectangle in X and Z. y is the base Y. The result is surface Y in the same frame.' },
     noise: { type: 'any', description: 'Relief around it: { amplitude, scale, octaves }. true for amplitude 6 over 24 cells with 4 octaves.' },
     thickness: { type: 'integer', default: 6, description: 'Rows of ground written under the surface. Nothing below them is touched.' },
     layers: { type: 'any', description: '{ surface, filler, deep, filler_depth }. Defaults: grass_block over 3 rows of dirt over stone. Each layer takes a material or a mix; a mix is drawn per cell, so a mixed ground comes out speckled.' },
@@ -117,10 +145,10 @@ const terrain: Step = {
   },
   plan(args, ctx) {
     const footprints = terrainFootprints(args);
-    const minX = Math.min(...footprints.map(footprint => footprint.minX));
-    const maxX = Math.max(...footprints.map(footprint => footprint.maxX));
-    const minZ = Math.min(...footprints.map(footprint => footprint.minZ));
-    const maxZ = Math.max(...footprints.map(footprint => footprint.maxZ));
+    const { minX, maxX, minZ, maxZ } = footprints.reduce((bounds, rect) => ({
+      minX: Math.min(bounds.minX, rect.minX), maxX: Math.max(bounds.maxX, rect.maxX),
+      minZ: Math.min(bounds.minZ, rect.minZ), maxZ: Math.max(bounds.maxZ, rect.maxZ),
+    }));
     const y = coordinate(args.y, 'y');
     const thickness = count(args.thickness, 'thickness');
     const noise = args.noise === true ? {} : args.noise ?? null;
@@ -139,8 +167,11 @@ const terrain: Step = {
     const water = args.water === undefined ? null : coordinate(args.water, 'terrain water');
     const beach = water === null ? null : layer(args.beach, 'sand', 'beach');
     const flow = water === null ? null : ctx.materials.resolve('water', 'terrain water')[0].state;
-    const holes = exclusionsOf({ exclude: args.exclude, exclude_plan: args.exclude_plan, exclude_regions: args.exclude_regions }, ctx.sitePlan);
-    const excluded = (x: number, z: number): boolean => holes.some(hole => hole.contains(x, z));
+    const holes = exclusionsOf(args, ctx.sitePlan);
+    const world = worldMapper(ctx);
+    const excluded = (x: number, z: number): boolean => holeAt(holes, x, z, world);
+    const preserves = holes.length ? (x: number, z: number) => excluded(x, z) && footprints.some(rect =>
+      x >= rect.minX && x <= rect.maxX && z >= rect.minZ && z <= rect.maxZ) : undefined;
     const heightAt = (px: number, pz: number): number => {
       const [u, v] = [(px - minX) / (maxX - minX + 1), (pz - minZ) / (maxZ - minZ + 1)];
       let base: number | number[] = y;
@@ -151,54 +182,70 @@ const terrain: Step = {
       return base + (amplitude ? amplitude * fbm2(px / scale, pz / scale, { seed: terrainSeed, octaves: noise.octaves ?? 4 }) : 0);
     };
     const width = maxX - minX + 1;
-    const tops: number[] = [];
-    let highest = -Infinity;
-    let lowest = Infinity;
-    for (let z = minZ; z <= maxZ; z++) {
-      for (let x = minX; x <= maxX; x++) {
-        const top = Math.floor(heightAt(x + 0.5, z + 0.5));
-        tops.push(top);
-        highest = Math.max(highest, top);
-        lowest = Math.min(lowest, top);
-      }
-    }
-    const at = (x: number, z: number): number => tops[(z - minZ) * width + (x - minX)];
-    const beside = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-    const inside = (x: number, z: number): boolean => x >= minX && x <= maxX && z >= minZ && z <= maxZ;
-    // Pure global noise terrain samples 1 cell beyond the chunk border so cliff/beach transitions are seamless across adjacent chunks.
-    const seamlessBorder = !args.height;
-    const neighborTop = (nx: number, nz: number): number => (inside(nx, nz) ? at(nx, nz) : Math.floor(heightAt(nx + 0.5, nz + 0.5)));
-    const box = { min: [minX, lowest - thickness + 1, minZ], max: [maxX, Math.max(highest, water ?? -Infinity), maxZ] } as Box;
-    let columns = 0;
+    // An integer key identifies the column without allocating anything in the gaps.
+    const index = (x: number, z: number) => x - minX + (z - minZ) * width;
+    const tops = new Map<number, number>();
+    const cap = ctx.blockLimit ?? Infinity;
+    const checkMinimumWrites = (columns: number) => {
+      if (columns * thickness > cap) throw new Error(`the procedure writes more than ${cap.toLocaleString('en-US')} blocks. Split it into several calls.`);
+    };
+    let highest = -Infinity, lowest = Infinity;
+    let west = Infinity, east = -Infinity, north = Infinity, south = -Infinity;
     let skipped = 0;
-    for (const footprint of footprints) {
-      for (let z = footprint.minZ; z <= footprint.maxZ; z++) {
-        for (let x = footprint.minX; x <= footprint.maxX; x++) {
-          columns++;
-          if (excluded(x, z)) skipped++;
+    for (const { start, end, intervals: band } of footprintBands(footprints)) {
+      // A single convex hole covering all four corners covers the whole rectangle.
+      const intervals = holes.length ? band.filter(([left, right]) => {
+        const covered = holes.some(hole => [left, right].every(x => [start, end - 1].every(z => {
+          const [px, pz] = hole.space === 'world' ? world(x, z) : [x, z];
+          return hole.contains(px, pz);
+        })));
+        if (covered) skipped += (right - left + 1) * (end - start);
+        return !covered;
+      }) : band;
+      if (!intervals.length) continue;
+      if (!holes.length) {
+        const rowWidth = intervals.reduce((size, [left, right]) => size + right - left + 1, 0);
+        checkMinimumWrites(tops.size + rowWidth * (end - start));
+      }
+      for (let z = start; z < end; z++) for (const [left, right] of intervals) {
+        for (let x = left; x <= right; x++) {
+          if (excluded(x, z)) { skipped++; continue; }
+          checkMinimumWrites(tops.size + 1);
+          const top = Math.floor(heightAt(x + 0.5, z + 0.5));
+          tops.set(index(x, z), top);
+          highest = Math.max(highest, top);
+          lowest = Math.min(lowest, top);
+          west = Math.min(west, x);
+          east = Math.max(east, x);
+          north = Math.min(north, z);
+          south = Math.max(south, z);
         }
       }
     }
+    const metrics = { columns: tops.size + skipped, excluded: skipped };
+    if (!tops.size) return { box: null, metrics, preserves, emit() {} };
+
+    const beside = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    const inside = (x: number, z: number): boolean => x >= minX && x <= maxX && z >= minZ && z <= maxZ;
+    // Pure noise can sample across chunk borders. A neighbor in a gap or a hole still shapes the edge.
+    const neighborTop = (x: number, z: number) => (inside(x, z) ? tops.get(index(x, z)) : undefined) ?? Math.floor(heightAt(x + 0.5, z + 0.5));
+    const box = boxBetween([west, lowest - thickness + 1, north], [east, Math.max(highest, water ?? -Infinity), south]);
     return {
       box,
-      metrics: { columns, excluded: skipped },
+      metrics,
+      preserves,
       emit({ put }) {
-        for (const footprint of footprints) {
-          for (let z = footprint.minZ; z <= footprint.maxZ; z++) {
-            for (let x = footprint.minX; x <= footprint.maxX; x++) {
-              if (excluded(x, z)) continue;
-              const top = at(x, z);
-              const around = seamlessBorder ? beside : beside.filter(([dx, dz]) => inside(x + dx, z + dz));
-              const steep = cliff && around.some(([dx, dz]) => Math.abs(neighborTop(x + dx, z + dz) - top) >= 2);
-              // Ground level with the water, or one above it beside such ground, takes the beach material.
-              const shore = beach && top <= (water as number) + 1 && (top <= (water as number) || around.some(([dx, dz]) => neighborTop(x + dx, z + dz) <= (water as number)));
-              for (let row = 0; row < thickness; row++) {
-                put(x, top - row, z, (row > 0 ? row <= fillerDepth ? dirt : rock : steep ? cliff! : shore ? beach! : grass)(x, top - row, z));
-              }
-              if (args.clear) for (let row = top + 1; row <= highest; row++) put(x, row, z, null);
-              if (water !== null) for (let row = top + 1; row <= water; row++) put(x, row, z, flow);
-            }
+        for (const [key, top] of tops) {
+          const x = minX + key % width, z = minZ + Math.floor(key / width);
+          const around = args.height ? beside.filter(([dx, dz]) => inside(x + dx, z + dz)) : beside;
+          const steep = cliff && around.some(([dx, dz]) => Math.abs(neighborTop(x + dx, z + dz) - top) >= 2);
+          // Ground level with the water, or one above it beside such ground, takes the beach material.
+          const shore = beach && top <= (water as number) + 1 && (top <= (water as number) || around.some(([dx, dz]) => neighborTop(x + dx, z + dz) <= (water as number)));
+          for (let row = 0; row < thickness; row++) {
+            put(x, top - row, z, (row > 0 ? row <= fillerDepth ? dirt : rock : steep ? cliff! : shore ? beach! : grass)(x, top - row, z));
           }
+          if (args.clear) for (let row = top + 1; row <= highest; row++) put(x, row, z, null);
+          if (water !== null) for (let row = top + 1; row <= water; row++) put(x, row, z, flow);
         }
       },
     };

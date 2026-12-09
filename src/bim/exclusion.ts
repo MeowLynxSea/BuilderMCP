@@ -2,10 +2,17 @@
 // terrain around a base, or around the volumes the site plan protects. A hole
 // only says where the ground is not written; the height field still runs
 // through it, so the ground around the hole fits it without a seam.
+//
+// Two spaces are in play. The site plan is the project's own drawing, so its
+// regions stand in world coordinates. The holes a step writes out by hand sit
+// in the step's own plan, which is the local space of the component it runs
+// in: a hole of [0, 0] to [0, 0] cuts the column the step starts at, wherever
+// that column is later placed.
 
 import { planOnly, shown } from './ops/common.ts';
 import { shapeContainsPlan } from './site-plan.ts';
 import type { SitePlan } from './site-plan.ts';
+import type { Ctx } from './types.ts';
 
 /** The shapes a hole may have on the plan. */
 export type PlanShape = 'box' | 'ellipse' | 'circle';
@@ -15,6 +22,8 @@ const RULES = ['guide', 'reserve', 'keep_clear', 'preserve'] as const;
 /** A hole: what it is called, and whether a plan cell falls inside it. */
 export interface Exclusion {
   label: string;
+  /** The space the hole is read in: the step's own plan, or the project's. */
+  space: 'local' | 'world';
   contains(x: number, z: number): boolean;
 }
 
@@ -53,6 +62,7 @@ function written(entry: unknown, index: number): Exclusion {
   const minZ = Math.min(from[1], to[1]), maxZ = Math.max(from[1], to[1]);
   return {
     label: note ? `${label} (${note})` : label,
+    space: 'local',
     contains: (x, z) => planShapeContains(shape, minX, minZ, maxX, maxZ, x, z),
   };
 }
@@ -107,9 +117,42 @@ export function exclusionsOf(spec: {
       if (!byRule && !byId) continue;
       holes.push({
         label: `site plan region "${region.id}" (${region.rule})`,
+        space: 'world',
         contains: (x, z) => shapeContainsPlan(region.shape, region.from, region.to, x, z),
       });
     }
   }
   return holes;
+}
+
+/**
+ * Where a cell of the step's own plan stands in the world. At the top level a
+ * step runs in world coordinates and the cell stands where it is; inside a
+ * component it is turned and moved, and the context says how.
+ */
+export function worldMapper(ctx: Ctx): (x: number, z: number) => [number, number] {
+  const toWorld = ctx.toWorldPoint;
+  if (!toWorld) return (x, z) => [x, z];
+  return (x, z) => {
+    const [worldX, , worldZ] = toWorld([x, 0, z]);
+    return [worldX, worldZ];
+  };
+}
+
+/**
+ * Whether a cell of the step's own plan falls in one of the holes. A local
+ * hole is read where the cell is; a hole of the site plan is read where the
+ * cell stands in the world.
+ */
+export function holeAt(holes: Exclusion[], x: number, z: number, world: (x: number, z: number) => [number, number]): boolean {
+  let standing: [number, number] | null = null;
+  for (const hole of holes) {
+    if (hole.space === 'local') {
+      if (hole.contains(x, z)) return true;
+      continue;
+    }
+    standing ??= world(x, z);
+    if (hole.contains(standing[0], standing[1])) return true;
+  }
+  return false;
 }

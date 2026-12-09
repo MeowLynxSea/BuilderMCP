@@ -123,8 +123,9 @@ Builder MCP 的程序化建造按三个层级组织，从底层生成到可复�
 - `mode: "linear"`：`count` + `step: [dx, dy, dz]`（或 `target: [x, y, z]` 均匀插值），可选 `step_rotation`（0/90/180/270）与 `mirror_alternate: true`。
 - `mode: "grid"`：`counts: [nx, ny, nz]` + `spacing: [sx, sy, sz]`。
 - `mode: "radial"`：`count` + `center: [x, y, z]` + `radius` + `start_angle` / `sweep`，`rotate_instances: true` 让每个副本绕圆心自动旋转。
-- `mode: "radial"` + `preserve_phase: true`：源块保持自己当前的角度与半径，副本绕 `center` 每次转 90° 复制（`count: 4` 即四向对称），此时 `radius` / `start_angle` 不再适用，步长必须是 90° 的整数倍。
+- `mode: "radial"` + `preserve_phase: true`：沿用源块相对于 `center` 的角度与半径。以 `sweep` 的正负决定旋转方向，`abs(sweep) >= 360` 时步长为 `sweep / count`，其余角度用 `sweep / (count - 1)`。步长须为 90° 的整数倍。省略 `radius` 和 `start_angle`。
 - `mode: "symmetry"`：`center` + `folds: 4`（四向旋转对称）或 `folds: 8`（再加四份镜像副本），源块本身即其中一份，适合建对称地标。
+- 对称与保相位环形阵列的副本重叠时，实块优先于空气。`include_source` 默认保留源实块。设置 `skip_air: false` 时，清除仅被空格覆盖的位置。
 
 ## 内置构件与装配体一览
 

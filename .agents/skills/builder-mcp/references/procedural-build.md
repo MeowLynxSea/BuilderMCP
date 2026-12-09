@@ -51,7 +51,7 @@
 - 表达式：以 `=` 或 `@` 开头的字符串，或填完 `{{ … }}` 后只剩算术的字符串。支持 `+ - * / % ^`、比较与逻辑运算（`< <= > >= == != && || !`）、布尔与字符串字面量（`true`/`false`/`"gable"`）、括号、`min max abs round floor ceil sqrt sign clamp sin cos atan2 hypot pi`，以及 `@part.anchor`、`@level:NAME`、`@grid:LABEL`。
 - `when` 条件：任意步骤可带 `when` 布尔表达式（如 `"when": "stories >= 2 && has_porch"`），求值为假时跳过该步。
 - `{{ 表达式 }}` 可以嵌在文本、ID 或材质名（如 `"{{wood}}_planks"`）里替换。
-- **曲面步骤的 `height` 表达式另有一套变量**：`terrain` 和 `surface` 的 `x`, `z` 是**世界坐标**，`u`, `v` 是从 0 归一化到 1 的相对坐标。要跟某处对齐就用 `u`, `v`，别用 `x`, `z`——详见 `step-library.md` 的「高度表达式的坐标系」。
+- `terrain` 和 `surface` 的 `height` 表达式在顶层用世界 `x`、`z`，在构件或装配体内用当前局部 `x`、`z`。用归一化的 `u`、`v` 可以按本次足迹的相对位置起坡。变量和结果的含义见 `step-library.md` 的「高度表达式的坐标系」。
 - 每个部件自带锚点：`min` `max` `size` `center` `mid` `top_center` `min_xz` `max_xz` `center_xz`（点）、`bottom_y` `top_y`（数）、`width` `height` `depth`（数）。取点的某个分量用 `center_x`、`top_center_z` 这种写法。`walls` 步骤还会给出 `door` 锚点，指向门所在的那一格；构件/装配体还可以额外暴露变换后的自定义 `anchors`。
 
 ## 材料

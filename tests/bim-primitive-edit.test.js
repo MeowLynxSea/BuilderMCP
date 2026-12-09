@@ -1,12 +1,26 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { editorMcp } from '../src/editor/editor-mcp.ts';
+import { hashSeed } from '../src/bim/math.ts';
+import { modelOf } from '../src/bim/model.ts';
+import { decodeNativeProject, encodeNativeProject } from '../src/core/native-project.ts';
 import { blockAt, catalog, sceneOf } from './bim-catalog.mjs';
 
 // A wedge: full height on the side its facing names, tapering to nothing on the other.
 const wedge = (id, facing, extra = {}) => ({
   op: 'solid', id, kind: 'wedge', at: [0, 64, 0], size: [3, 2, 3], facing, material: 'stone', ...extra,
 });
+
+/** The highest block of every column of a scene, as the ground it stands on. */
+const surfaceOf = scene => {
+  const tops = new Map();
+  for (const key of scene.blocks.keys()) {
+    const [x, y, z] = key.split(',').map(Number);
+    const column = `${x},${z}`;
+    tops.set(column, Math.max(tops.get(column) ?? y, y));
+  }
+  return [...tops.entries()].sort();
+};
 
 test('a primitive part is patched in place by its id, with the one argument that changed', async () => {
   const scene = sceneOf();
@@ -153,4 +167,229 @@ test('a primitive that is written in the space of a placed part is not patched o
     call('edit_model', { action: 'update', part: child.id, args: { size: [1, 6, 1] } }),
     /is written in the space of "lamp".*update "lamp" instead/,
   );
+});
+
+test('a part that is patched in place keeps the parts that stand over it', async () => {
+  const scene = sceneOf();
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  await call('build', { procedure: [
+    { op: 'fill', id: 'base', from: [0, 64, 0], to: [0, 64, 0], material: 'stone' },
+    { op: 'fill', id: 'upper', from: [0, 64, 0], to: [0, 64, 0], material: 'gold_block' },
+  ] });
+  assert.equal(blockAt(scene, 0, 64, 0), 'gold_block');
+
+  // The same patch again changes nothing: the part that stands over it is still the one that shows.
+  const updated = await call('edit_model', { action: 'update', part: 'base', args: { material: 'stone' } });
+  assert.equal(updated.changes, 0);
+  assert.equal(blockAt(scene, 0, 64, 0), 'gold_block');
+  // The order of the claims is kept: base stays under upper.
+  assert.deepEqual(scene.design.model.claims.get('0,64,0'), ['base', 'upper']);
+
+  // The part below is patched with another material: the part above still shows.
+  await call('edit_model', { action: 'update', part: 'base', args: { material: 'cobblestone' } });
+  assert.equal(blockAt(scene, 0, 64, 0), 'gold_block');
+  assert.deepEqual(scene.design.model.claims.get('0,64,0'), ['base', 'upper']);
+
+  // Taking the part above away puts back what the part below holds.
+  await call('edit_model', { action: 'remove', parts: ['upper'] });
+  assert.equal(blockAt(scene, 0, 64, 0), 'cobblestone');
+});
+
+test('a part that is patched in place is planned on its own, without the blocks it wrote before', async () => {
+  const scene = sceneOf([[0, 64, 0, 'stone']]);
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  await call('build', { procedure: [
+    { op: 'replace', id: 'r', from: [0, 64, 0], to: [0, 64, 0], find: 'stone', with: 'oak_planks' },
+  ] });
+  assert.equal(blockAt(scene, 0, 64, 0), 'oak_planks');
+
+  // The step does not see the blocks it wrote before, so it finds none of them,
+  // and the cell goes back to the stone that stood under it.
+  const updated = await call('edit_model', { action: 'update', part: 'r', args: { find: 'oak_planks', with: 'cobblestone' } });
+  assert.equal(updated.changes, 1);
+  assert.equal(blockAt(scene, 0, 64, 0), 'stone');
+});
+
+test('a part keeps the world seed and the material seed apart, and finds the same ground again', async () => {
+  let scene = sceneOf();
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  await call('build', { procedure: { seed: '9223372036854775807', steps: [
+    { op: 'terrain', id: 'land', from: [0, 0], to: [5, 5], y: 64, noise: { amplitude: 4, scale: 8 } },
+  ] } });
+  scene = await decodeNativeProject(encodeNativeProject(scene));
+
+  const part = (await call('get_model', { export: true })).model.parts.find(one => one.id === 'land');
+  assert.equal(part.worldSeed, '9223372036854775807');
+  assert.equal(part.seed, hashSeed('9223372036854775807'));
+  const ground = surfaceOf(scene);
+
+  // The part is built again with the seed it had: the ground is the same ground.
+  await call('edit_model', { action: 'update', part: 'land', args: { thickness: 3 } });
+  assert.deepEqual(surfaceOf(scene), ground);
+  const again = (await call('get_model', { export: true })).model.parts.find(one => one.id === 'land');
+  assert.equal(again.worldSeed, '9223372036854775807');
+  assert.equal(again.seed, hashSeed('9223372036854775807'));
+});
+
+test('a component the procedure defined itself can be patched in place', async () => {
+  const scene = sceneOf();
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  await call('build', { procedure: {
+    components: { post: {
+      params: { height: { type: 'integer', default: 3 } },
+      steps: [{ op: 'solid', id: 'shaft', kind: 'box', at: [0, 0, 0], size: [1, '{{height}}', 1], material: 'stone' }],
+    } },
+    steps: [{ component: 'post', id: 'lamp', at: [0, 64, 0], params: { height: 4 } }],
+  } });
+  assert.equal(blockAt(scene, 0, 67, 0), 'stone');
+
+  // The definition the procedure gave is kept with the part, so the part is
+  // built again from the very same definition.
+  const updated = await call('edit_model', { action: 'update', part: 'lamp', params: { height: 6 } });
+  assert.ok(updated.changes > 0);
+  assert.equal(blockAt(scene, 0, 69, 0), 'stone');
+  assert.equal(blockAt(scene, 0, 70, 0), 'air');
+});
+
+test('an old inline instance can still update through its same-named project asset', async () => {
+  const scene = sceneOf();
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  const definition = { steps: [{ op: 'set', cells: [[0, 0, 0]], material: 'stone' }] };
+  await call('manage_assets', { action: 'define', scope: 'project', asset: { id: 'post', kind: 'component', ...definition } });
+  await call('build', { procedure: {
+    components: { post: definition }, steps: [{ component: 'post', id: 'lamp', at: [0, 64, 0] }],
+  } });
+  delete modelOf(scene).parts.get('lamp').definition;
+  await call('edit_model', { action: 'update', part: 'lamp', at: [2, 64, 0] });
+  assert.equal(blockAt(scene, 0, 64, 0), 'air');
+  assert.equal(blockAt(scene, 2, 64, 0), 'stone');
+});
+
+test('a build says the same box as the model does', async () => {
+  const scene = sceneOf();
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  const built = await call('build', { procedure: [{ op: 'clear', id: 'hall', from: [0, 64, 0], to: [2, 64, 2] }] });
+  const part = await call('get_model', { part: 'hall' });
+  assert.deepEqual(built.parts[0].box, [part.box.min, part.box.max]);
+});
+
+test('the blocks the catalog lacks are named once, with the error that stopped the run', async () => {
+  const scene = sceneOf();
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  await assert.rejects(call('build', {
+    procedure: {
+      components: { post: { steps: [
+        { op: 'fill', from: [0, 64, 0], to: [0, 64, 0], material: 'no_such_block' },
+        { op: 'fill', from: [0, 64, 0], to: [0, 64, 0], material: 'stone', colour: 'red' },
+      ] } },
+      steps: [{ component: 'post', id: 'lamp' }],
+    },
+    dry_run: true,
+  }), error => {
+    // The summary is named once, and the blocks found before the fault are named with it.
+    assert.equal((error.message.match(/Unknown blocks in this procedure/g) ?? []).length, 1);
+    assert.match(error.message, /unknown argument "colour"/);
+    assert.match(error.message, /Unknown block "minecraft:no_such_block"/);
+    return true;
+  });
+});
+
+test('a step inside a component counts from its neighbours and takes the material overrides of the part that holds it', async () => {
+  const scene = sceneOf();
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  await call('build', { procedure: {
+    components: { bench: { steps: [
+      { op: 'solid', id: 'leg', kind: 'box', at: [0, 0, 0], size: [1, 2, 1], material: 'stone' },
+      { op: 'solid', id: 'top', kind: 'box', at: ['@leg.max_x + 1', 2, 0], size: [2, 1, 1], material: 'stone' },
+    ] } },
+    steps: [{ component: 'bench', id: 'seat', at: [0, 0, 0], material_map: { stone: 'oak_planks' } }],
+  } });
+  // The top sits beside the leg, and takes the material of the instance.
+  assert.equal(blockAt(scene, 1, 2, 0), 'oak_planks');
+
+  // The step is patched in place: it counts from its neighbour again, and the
+  // material overrides of the part that holds it still apply.
+  const updated = await call('edit_model', { action: 'update', part: 'seat__top', args: { size: [3, 1, 1] } });
+  assert.ok(updated.changes > 0);
+  assert.equal(blockAt(scene, 3, 2, 0), 'oak_planks');
+  assert.equal(blockAt(scene, 1, 2, 0), 'oak_planks');
+});
+
+test('parent anchors follow an updated child and undo after reopening the native project', async () => {
+  let scene = sceneOf();
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  await call('build', { procedure: {
+    components: { bench: {
+      anchors: { peak: '= @leg.max_y' },
+      steps: [
+        { op: 'solid', id: 'leg', kind: 'box', at: [0, 0, 0], size: [1, 2, 1], material: 'stone' },
+        { op: 'solid', id: 'top', kind: 'box', at: ['@leg.max_x + 1', 2, 0], size: [2, 1, 1], material: 'stone' },
+      ],
+    } },
+    steps: [{ component: 'bench', id: 'seat', at: [0, 0, 0] }],
+  } });
+  const refs = async () => (await call('get_model', { export: true })).model.parts.find(part => part.id === 'seat').refs;
+  assert.equal((await refs()).peak, 1);
+  await call('edit_model', { action: 'update', part: 'seat__leg', args: { size: [1, 5, 1] } });
+  assert.equal((await refs()).peak, 4);
+  scene = await decodeNativeProject(encodeNativeProject(scene));
+  assert.equal(modelOf(scene).parts.get('seat').box.max[1], 4);
+  await scene.undo();
+  assert.equal(modelOf(scene).parts.get('seat').box.max[1], 2);
+  assert.equal((await refs()).peak, 1);
+  assert.equal(blockAt(scene, 0, 4, 0), 'air');
+});
+
+test('a part built before the seeds were kept finds its seed in the runs the project kept', async () => {
+  const scene = sceneOf();
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  await call('build', { procedure: { seed: '987654321', steps: [
+    { op: 'terrain', id: 'land', from: [0, 0], to: [5, 5], y: 64, noise: { amplitude: 4, scale: 8 } },
+  ] } });
+  const ground = surfaceOf(scene);
+
+  // An old project: the part does not keep the world seed yet.
+  const model = modelOf(scene);
+  const part = model.parts.get('land');
+  const old = { ...part };
+  delete old.worldSeed;
+  model.parts.set('land', old);
+
+  // The seed of the run that built it is found in the runs the project kept, so
+  // the ground is the same ground.
+  await call('edit_model', { action: 'update', part: 'land', args: { thickness: 3 } });
+  assert.deepEqual(surfaceOf(scene), ground);
+  assert.equal(modelOf(scene).parts.get('land').worldSeed, '987654321');
+});
+
+test('a component keeps the footprint of an anonymous clear in the model', async () => {
+  const scene = sceneOf([[10, 64, 0, 'stone']]);
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  const result = await call('build', { procedure: {
+    components: { hall: { steps: [
+      { op: 'set', id: 'post', cells: [[0, 64, 0]], material: 'stone' },
+      { op: 'clear', from: [10, 64, 0], to: [10, 64, 0] },
+    ] } },
+    steps: [{ component: 'hall', id: 'hall' }],
+  } });
+  assert.deepEqual(result.parts[0].box, [[0, 64, 0], [10, 64, 0]]);
+  assert.deepEqual(modelOf(scene).parts.get('hall').box.max, [10, 64, 0]);
+});
+
+test('parts built in separate calls keep their claims and allow later anonymous writes', async () => {
+  let scene = sceneOf([[0, 64, 0, 'dirt']]);
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  for (const [id, material] of [['base', 'stone'], ['upper', 'gold_block']]) {
+    await call('build', { procedure: [{ op: 'set', id, cells: [[0, 64, 0]], material }] });
+  }
+  await call('edit_model', { action: 'update', part: 'base', args: { material: 'cobblestone' } });
+  scene = await decodeNativeProject(encodeNativeProject(scene));
+  assert.deepEqual(modelOf(scene).claims.get('0,64,0'), ['base', 'upper']);
+  assert.equal(blockAt(scene, 0, 64, 0), 'gold_block');
+  await call('build', { procedure: [{ op: 'clear', from: [0, 64, 0], to: [0, 64, 0] }] });
+  assert.equal(blockAt(scene, 0, 64, 0), 'air');
+  await call('edit_model', { action: 'remove', parts: ['upper'] });
+  assert.equal(blockAt(scene, 0, 64, 0), 'cobblestone');
+  await call('edit_model', { action: 'remove', parts: ['base'] });
+  assert.equal(blockAt(scene, 0, 64, 0), 'dirt');
 });

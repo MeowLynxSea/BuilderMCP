@@ -116,15 +116,15 @@ const array: Step = {
     center: { type: 'plan', description: 'radial: center cell [x, z] or [x, y, z] to revolve around.' },
     radius: { type: 'scalar', description: 'radial: ring radius in cells. Default: distance from center to the source center.' },
     start_angle: { type: 'scalar', default: 0, description: 'radial: starting angle in degrees (0 along +X, 90 along +Z).' },
-    sweep: { type: 'scalar', default: 360, description: 'radial: angular span in degrees.' },
+    sweep: { type: 'scalar', default: 360, description: 'radial: signed angular span in degrees. A negative sweep turns in the opposite direction.' },
     rotate_instances: { type: 'boolean', default: true, description: 'radial: snap each copy to the nearest 90° Y rotation so it faces radially.' },
-    preserve_phase: { type: 'boolean', default: false, description: 'radial: keep the source at its own angle and distance from the center, and copy it turned a quarter at a time about the center, instead of rebuilding the ring from start_angle and radius.' },
+    preserve_phase: { type: 'boolean', default: false, description: 'radial: keep the source at its own angle and distance from center. Copies turn by sweep / count for a full circle or more, or sweep / (count - 1) for an open arc. The step must be a multiple of 90°. Omit start_angle and radius.' },
     folds: { type: '4|8', default: 4, description: 'symmetry: 4 for the four quarter turns about the center, 8 to add the four mirrored copies.' },
     start: { type: 'position', description: 'Origin minimum corner [x, y, z] for the first linear/grid instance. Default: the source box minimum corner.' },
-    include_source: { type: 'boolean', default: false, description: 'Rewrite the source instance when an instance lands on the source box origin.' },
+    include_source: { type: 'boolean', default: false, description: 'Rewrite the source instance. Symmetry and radial preserve_phase also keep the source blocks when copies overlap them unless this is true.' },
     step_rotation: { type: 'integer', default: 0, description: 'linear: cumulative CW Y rotation in degrees per instance (multiple of 90).' },
     mirror_alternate: { type: 'none|x|z', default: 'none', description: 'Mirror every odd instance across its local X or Z axis.' },
-    skip_air: { type: 'boolean', default: true, description: 'Ignore empty cells in the source box so destination blocks are kept.' },
+    skip_air: { type: 'boolean', default: true, description: 'Ignore empty source cells. When false, symmetry and radial preserve_phase clear cells only where every overlapping copy is empty.' },
     material_map: { type: 'any', description: 'Optional { from_block: to_block } material substitution map applied to copied blocks (family-aware).' },
   },
   plan(args, ctx) {
@@ -252,6 +252,7 @@ const array: Step = {
       if (!Number.isFinite(sweep) || sweep === 0) {
         throw new Error('array: radial sweep must be a finite, non-zero number.');
       }
+      const fullCircle = Math.abs(sweep) >= 360 - 1e-6;
       if (args.preserve_phase) {
         // The source keeps the angle and the distance it already has about the
         // center, and every copy is that source turned a quarter at a time
@@ -260,14 +261,14 @@ const array: Step = {
         if (Number(args.start_angle) !== 0) throw new Error('array: radial preserve_phase keeps the source at its own angle about the center, so start_angle does not apply.');
         if (args.rotate_instances === false) throw new Error('array: radial preserve_phase turns every copy with the source about the center, so rotate_instances cannot be off.');
         if (mirrorAlt !== 'none') throw new Error('array: radial preserve_phase copies the source as it stands, so mirror_alternate does not apply.');
-        const fullCircle = Math.abs(sweep) >= 360 - 1e-6;
-        const step = fullCircle ? 360 / total : sweep / (total - 1);
+        const step = sweep / (fullCircle ? total : total - 1);
         const turns = step / 90;
         if (!Number.isInteger(turns)) {
           throw new Error(`array: radial preserve_phase needs the step to be a whole quarter turn, so that every copy lands on the grid; got ${step}°. Use count 4 for four ways about the center, or mode "symmetry" for eight.`);
         }
+        const quarterStep = ((turns % 4) + 4) % 4;
         for (let i = 0; i < total; i++) {
-          const turn = ((((turns * i) % 4) + 4) % 4) as number;
+          const turn = (quarterStep * i) % 4;
           const [x, z] = turnedCorner(min, max, cx, cz, turn);
           instances.push({ origin: [x, min[1], z], rotation: (turn * 90) as 0 | 90 | 180 | 270, mirror: 'none' });
         }
@@ -280,7 +281,6 @@ const array: Step = {
         if (!Number.isFinite(startAngle)) {
           throw new Error('array: radial start_angle must be finite.');
         }
-        const fullCircle = Math.abs(sweep) >= 360 - 1e-6;
         const baseY = cy ?? min[1];
         for (let i = 0; i < total; i++) {
           const frac = fullCircle ? i / total : i / (total - 1);
@@ -326,17 +326,32 @@ const array: Step = {
       );
     }
 
-    const metrics = { instances: filtered.length, blocks: filtered.length * sourceCells.length };
+    const aroundCenter = mode === 'symmetry' || (mode === 'radial' && args.preserve_phase);
+    const protectedSource = aroundCenter && !args.include_source
+      ? new Set(rawBlocks.map(([x, y, z]) => `${x},${y},${z}`))
+      : null;
+    const metrics = { instances: filtered.length, blocks: 0 };
     return {
       box: boxOfPoints(corners),
       metrics,
       emit({ put }) {
-        for (const instance of filtered) {
+        // Where rotated copies overlap, their solid cells take precedence over empty ones.
+        const solids = aroundCenter && !args.skip_air ? new Set<string>() : null;
+        const passes = solids ? ['solid', 'air'] : ['all'];
+        metrics.blocks = 0;
+        for (const pass of passes) for (const instance of filtered) {
           const transform = { at: [0, 0, 0] as [number, number, number], rotation: instance.rotation, mirror: instance.mirror };
           for (const { offset, state } of sourceCells) {
+            if ((pass === 'solid' && !state) || (pass === 'air' && state)) continue;
             const [tx, ty, tz] = localOffsetTransformed(offset, size, instance.rotation, instance.mirror);
-            const transformed = transformBlockState(mapper(state), transform);
-            put(instance.origin[0] + tx, instance.origin[1] + ty, instance.origin[2] + tz, transformed);
+            const x = instance.origin[0] + tx, y = instance.origin[1] + ty, z = instance.origin[2] + tz;
+            if (solids || protectedSource) {
+              const key = `${x},${y},${z}`;
+              if (protectedSource?.has(key) || (!state && solids?.has(key))) continue;
+              if (state) solids?.add(key);
+            }
+            put(x, y, z, transformBlockState(mapper(state), transform));
+            metrics.blocks++;
           }
         }
       },

@@ -142,12 +142,19 @@ export function createMaterials(catalog: Catalog, issues?: BlockIssues): Materia
   /** One state per compiler shape for this family; unsupported kinds fall back to plainer shapes. */
   function shapeStates(input: string | StateSpec): ShapeStates {
     const fam = family(input);
+    const base = exact(fam.base, 'material');
+    if (issues && !known(fam.base)) {
+      // A dry run can place the missing block as a stand-in for each shape.
+      // An unsupported shape from a registered family still fails normally.
+      const states = SHAPES.map(shape => shape.kind === 'air' ? null : base);
+      return { family: fam, states, slab: true, stairs: true, wall: true };
+    }
     const pick = (name: string, properties: Record<string, string>) => catalog.state({ name, properties: Object.fromEntries(Object.entries(properties).filter(([key, value]) => {
       const allowed = optionsOf(name)?.[key];
       return allowed === undefined || allowed.includes(value);
     })) });
     const states: (BlockState | null)[] = [];
-    states[FULL] = exact(fam.base, 'material');
+    states[FULL] = base;
     states[SLAB_BOTTOM] = fam.slab ? pick(fam.slab, { type: 'bottom' }) : states[FULL];
     states[SLAB_TOP] = fam.slab ? pick(fam.slab, { type: 'top' }) : states[FULL];
     for (const [index, shape] of SHAPES.entries()) {

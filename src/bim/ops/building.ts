@@ -1,7 +1,7 @@
 // Architectural steps: floors, walls with openings, columns, colonnades,
 // string courses, railings and holes cut into existing walls.
 
-import { SLAB_BOTTOM, SLAB_TOP, stairId, WALL_POST } from '../shapes.ts';
+import { FULL, SLAB_BOTTOM, SLAB_TOP, stairId, WALL_POST } from '../shapes.ts';
 import { OPPOSITE } from '../math.ts';
 import { picker } from '../materials.ts';
 import { boxOver, cell, coordinate, count, direction, fillPolygon, footprint, HORIZONTAL, lineRuns, MATERIAL_DESCRIPTION, nameOfVector, planAt, planOnly, railMaterial, shown, wallRun, type WallCell } from './common.ts';
@@ -249,6 +249,7 @@ function coping(ctx: Ctx, cap: 'none' | 'slab' | 'wall' | 'fence', input: string
     wall: shapes.wall ? shapes.states[WALL_POST] : null,
     fence: shapes.family.fence ? ctx.materials.resolve(shapes.family.fence, 'cap fence')[0].state : null,
   }[cap];
+  if (!state && !ctx.materials.has(shapes.family.base)) return shapes.states[FULL];
   if (!state) throw new Error(`cap "${cap}" needs a material family with that block. Set cap_material.`);
   return state;
 }

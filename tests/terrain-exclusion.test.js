@@ -108,6 +108,100 @@ test('a heightmap leaves the same holes alone', async () => {
   assert.equal(blockAt(scene, 2, 64, 2), 'grass_block');
 });
 
+test('terrain samples only the sparse union and leaves gaps outside its clear range', async () => {
+  const scene = sceneOf([[0, 67, 0, 'stone'], [1, 67, 0, 'stone']]);
+  const step = {
+    op: 'terrain', id: 'land', thickness: 1, clear: true,
+    regions: [
+      { from: [0, 0], to: [1, 0] },
+      { from: [1, 0], to: [2, 0] },
+      { from: [2000, 2000], to: [2000, 2000] },
+    ],
+    height: '= 64 + 6 * max(0, 1 - abs(x - 1.5)) + 6 * max(0, 1 - abs(x - 3.5))',
+    exclude: [{ from: [1, 0], to: [1, 0] }],
+  };
+  const result = await build(scene, [step], { limits: { blocks: 3 } });
+  assert.deepEqual(result.steps[0].metrics, { columns: 4, excluded: 1 });
+  assert.equal(result.parts[0].box[1][1], 64);
+  assert.equal(blockAt(scene, 0, 67, 0), 'stone');
+  assert.equal(blockAt(scene, 1, 67, 0), 'stone');
+  assert.equal(blockAt(scene, 1, 64, 0), 'air');
+  assert.equal(blockAt(scene, 2, 64, 0), 'grass_block');
+  assert.equal(blockAt(scene, 2000, 64, 2000), 'grass_block');
+
+  const overlapping = { ...step, regions: step.regions.slice(0, 2), height: '= 64', exclude: undefined };
+  assert.equal(plan(sceneOf(), [overlapping], { limits: { blocks: 3 } }).entries.length, 3);
+  assert.throws(() => plan(sceneOf(), [{ ...step, from: [0, 0] }]), /Give only one footprint/);
+});
+
+test('an entirely excluded terrain has no box or default anchors', async () => {
+  const terrain = { op: 'terrain', id: 'land', from: [0, 0], to: [0, 0], exclude: [{ from: [0, 0], to: [0, 0] }] };
+  const scene = sceneOf();
+  const result = await build(scene, [terrain]);
+  assert.equal(result.parts[0].box, null);
+  assert.equal(scene.design.model.parts.get('land').box, null);
+  assert.throws(() => plan(sceneOf(), [terrain, { op: 'set', cells: [[0, '@land.max_y', 0]], material: 'stone' }]), /land\.max_y/);
+});
+
+test('site plan holes use the short dimension of cone and pyramid bases', async () => {
+  for (const shape of ['cone', 'pyramid']) {
+    const sitePlan = parseSitePlan({ regions: [{ id: 'base', from: [0, 64, 0], to: [8, 72, 4], rule: 'preserve', shape }] });
+    const scene = sceneOf();
+    await build(scene, [{ op: 'terrain', from: [0, 2], to: [8, 2], y: 64, thickness: 1, exclude_regions: 'base' }], { sitePlan });
+    assert.equal(blockAt(scene, 0, 64, 2), 'grass_block');
+    assert.equal(blockAt(scene, 1, 64, 2), 'grass_block');
+    assert.equal(blockAt(scene, 2, 64, 2), 'air');
+    assert.equal(blockAt(scene, 6, 64, 2), 'air');
+    assert.equal(blockAt(scene, 7, 64, 2), 'grass_block');
+  }
+});
+
+test('heightmaps distinguish missing samples from valid ones excluded by the site plan', async () => {
+  const sitePlan = parseSitePlan({ regions: [{ id: 'yard', from: [10, 60, 0], to: [10, 70, 0], rule: 'guide' }] });
+  const map = { op: 'import_heightmap', id: 'map', from: [0, 0], heights: [[64, null, 65]], thickness: 1, exclude_plan: 'all' };
+  const scene = sceneOf();
+  await build(scene, {
+    components: { survey: { steps: [map] } },
+    steps: [{ component: 'survey', id: 'survey', at: [10, 0, 0] }],
+  }, { sitePlan });
+  assert.equal(blockAt(scene, 10, 64, 0), 'air');
+  assert.equal(blockAt(scene, 12, 65, 0), 'grass_block');
+
+  const partial = await build(scene, [{ ...map, from: [10, 0] }], { sitePlan });
+  assert.deepEqual(partial.steps[0].metrics, { samples: 1, no_data: 1, excluded: 1 });
+  const empty = await build(scene, [{ ...map, from: [10, 0], heights: [[64, null]] }], { sitePlan });
+  assert.deepEqual(empty.steps[0].metrics, { samples: 0, no_data: 1, excluded: 1 });
+  assert.equal(empty.parts[0].box, null);
+  assert.throws(() => plan(scene, [{ ...map, heights: [[null]] }], { sitePlan }), /no elevation samples/);
+});
+
+test('rebuilding a heightmap preserves excluded old columns and restores newly missing ones', async () => {
+  const scene = sceneOf([[0, 64, 0, 'stone'], [1, 64, 0, 'stone']]);
+  const map = { op: 'import_heightmap', id: 'land', from: [0, 0], heights: [[64, 64, 64]], thickness: 1 };
+  await build(scene, [map]);
+  const sitePlan = parseSitePlan({ regions: [{ id: 'base', from: [0, 64, 0], to: [0, 65, 0], rule: 'preserve' }] });
+  const result = await build(scene, [{ ...map, heights: [[65, null, 65]], exclude_plan: 'preserve' }], { only: ['land'], sitePlan });
+  assert.deepEqual(result.steps[0].metrics, { samples: 1, no_data: 1, excluded: 1 });
+  assert.equal(blockAt(scene, 0, 64, 0), 'grass_block');
+  assert.equal(blockAt(scene, 0, 65, 0), 'air');
+  assert.equal(blockAt(scene, 1, 64, 0), 'stone');
+  assert.equal(blockAt(scene, 2, 65, 0), 'grass_block');
+});
+
+test('terrain and heightmap holes leave existing fence connections untouched', async () => {
+  const sitePlan = parseSitePlan({ regions: [{ id: 'fence', from: [0, 64, 0], to: [0, 64, 0], rule: 'preserve' }] });
+  const ground = [
+    { op: 'terrain', from: [0, 0], to: [1, 0], y: 64 },
+    { op: 'import_heightmap', from: [0, 0], heights: [[64, 64]] },
+  ];
+  for (const step of ground) {
+    const scene = sceneOf([[0, 64, 0, 'oak_fence']]);
+    await build(scene, [{ ...step, thickness: 1, exclude_plan: 'preserve', layers: { surface: 'oak_fence' } }], { sitePlan });
+    assert.equal(scene.blocks.get('0,64,0').state.properties.east, 'false');
+    assert.equal(scene.blocks.get('1,64,0').state.properties.west, 'true');
+  }
+});
+
 test('a blank seed is the project seed, and the height field is the same in every call', async () => {
   const recipe = { y: 64, height: '= y + x * 0.5', noise: { amplitude: 4, scale: 16 }, thickness: 2 };
   const surface = (scene, x, z) => {

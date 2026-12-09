@@ -73,11 +73,13 @@ export function shapeContainsPlan(shape: Shape, min: Position, max: Position, x:
       return x >= min[0] && x <= max[0] && z >= min[2] && z <= max[2];
     case 'cylinder':
     case 'ellipsoid':
-    case 'cone':
       return Math.hypot((x - cx) / (sx / 2), (z - cz) / (sz / 2)) <= 1;
     case 'sphere':
       return Math.hypot(x - cx, z - cz) <= Math.min(sx, sy, sz) / 2;
+    case 'cone':
+      return Math.hypot(x - cx, z - cz) <= Math.min(sx, sz) / 2;
     case 'pyramid':
+      return Math.max(Math.abs(x - cx), Math.abs(z - cz)) <= Math.min(sx, sz) / 2;
     case 'wedge':
       return x >= min[0] && x <= max[0] && z >= min[2] && z <= max[2];
     default:

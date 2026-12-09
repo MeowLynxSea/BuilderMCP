@@ -13,7 +13,7 @@ import { evaluate, evaluateCondition } from './expression.ts';
 import { BUILTIN_ASSETS } from './library/builtins.ts';
 import { createMaterials } from './materials.ts';
 import { hashSeed } from './math.ts';
-import { anchorsOf, anchorValue, partFromCells, refreshAncestorBoxes } from './model.ts';
+import { anchorsOf, anchorValue, partFromCells, refreshBoxes } from './model.ts';
 import { applyStep, expand, planStep, stepOf } from './ops/index.ts';
 import { unionBox } from './ops/common.ts';
 import { resolveRelations, STEP } from './resolve.ts';
@@ -32,7 +32,7 @@ import {
   transformPoint,
   transformView,
 } from './transform.ts';
-import { isAir, isGroundSupport, sameState } from '../core/scene.ts';
+import { boxBetween, isAir, isGroundSupport, sameState } from '../core/scene.ts';
 import { parseWorldSeed } from '../core/world-seed.ts';
 import type { BimModel } from './model.ts';
 import type { SitePlan } from './site-plan.ts';
@@ -110,12 +110,28 @@ interface PlannedPart {
   transform?: AssetTransform;
   params?: Record<string, unknown>;
   materialMap?: Record<string, string>;
+  /** The asset definition, when the procedure defined the asset itself. */
+  definition?: ArchitecturalAsset;
   input: Record<string, unknown>;
   variables: Variables;
   cells: Map<string, BlockState | null>;
   box: Box | null;
   anchors: Anchors;
   refs: Refs;
+  /** Keeps the box of a part that wrote no blocks of its own, such as a clear. */
+  keepBox?: boolean;
+}
+
+/**
+ * The context of the part being re-planned: the parts that hold it, and the
+ * place they stand in. A part written in the space of another part counts from
+ * that part's frame, so its own frame has to be given back to it.
+ */
+export interface ParentContext {
+  /** The material overrides of the parts that hold it, outermost first. */
+  materialMaps?: (Record<string, string> | undefined)[];
+  /** The local anchors of the parts that hold it and of their siblings, by their local ids. */
+  anchors?: Map<string, { anchors: Anchors; box: Box | null }>;
 }
 
 /** Active local coordinate frame for a Component or Assembly execution. */
@@ -181,10 +197,22 @@ function* rounds(repeat: unknown, variables: Variables, path: string, expandValu
   for (const [round, state] of states.entries()) yield { ...variables, ...state, round };
 }
 
-/** The blocks a procedure asked for that the catalog does not have, one line each. */
-function unknownBlockReport(issues: Map<string, { id: string; step: string; label: string }>, catalog: Catalog): string {
+/**
+ * The blocks a procedure asked for that the catalog does not have, one line
+ * each. The names it suggests for a block are worked out once and kept, so a
+ * block named by many steps is only measured once.
+ */
+function unknownBlockReport(
+  issues: Map<string, { id: string; step: string; label: string }>,
+  catalog: Catalog,
+  suggestions: Map<string, string[]>,
+): string {
   const lines = [...issues.values()].map(issue => {
-    const near = suggestBlockIds(catalog, issue.id);
+    let near = suggestions.get(issue.id);
+    if (!near) {
+      near = suggestBlockIds(catalog, issue.id);
+      suggestions.set(issue.id, near);
+    }
     const hint = near.length
       ? ` Did you mean ${near.map(name => `"${name}"`).join(', ')}?`
       : ' No close match in the loaded resource pack; search for it with search_palette.';
@@ -353,6 +381,12 @@ export interface PlanProcedureOptions {
   variables?: Variables;
   /** The parts that hold the one being re-planned, as the run that placed it counted them. */
   ownerChain?: string[];
+  /** The world seed and the material seed of the run, kept apart from one another. */
+  seeds?: { worldSeed: string; seed: number };
+  /** The frame of the parts that hold the one being re-planned. */
+  parentContext?: ParentContext;
+  /** The asset the procedure defined itself, when a part is built again from it. */
+  inline?: ArchitecturalAsset;
 }
 
 /**
@@ -373,6 +407,9 @@ export function planProcedure(procedure: unknown, {
   preserveParent,
   variables: initialVariables,
   ownerChain,
+  seeds: seedOverride,
+  parentContext,
+  inline,
 }: PlanProcedureOptions) {
   const document = (Array.isArray(procedure) ? { steps: procedure } : procedure) as RawDocument | null;
   if (!document || typeof document !== 'object' || !Array.isArray(document.steps) || !document.steps.length) {
@@ -380,10 +417,15 @@ export function planProcedure(procedure: unknown, {
   }
   const stepLimit = limits.steps ?? limitSettings.buildSteps.default;
   const blockLimit = limits.blocks ?? limitSettings.buildBlocks.default;
-  const worldSeed = document.seed === undefined ? scene.seed : parseWorldSeed(document.seed);
-  const seed = document.seed === undefined
-    ? hashSeed(worldSeed)
-    : (typeof document.seed === 'number' && Number.isSafeInteger(document.seed) ? Math.abs(Math.floor(document.seed)) : hashSeed(worldSeed));
+  // The world seed is the 64-bit seed the ground and the noise count from; the
+  // material seed is the number the mixes are drawn with. The two are kept
+  // apart, so a part that is built again finds the ground it had.
+  const worldSeed = seedOverride?.worldSeed
+    ?? (document.seed === undefined ? scene.seed : parseWorldSeed(document.seed));
+  const seed = seedOverride?.seed
+    ?? (document.seed === undefined
+      ? hashSeed(worldSeed)
+      : (typeof document.seed === 'number' && Number.isSafeInteger(document.seed) ? Math.abs(Math.floor(document.seed)) : hashSeed(worldSeed)));
 
   const templates = new Map<string, BoundTemplate>(Object.entries((document.templates ?? {}) as Record<string, RawTemplate>).map(([name, template]): [string, BoundTemplate] => {
     if (!ID.test(name) || !template || !Array.isArray(template.steps) || !template.steps.length || (template.params ?? []).some(param => !ID.test(String(param)))) {
@@ -394,6 +436,12 @@ export function planProcedure(procedure: unknown, {
 
   const inlineComponents = parseInlineAssets(document.components, 'component');
   const inlineAssemblies = parseInlineAssets(document.assemblies, 'assembly');
+  // An asset the procedure defined itself, kept with the part that was built
+  // from it, so the part can be built again from the very same definition.
+  if (inline) {
+    const map = inline.kind === 'component' ? inlineComponents : inlineAssemblies;
+    map.set(inline.id, inline);
+  }
   const baseRegistry = assets ?? createAssetRegistry({
     projectAssets: projectAssetsOf(scene),
     libraryAssets,
@@ -408,10 +456,12 @@ export function planProcedure(procedure: unknown, {
   // A dry run writes down the blocks the catalog does not have and carries on,
   // so one run names every one of them instead of stopping at the first.
   const unknownBlocks = new Map<string, { id: string; step: string; label: string }>();
+  const suggestions = new Map<string, string[]>();
   let currentStep = '';
-  const materials = createMaterials(catalog, dryRun ? {
-    record: (id, label) => { unknownBlocks.set(`${id}|${currentStep}|${label}`, { id, step: currentStep, label }); },
-  } : undefined);
+  const noteUnknown = (id: string, label: string) => {
+    unknownBlocks.set(`${id}|${currentStep}|${label}`, { id, step: currentStep, label });
+  };
+  const materials = createMaterials(catalog, dryRun ? { record: noteUnknown } : undefined);
   // Levels and axes named in this run count at once; the model takes them over at commit.
   const working: DatumModel = { levels: new Map(model.levels), axes: new Map(model.axes) };
   const planned = new Map<string, { anchors: Anchors; box: Box | null }>();
@@ -425,6 +475,22 @@ export function planProcedure(procedure: unknown, {
   const sceneBounds = scene.bounds;
   const blocks = scene.blocks;
   const preRestores = only?.length ? model.restoresFor(only.filter(id => model.parts.has(id))) : new Map<string, BlockState | null>();
+  // The columns a step leaves alone, kept for as long as the run lasts: the
+  // blocks in them are not settled by the connections of their neighbours.
+  // The columns are asked about one at a time, in the space of the step that
+  // leaves them alone, so a wide footprint costs nothing until it is asked.
+  const preserveChecks: { preserves: (x: number, z: number) => boolean; frame: ExecutionFrame; owner?: string }[] = [];
+  /** Whether a column of the world is one a step leaves alone. */
+  const leavesAloneColumn = (wx: number, wz: number, owner?: string): boolean => {
+    for (const check of preserveChecks) {
+      if (owner !== undefined && check.owner !== owner) continue;
+      const [lx, , lz] = check.frame.fromWorldPoint([wx, 0, wz]);
+      if (!Number.isInteger(lx) || !Number.isInteger(lz)) continue;
+      if (check.preserves(lx, lz)) return true;
+    }
+    return false;
+  };
+
   const worldView: View = {
     bounds: sceneBounds,
     get: (x, y, z) => {
@@ -432,7 +498,9 @@ export function planProcedure(procedure: unknown, {
         const key = `${x},${y},${z}`;
         if (overlay.has(key)) return overlay.get(key)!;
         if (gradingBase.has(key)) return gradingBase.get(key)!;
-        if (preRestores.has(key)) return preRestores.get(key)!;
+        // A column a step leaves alone keeps what stands there, so the view
+        // shows the blocks that are kept and not what stood before them.
+        if (preRestores.has(key) && !leavesAloneColumn(x, z)) return preRestores.get(key)!;
       }
       return blocks.stateAt(x, y, z) ?? null;
     },
@@ -450,7 +518,9 @@ export function planProcedure(procedure: unknown, {
             if (!inside(x, y, z)) continue;
             if (overlay.size || gradingBase.size || preRestores.size) {
               const key = `${x},${y},${z}`;
-              if (overlay.has(key) || gradingBase.has(key) || preRestores.has(key)) continue;
+              if (overlay.has(key) || gradingBase.has(key)) continue;
+              // A column a step leaves alone keeps what stands there.
+              if (preRestores.has(key) && !leavesAloneColumn(x, z)) continue;
             }
             rows.push([x, y, z, state]);
           }
@@ -461,6 +531,7 @@ export function planProcedure(procedure: unknown, {
         if (layer === preRestores && (gradingBase.has(key) || overlay.has(key))) continue;
         if (layer === gradingBase && overlay.has(key)) continue;
         const [x, y, z] = parseTriple(key);
+        if (layer === preRestores && leavesAloneColumn(x, z)) continue;
         if (inside(x, y, z)) rows.push([x, y, z, state]);
       }
       return rows;
@@ -483,7 +554,9 @@ export function planProcedure(procedure: unknown, {
 
   const steps: StepReport[] = [];
   const parts: PlannedPart[] = [];
-  const topPlannedIds: string[] = [];
+  // The parts of this run, by id, so a child is looked up once and not once per
+  // part that holds it.
+  const partsById = new Map<string, PlannedPart>();
   const ids = new Set<string>();
   const fresh = new Map<string, BlockState | null>();
   // The part that wrote a cell last, for as long as it stands: its settled state is the one to remember.
@@ -516,10 +589,10 @@ export function planProcedure(procedure: unknown, {
         variable: name => variables[name],
       }),
       partBox: id => {
-        const local = frame.localAnchors.get(id);
-        if (local) return local.box;
-        return planned.get(id)?.box ?? model.parts.get(id)?.box ?? null;
+        const part = frame.localAnchors.get(id) ?? planned.get(id) ?? model.parts.get(id);
+        return part?.box ?? null;
       },
+      toWorldPoint: point => frame.toWorldPoint(point),
     };
   }
 
@@ -584,7 +657,17 @@ export function planProcedure(procedure: unknown, {
     };
   }
 
-  const rootFrame = createFrame('root', [], [], undefined, ownerChain ?? []);
+  // The frame the run is planned in. A part that is written in the space of
+  // another part is planned in the frame of the parts that hold it, so it
+  // counts from their anchors and takes their material overrides.
+  const rootFrame = createFrame(
+    'root',
+    [],
+    (parentContext?.materialMaps ?? []).map(map => createMaterialMapper(map, materials, catalog)),
+    undefined,
+    ownerChain ?? [],
+  );
+  for (const [id, entry] of parentContext?.anchors ?? []) rootFrame.localAnchors.set(id, entry);
 
   function runSteps(
     stepList: unknown[],
@@ -610,426 +693,457 @@ export function planProcedure(procedure: unknown, {
 
     for (const [index, rawStep] of stepList.entries()) {
       const stepPath = `${basePath}[${index}]`;
-      for (const unfolded of unfold(rawStep, initialVars, stepPath, depth, templates, expandValue, checkWhen)) {
-        if (stepCount >= stepLimit) {
-          throw new Error(`The procedure unfolds into more than ${stepLimit} steps. Split it into several calls.`);
-        }
-        const { variables, path } = unfolded;
-        const tag = `${path}${describe(variables)}`;
-        const outerStep = currentStep;
-        currentStep = path;
-        try {
-          const rawId = unfolded.step.id === undefined ? undefined : String(expandValue(unfolded.step.id, variables));
-          if (rawId !== undefined && !ID.test(rawId)) {
-            throw new Error(`the id "${rawId}" cannot appear in a reference. Use letters, digits, "_" and "-".`);
+      try {
+        for (const unfolded of unfold(rawStep, initialVars, stepPath, depth, templates, expandValue, checkWhen)) {
+          if (stepCount >= stepLimit) {
+            throw new Error(`The procedure unfolds into more than ${stepLimit} steps. Split it into several calls.`);
           }
-          const worldId = rawId === undefined
-            ? undefined
-            : (frame.parentWorldId ? `${frame.parentWorldId}__${rawId}` : rawId);
-          if (worldId !== undefined && ids.has(worldId)) {
-            throw new Error(`the id "${worldId}" is used twice. A repeated step needs an id with {{ … }}, such as "floor_{{i}}".`);
-          }
-
-          const matchesOnly = !activeOnly || (worldId !== undefined && activeOnly.includes(worldId));
-          const hasDescendantOnly = Boolean(activeOnly && worldId && activeOnly.some(target => target.startsWith(`${worldId}__`)));
-
-          if (unfolded.kind === 'primitive') {
-            if (!matchesOnly) continue;
-            const one = unfolded.step;
-            const declared = stepOf(one.op);
-            stepCount++;
-            if (declared.datum) {
-              applyStep(one.op, argumentsOf(one), working, ctx, variables);
-              if (recordStepReports) steps.push({ op: one.op, datum: true });
-              continue;
+          const { variables, path } = unfolded;
+          const tag = `${path}${describe(variables)}`;
+          const outerStep = currentStep;
+          currentStep = path;
+          try {
+            const rawId = unfolded.step.id === undefined ? undefined : String(expandValue(unfolded.step.id, variables));
+            if (rawId !== undefined && !ID.test(rawId)) {
+              throw new Error(`the id "${rawId}" cannot appear in a reference. Use letters, digits, "_" and "-".`);
             }
-            const effectiveId = worldId;
-            if (effectiveId !== undefined) ids.add(effectiveId);
-            const claimOwner = effectiveId ?? frame.parentWorldId;
-            const mine = effectiveId !== undefined
-              ? new Map<string, BlockState | null>()
-              : containerCollector?.cells;
-            const touched = new Set<string>();
-            const grade = one.op === 'grade_site';
-            if (grade && effectiveId !== undefined) gradingBase = model.restoresFor([effectiveId]);
-            const plan = planStep(one.op, argumentsOf(one), ctx, variables);
-            const activeOwners = effectiveId ? [...frame.ownerStack, effectiveId] : frame.ownerStack;
-
-            for (const [key, state] of gradingBase) if (!overlay.has(key)) {
-              const [x, y, z] = parseTriple(key);
-              space?.check(x, y, z, key, state, `${tag} grading restore`, activeOwners);
-              overlay.set(key, state);
-              if (!hasRelationalInOverlay && isRelational(state)) hasRelationalInOverlay = true;
-              last.set(key, claimOwner);
-              gradeWrites.add(key);
-              terrainWrites?.set(key, state);
-            }
-            gradingBase.clear();
-
-            const terrain = grade || one.op === 'terrain' || one.op === 'import_heightmap';
-            const localMins = [Infinity, Infinity, Infinity];
-            const localMaxs = [-Infinity, -Infinity, -Infinity];
-            const worldMins = [Infinity, Infinity, Infinity];
-            const worldMaxs = [-Infinity, -Infinity, -Infinity];
-
-            plan.emit({
-              put(lx, ly, lz, localState) {
-                if (++puts > blockLimit) throw new Error(`the procedure writes more than ${blockLimit.toLocaleString('en-US')} blocks. Split it into several calls.`);
-                const [wx, wy, wz] = frame.toWorldPoint([lx, ly, lz]);
-                const state = frame.toWorldState(localState);
-                const key = `${wx},${wy},${wz}`;
-                if (space) space.check(wx, wy, wz, key, state, tag, activeOwners);
-                if (mine) mine.set(key, state);
-                touched.add(key);
-                overlay.set(key, state);
-                blockEntities.delete(key);
-                if (!hasRelationalInOverlay && isRelational(state)) hasRelationalInOverlay = true;
-                if (grade) gradeWrites.add(key);
-                else if (gradeWrites.size) gradeWrites.delete(key);
-                if (terrain) {
-                  terrainWrites?.set(key, state);
-                  construction?.delete(key);
-                } else construction?.add(key);
-                if (claimOwner !== undefined || last.size) last.set(key, claimOwner);
-                if (lx < localMins[0]) localMins[0] = lx;
-                if (ly < localMins[1]) localMins[1] = ly;
-                if (lz < localMins[2]) localMins[2] = lz;
-                if (lx > localMaxs[0]) localMaxs[0] = lx;
-                if (ly > localMaxs[1]) localMaxs[1] = ly;
-                if (lz > localMaxs[2]) localMaxs[2] = lz;
-                if (wx < worldMins[0]) worldMins[0] = wx;
-                if (wy < worldMins[1]) worldMins[1] = wy;
-                if (wz < worldMins[2]) worldMins[2] = wz;
-                if (wx > worldMaxs[0]) worldMaxs[0] = wx;
-                if (wy > worldMaxs[1]) worldMaxs[1] = wy;
-                if (wz > worldMaxs[2]) worldMaxs[2] = wz;
-              },
-            });
-
-            for (const [gx, gy, gz, gState] of plan.guards ?? []) {
-              const [wx, wy, wz] = frame.toWorldPoint([gx, gy, gz]);
-              const worldGuardState = frame.toWorldState(gState);
-              if (worldGuardState) guards.push({ tag, guard: [wx, wy, wz, worldGuardState] });
+            const worldId = rawId === undefined
+              ? undefined
+              : (frame.parentWorldId ? `${frame.parentWorldId}__${rawId}` : rawId);
+            if (worldId !== undefined && ids.has(worldId)) {
+              throw new Error(`the id "${worldId}" is used twice. A repeated step needs an id with {{ … }}, such as "floor_{{i}}".`);
             }
 
-            const localRefs: Refs = plan.refs ?? {};
-            const worldRefs: Refs = {};
-            for (const [refName, refVal] of Object.entries(localRefs)) {
-              worldRefs[refName] = frame.toWorldAnchor(refVal);
-            }
+            const matchesOnly = !activeOnly || (worldId !== undefined && activeOnly.includes(worldId));
+            const hasDescendantOnly = Boolean(activeOnly && worldId && activeOnly.some(target => target.startsWith(`${worldId}__`)));
 
-            const localBox: Box | null = plan.box ?? (Number.isFinite(localMins[0])
-              ? { min: localMins, max: localMaxs, size: localMins.map((v, i) => localMaxs[i] - v + 1) }
-              : null);
-            let worldBox: Box | null = null;
-            if (frame.transforms.length === 0) {
-              worldBox = plan.box ?? null;
-            } else if (Number.isFinite(worldMins[0])) {
-              worldBox = { min: worldMins, max: worldMaxs, size: worldMins.map((v, i) => worldMaxs[i] - v + 1) };
-            } else if (plan.box) {
-              const c1 = frame.toWorldPoint(plan.box.min);
-              const c2 = frame.toWorldPoint(plan.box.max);
-              const bMin = [0, 1, 2].map(i => Math.min(c1[i], c2[i]));
-              const bMax = [0, 1, 2].map(i => Math.max(c1[i], c2[i]));
-              worldBox = { min: bMin, max: bMax, size: bMin.map((v, i) => bMax[i] - v + 1) };
-            }
-
-            if (containerCollector && Number.isFinite(worldMins[0])) {
-              containerCollector.worldPoints.push(worldMins as [number, number, number], worldMaxs as [number, number, number]);
-              containerCollector.localPoints.push(localMins as [number, number, number], localMaxs as [number, number, number]);
-            }
-
-            const localAnchorsObj = localBox ? { ...anchorsOf(localBox), ...localRefs } : { ...localRefs };
-            const worldAnchorsObj = worldBox ? { ...anchorsOf(worldBox), ...worldRefs } : { ...worldRefs };
-            if (rawId !== undefined) {
-              frame.localAnchors.set(rawId, { anchors: localAnchorsObj, box: localBox });
-            }
-            if (effectiveId !== undefined && (!frame.parentWorldId || containerCollector)) {
-              planned.set(effectiveId, { anchors: worldAnchorsObj, box: worldBox });
-              // A part re-planned on its own keeps the parent it was built under.
-              const parent = frame.parentWorldId ?? (preserveParent?.partId === effectiveId ? preserveParent.parentId : undefined);
-              if (parent && containerCollector) containerCollector.children.push(effectiveId);
-              if (!parent) topPlannedIds.push(effectiveId);
-              parts.push({
-                id: effectiveId,
-                op: one.op,
-                ...(parent ? { tier: 'primitive' as AssetTier, parent } : {}),
-                cells: mine!,
-                box: worldBox,
-                anchors: worldAnchorsObj,
-                refs: worldRefs,
-                input: argumentsOf(one),
-                variables,
-              });
-            }
-            if (recordStepReports) {
-              steps.push({
-                ...(effectiveId === undefined ? {} : { id: effectiveId }),
-                op: one.op,
-                blocks: touched.size,
-                ...(plan.metrics && { metrics: plan.metrics }),
-              });
-            }
-          } else {
-            // Component (Tier 2) or Assembly (Tier 3) instantiation!
-            if (!matchesOnly && !hasDescendantOnly) continue;
-            const { assetKind, ref, step: one } = unfolded;
-            if (frame.tier === 'component' && assetKind === 'assembly') {
-              throw new Error(`a component cannot instantiate assembly "${ref}" (hierarchy is Primitive → Component → Assembly).`);
-            }
-            if (depth >= DEPTH) {
-              throw new Error(`${assetKind} "${ref}" nests deeper than the maximum depth of ${DEPTH}.`);
-            }
-            const resolved = resolveAsset(ref, assetKind);
-            if (!resolved) {
-              const wrongKind = resolveAsset(ref, assetKind === 'component' ? 'assembly' : 'component');
-              if (wrongKind) {
-                throw new Error(`"${ref}" is an ${wrongKind.asset.kind}, not a ${assetKind}. Use { "${wrongKind.asset.kind}": "${ref}" }.`);
+            if (unfolded.kind === 'primitive') {
+              if (!matchesOnly) continue;
+              const one = unfolded.step;
+              const declared = stepOf(one.op);
+              stepCount++;
+              if (declared.datum) {
+                applyStep(one.op, argumentsOf(one), working, ctx, variables);
+                if (recordStepReports) steps.push({ op: one.op, datum: true });
+                continue;
               }
-              throw new Error(`unknown ${assetKind} "${ref}". Use list_assets to inspect available components and assemblies.`);
-            }
-            const asset = resolved.asset;
-            stepCount++;
-
-            const expandedAt = one.at === undefined ? undefined : expandValue(one.at, variables);
-            const expandedFacing = one.facing === undefined ? undefined : expandValue(one.facing, variables);
-            const expandedRotation = one.rotation === undefined ? undefined : expandValue(one.rotation, variables);
-            const expandedMirror = one.mirror === undefined ? undefined : expandValue(one.mirror, variables);
-            const localTransform = resolveTransform(
-              { at: expandedAt, facing: expandedFacing, rotation: expandedRotation, mirror: expandedMirror },
-              asset.defaultFacing,
-              `${assetKind} "${asset.id}"`,
-            );
-
-            const rawMaterialMap = one.material_map === undefined ? undefined : expandValue(one.material_map, variables);
-            if (rawMaterialMap !== undefined && (!rawMaterialMap || typeof rawMaterialMap !== 'object' || Array.isArray(rawMaterialMap))) {
-              throw new Error(`${assetKind} "${asset.id}": material_map must be an object mapping block IDs.`);
-            }
-            const materialMap = rawMaterialMap as Record<string, string> | undefined;
-            const mapper = createMaterialMapper(materialMap, materials, catalog);
-
-            const rawParams = one.params ?? one.args;
-            const boundParams = bindAssetParams(asset, rawParams, ctx, variables, `${assetKind} "${asset.id}"`);
-
-            const effectiveId = matchesOnly ? worldId : undefined;
-            if (effectiveId !== undefined) ids.add(effectiveId);
-
-            // If we are running anonymously (no container id), don't register child parts in the model ledger.
-            const registerChildren = effectiveId !== undefined || hasDescendantOnly;
-            const childParentId = registerChildren ? worldId : undefined;
-            const nextOwners = worldId ? [...frame.ownerStack, worldId] : frame.ownerStack;
-            const childFrame = createFrame(
-              assetKind,
-              [...frame.transforms, localTransform],
-              [...frame.mappers, mapper],
-              childParentId,
-              nextOwners,
-            );
-
-            const ownCells = new Map<string, BlockState | null>();
-            const collector = {
-              cells: ownCells,
-              worldPoints: [] as [number, number, number][],
-              localPoints: [] as [number, number, number][],
-              children: [] as string[],
-            };
-
-            const childOnly = matchesOnly ? undefined : activeOnly;
-            let voxelBlocksWritten = 0;
-
-            // 1. Emit voxel payload if this is a voxel (or hybrid) assembly.
-            if (asset.voxel && matchesOnly) {
-              const { palette, voxels, blockEntities: voxelEntities } = asset.voxel;
-              const entityByVoxel = new Map<number, BlockEntity>();
-              if (voxelEntities) {
-                for (const entry of voxelEntities) entityByVoxel.set(entry.index, entry.blockEntity);
-              }
+              const effectiveId = worldId;
+              if (effectiveId !== undefined) ids.add(effectiveId);
               const claimOwner = effectiveId ?? frame.parentWorldId;
-              const voxelCount = voxels.length / 4;
-              for (let i = 0; i < voxelCount; i++) {
-                if (++puts > blockLimit) {
-                  throw new Error(`the procedure writes more than ${blockLimit.toLocaleString('en-US')} blocks. Split it into several calls.`);
-                }
-                const base = i * 4;
-                const lx = voxels[base];
-                const ly = voxels[base + 1];
-                const lz = voxels[base + 2];
-                const rawState = palette[voxels[base + 3]];
-                const [wx, wy, wz] = childFrame.toWorldPoint([lx, ly, lz]);
-                const state = childFrame.toWorldState(catalog.state(rawState));
-                const key = `${wx},${wy},${wz}`;
-                if (space) space.check(wx, wy, wz, key, state, tag, nextOwners);
-                ownCells.set(key, state);
+              const mine = effectiveId !== undefined
+                ? new Map<string, BlockState | null>()
+                : containerCollector?.cells;
+              const touched = new Set<string>();
+              const grade = one.op === 'grade_site';
+              if (grade && effectiveId !== undefined) gradingBase = model.restoresFor([effectiveId]);
+              const plan = planStep(one.op, argumentsOf(one), ctx, variables);
+              // A step may leave columns of its footprint alone. They are kept
+              // for as long as the run lasts, and asked about in its own space.
+              if (plan.preserves) {
+                preserveChecks.push({
+                  preserves: plan.preserves,
+                  frame,
+                  owner: effectiveId ?? frame.parentWorldId,
+                });
+              }
+              const activeOwners = effectiveId ? [...frame.ownerStack, effectiveId] : frame.ownerStack;
+
+              for (const [key, state] of gradingBase) if (!overlay.has(key)) {
+                const [x, y, z] = parseTriple(key);
+                space?.check(x, y, z, key, state, `${tag} grading restore`, activeOwners);
                 overlay.set(key, state);
-                const entity = entityByVoxel.get(i);
-                if (entity) blockEntities.set(key, structuredClone(entity));
-                else blockEntities.delete(key);
                 if (!hasRelationalInOverlay && isRelational(state)) hasRelationalInOverlay = true;
-                if (gradeWrites.size) gradeWrites.delete(key);
-                construction?.add(key);
-                if (claimOwner !== undefined || last.size) last.set(key, claimOwner);
-                collector.worldPoints.push([wx, wy, wz]);
-                collector.localPoints.push([lx, ly, lz]);
-                voxelBlocksWritten++;
+                last.set(key, claimOwner);
+                gradeWrites.add(key);
+                terrainWrites?.set(key, state);
               }
-            }
+              gradingBase.clear();
 
-            // 2. Run parametric steps if present.
-            if (asset.steps?.length) {
-              runSteps(
-                asset.steps,
-                boundParams,
-                childFrame,
-                `${path} › ${asset.id}`,
-                depth + 1,
-                childOnly,
-                false,
-                registerChildren ? collector : {
-                  cells: ownCells,
-                  worldPoints: collector.worldPoints,
-                  localPoints: collector.localPoints,
-                  children: collector.children,
+              const terrain = grade || one.op === 'terrain' || one.op === 'import_heightmap';
+              const localMins = [Infinity, Infinity, Infinity];
+              const localMaxs = [-Infinity, -Infinity, -Infinity];
+              const worldMins = [Infinity, Infinity, Infinity];
+              const worldMaxs = [-Infinity, -Infinity, -Infinity];
+
+              plan.emit({
+                put(lx, ly, lz, localState) {
+                  if (++puts > blockLimit) throw new Error(`the procedure writes more than ${blockLimit.toLocaleString('en-US')} blocks. Split it into several calls.`);
+                  const [wx, wy, wz] = frame.toWorldPoint([lx, ly, lz]);
+                  const state = frame.toWorldState(localState);
+                  const key = `${wx},${wy},${wz}`;
+                  if (space) space.check(wx, wy, wz, key, state, tag, activeOwners);
+                  if (mine) mine.set(key, state);
+                  touched.add(key);
+                  overlay.set(key, state);
+                  blockEntities.delete(key);
+                  if (!hasRelationalInOverlay && isRelational(state)) hasRelationalInOverlay = true;
+                  if (grade) gradeWrites.add(key);
+                  else if (gradeWrites.size) gradeWrites.delete(key);
+                  if (terrain) {
+                    terrainWrites?.set(key, state);
+                    construction?.delete(key);
+                  } else construction?.add(key);
+                  if (claimOwner !== undefined || last.size) last.set(key, claimOwner);
+                  if (lx < localMins[0]) localMins[0] = lx;
+                  if (ly < localMins[1]) localMins[1] = ly;
+                  if (lz < localMins[2]) localMins[2] = lz;
+                  if (lx > localMaxs[0]) localMaxs[0] = lx;
+                  if (ly > localMaxs[1]) localMaxs[1] = ly;
+                  if (lz > localMaxs[2]) localMaxs[2] = lz;
+                  if (wx < worldMins[0]) worldMins[0] = wx;
+                  if (wy < worldMins[1]) worldMins[1] = wy;
+                  if (wz < worldMins[2]) worldMins[2] = wz;
+                  if (wx > worldMaxs[0]) worldMaxs[0] = wx;
+                  if (wy > worldMaxs[1]) worldMaxs[1] = wy;
+                  if (wz > worldMaxs[2]) worldMaxs[2] = wz;
                 },
+              });
+
+              for (const [gx, gy, gz, gState] of plan.guards ?? []) {
+                const [wx, wy, wz] = frame.toWorldPoint([gx, gy, gz]);
+                const worldGuardState = frame.toWorldState(gState);
+                if (worldGuardState) guards.push({ tag, guard: [wx, wy, wz, worldGuardState] });
+              }
+
+              const localRefs: Refs = plan.refs ?? {};
+              const worldRefs: Refs = {};
+              for (const [refName, refVal] of Object.entries(localRefs)) {
+                worldRefs[refName] = frame.toWorldAnchor(refVal);
+              }
+
+              const localBox: Box | null = plan.box ?? (Number.isFinite(localMins[0])
+                ? { min: localMins, max: localMaxs, size: localMins.map((v, i) => localMaxs[i] - v + 1) }
+                : null);
+              let worldBox: Box | null = null;
+              if (frame.transforms.length === 0) {
+                worldBox = localBox;
+              } else if (Number.isFinite(worldMins[0])) {
+                worldBox = { min: worldMins, max: worldMaxs, size: worldMins.map((v, i) => worldMaxs[i] - v + 1) };
+              } else if (plan.box) {
+                const c1 = frame.toWorldPoint(plan.box.min);
+                const c2 = frame.toWorldPoint(plan.box.max);
+                const bMin = [0, 1, 2].map(i => Math.min(c1[i], c2[i]));
+                const bMax = [0, 1, 2].map(i => Math.max(c1[i], c2[i]));
+                worldBox = { min: bMin, max: bMax, size: bMin.map((v, i) => bMax[i] - v + 1) };
+              }
+
+              if (containerCollector && Number.isFinite(worldMins[0])) {
+                containerCollector.worldPoints.push(worldMins as [number, number, number], worldMaxs as [number, number, number]);
+                containerCollector.localPoints.push(localMins as [number, number, number], localMaxs as [number, number, number]);
+              }
+
+              const localAnchorsObj = localBox ? { ...anchorsOf(localBox), ...localRefs } : { ...localRefs };
+              const worldAnchorsObj = worldBox ? { ...anchorsOf(worldBox), ...worldRefs } : { ...worldRefs };
+              if (rawId !== undefined) {
+                frame.localAnchors.set(rawId, { anchors: localAnchorsObj, box: localBox });
+              }
+              if (effectiveId !== undefined && (!frame.parentWorldId || containerCollector)) {
+                planned.set(effectiveId, { anchors: worldAnchorsObj, box: worldBox });
+                // A part re-planned on its own keeps the parent it was built under.
+                const parent = frame.parentWorldId ?? (preserveParent?.partId === effectiveId ? preserveParent.parentId : undefined);
+                if (parent && containerCollector) containerCollector.children.push(effectiveId);
+                parts.push({
+                  id: effectiveId,
+                  op: one.op,
+                  ...(parent ? { tier: 'primitive' as AssetTier, parent } : {}),
+                  cells: mine!,
+                  box: worldBox,
+                  anchors: worldAnchorsObj,
+                  refs: worldRefs,
+                  input: argumentsOf(one),
+                  variables,
+                });
+                partsById.set(effectiveId, parts[parts.length - 1]);
+              }
+              if (recordStepReports) {
+                steps.push({
+                  ...(effectiveId === undefined ? {} : { id: effectiveId }),
+                  op: one.op,
+                  blocks: touched.size,
+                  ...(plan.metrics && { metrics: plan.metrics }),
+                });
+              }
+            } else {
+              // Component (Tier 2) or Assembly (Tier 3) instantiation!
+              if (!matchesOnly && !hasDescendantOnly) continue;
+              const { assetKind, ref, step: one } = unfolded;
+              if (frame.tier === 'component' && assetKind === 'assembly') {
+                throw new Error(`a component cannot instantiate assembly "${ref}" (hierarchy is Primitive → Component → Assembly).`);
+              }
+              if (depth >= DEPTH) {
+                throw new Error(`${assetKind} "${ref}" nests deeper than the maximum depth of ${DEPTH}.`);
+              }
+              const resolved = resolveAsset(ref, assetKind);
+              if (!resolved) {
+                const wrongKind = resolveAsset(ref, assetKind === 'component' ? 'assembly' : 'component');
+                if (wrongKind) {
+                  throw new Error(`"${ref}" is an ${wrongKind.asset.kind}, not a ${assetKind}. Use { "${wrongKind.asset.kind}": "${ref}" }.`);
+                }
+                throw new Error(`unknown ${assetKind} "${ref}". Use list_assets to inspect available components and assemblies.`);
+              }
+              const asset = resolved.asset;
+              stepCount++;
+
+              const expandedAt = one.at === undefined ? undefined : expandValue(one.at, variables);
+              const expandedFacing = one.facing === undefined ? undefined : expandValue(one.facing, variables);
+              const expandedRotation = one.rotation === undefined ? undefined : expandValue(one.rotation, variables);
+              const expandedMirror = one.mirror === undefined ? undefined : expandValue(one.mirror, variables);
+              const localTransform = resolveTransform(
+                { at: expandedAt, facing: expandedFacing, rotation: expandedRotation, mirror: expandedMirror },
+                asset.defaultFacing,
+                `${assetKind} "${asset.id}"`,
               );
-            }
 
-            // Compute tight world & local boxes for this instance.
-            let worldBox: Box | null = null;
-            if (collector.worldPoints.length) {
-              const wMin = [Infinity, Infinity, Infinity];
-              const wMax = [-Infinity, -Infinity, -Infinity];
-              for (const [x, y, z] of collector.worldPoints) {
-                if (x < wMin[0]) wMin[0] = x;
-                if (y < wMin[1]) wMin[1] = y;
-                if (z < wMin[2]) wMin[2] = z;
-                if (x > wMax[0]) wMax[0] = x;
-                if (y > wMax[1]) wMax[1] = y;
-                if (z > wMax[2]) wMax[2] = z;
+              const rawMaterialMap = one.material_map === undefined ? undefined : expandValue(one.material_map, variables);
+              if (rawMaterialMap !== undefined && (!rawMaterialMap || typeof rawMaterialMap !== 'object' || Array.isArray(rawMaterialMap))) {
+                throw new Error(`${assetKind} "${asset.id}": material_map must be an object mapping block IDs.`);
               }
-              worldBox = { min: wMin, max: wMax, size: wMin.map((v, i) => wMax[i] - v + 1) };
-            }
-            for (const childId of collector.children) {
-              worldBox = unionBox(worldBox, planned.get(childId)?.box);
-            }
+              const materialMap = rawMaterialMap as Record<string, string> | undefined;
+              const mapper = createMaterialMapper(materialMap, materials, catalog);
 
-            let localBox: Box | null = null;
-            if (collector.localPoints.length) {
-              const lMin = [Infinity, Infinity, Infinity];
-              const lMax = [-Infinity, -Infinity, -Infinity];
-              for (const [x, y, z] of collector.localPoints) {
-                if (x < lMin[0]) lMin[0] = x;
-                if (y < lMin[1]) lMin[1] = y;
-                if (z < lMin[2]) lMin[2] = z;
-                if (x > lMax[0]) lMax[0] = x;
-                if (y > lMax[1]) lMax[1] = y;
-                if (z > lMax[2]) lMax[2] = z;
-              }
-              localBox = { min: lMin, max: lMax, size: lMin.map((v, i) => lMax[i] - v + 1) };
-            }
+              const rawParams = one.params ?? one.args;
+              const boundParams = bindAssetParams(asset, rawParams, ctx, variables, `${assetKind} "${asset.id}"`);
 
-            // Evaluate custom asset anchors in childFrame's local space, then transform into parent & world space.
-            const childCtx = makeCtx(childFrame);
-            const assetLocalRefs: Refs = {};
-            const worldRefs: Refs = {};
-            if (asset.anchors) {
-              for (const [anchorName, expr] of Object.entries(asset.anchors)) {
-                const value = expand(childCtx, expr, boundParams);
-                if (typeof value === 'number' || (Array.isArray(value) && value.every(n => typeof n === 'number'))) {
-                  const localAnchor = value as AnchorValue;
-                  assetLocalRefs[anchorName] = localAnchor;
-                  worldRefs[anchorName] = childFrame.toWorldAnchor(localAnchor);
-                }
-              }
-            }
+              const effectiveId = matchesOnly ? worldId : undefined;
+              if (effectiveId !== undefined) ids.add(effectiveId);
 
-            // Transform child local box & anchors into parent's local coordinate system for sibling references!
-            const parentLocalRefs: Refs = {};
-            for (const [name, localVal] of Object.entries(assetLocalRefs)) {
-              parentLocalRefs[name] = isIdentityTransform(localTransform)
-                ? localVal
-                : transformAnchorValue(localVal, localTransform);
-            }
-            let parentLocalBox: Box | null = null;
-            if (localBox) {
-              const c1 = transformPoint(localBox.min, localTransform);
-              const c2 = transformPoint(localBox.max, localTransform);
-              const pMin = [0, 1, 2].map(i => Math.min(c1[i], c2[i]));
-              const pMax = [0, 1, 2].map(i => Math.max(c1[i], c2[i]));
-              parentLocalBox = { min: pMin, max: pMax, size: pMin.map((v, i) => pMax[i] - v + 1) };
-              if (containerCollector) {
-                containerCollector.localPoints.push(pMin as [number, number, number], pMax as [number, number, number]);
-                if (worldBox) {
-                  containerCollector.worldPoints.push(worldBox.min as [number, number, number], worldBox.max as [number, number, number]);
-                }
-              }
-            }
-            if (rawId !== undefined) {
-              const parentLocalAnchors = parentLocalBox ? { ...anchorsOf(parentLocalBox), ...parentLocalRefs } : { ...parentLocalRefs };
-              frame.localAnchors.set(rawId, { anchors: parentLocalAnchors, box: parentLocalBox });
-            }
+              // If we are running anonymously (no container id), don't register child parts in the model ledger.
+              const registerChildren = effectiveId !== undefined || hasDescendantOnly;
+              const childParentId = registerChildren ? worldId : undefined;
+              const nextOwners = worldId ? [...frame.ownerStack, worldId] : frame.ownerStack;
+              const childFrame = createFrame(
+                assetKind,
+                [...frame.transforms, localTransform],
+                [...frame.mappers, mapper],
+                childParentId,
+                nextOwners,
+              );
 
-            if (effectiveId !== undefined) {
-              const worldAnchors = worldBox ? { ...anchorsOf(worldBox), ...worldRefs } : { ...worldRefs };
-              const worldTransform = composeTransforms(childFrame.transforms, asset.defaultFacing);
-              planned.set(effectiveId, { anchors: worldAnchors, box: worldBox });
-              const parent = frame.parentWorldId ?? (preserveParent?.partId === effectiveId ? preserveParent.parentId : undefined);
-              if (frame.parentWorldId && containerCollector) containerCollector.children.push(effectiveId);
-              if (!frame.parentWorldId) topPlannedIds.push(effectiveId);
-              parts.push({
-                id: effectiveId,
-                op: assetKind,
-                tier: assetKind,
-                assetId: resolved.source === 'inline' ? asset.id : `${resolved.source}:${asset.id}`,
-                ...(parent ? { parent } : {}),
-                ...(collector.children.length ? { children: collector.children } : {}),
-                transform: worldTransform,
-                ...(Object.keys(boundParams).length ? { params: boundParams } : {}),
-                ...(materialMap && Object.keys(materialMap).length ? { materialMap } : {}),
+              const ownCells = new Map<string, BlockState | null>();
+              const collector = {
                 cells: ownCells,
-                box: worldBox,
-                anchors: worldAnchors,
-                refs: worldRefs,
-                input: {
-                  [assetKind]: ref,
-                  at: worldTransform.at,
-                  ...(worldTransform.facing ? { facing: worldTransform.facing } : { rotation: worldTransform.rotation }),
-                  ...(worldTransform.mirror && worldTransform.mirror !== 'none' ? { mirror: worldTransform.mirror } : {}),
-                  ...(Object.keys(boundParams).length ? { params: boundParams } : {}),
-                  ...(materialMap && Object.keys(materialMap).length ? { material_map: materialMap } : {}),
-                },
-                variables,
-              });
-            }
-
-            // Count unique blocks placed by this component/assembly for step reporting.
-            if (recordStepReports) {
-              const unique = new Set<string>(ownCells.keys());
-              const visitSubtree = (childIds: string[]) => {
-                for (const cid of childIds) {
-                  const p = parts.find(entry => entry.id === cid);
-                  if (!p) continue;
-                  for (const key of p.cells.keys()) unique.add(key);
-                  if (p.children?.length) visitSubtree(p.children);
-                }
+                worldPoints: [] as [number, number, number][],
+                localPoints: [] as [number, number, number][],
+                children: [] as string[],
               };
-              visitSubtree(collector.children);
-              const totalBlocks = unique.size || voxelBlocksWritten;
-              steps.push({
-                ...(effectiveId === undefined ? {} : { id: effectiveId }),
-                op: assetKind,
-                tier: assetKind,
-                assetId: asset.id,
-                blocks: totalBlocks,
-              });
+
+              const childOnly = matchesOnly ? undefined : activeOnly;
+              let voxelBlocksWritten = 0;
+
+              // A block of a voxel asset the catalog does not have is written as
+              // it was named: an asset made with a resource pack that is not
+              // loaded any more still opens, and can be used again.
+              const voxelState = (raw: BlockState): BlockState => {
+                const missing = catalog.blocks && !catalog.blocks.has(raw.name);
+                return missing ? raw : catalog.state(raw);
+              };
+
+              // 1. Emit voxel payload if this is a voxel (or hybrid) assembly.
+              if (asset.voxel && matchesOnly) {
+                const { palette, voxels, blockEntities: voxelEntities } = asset.voxel;
+                const entityByVoxel = new Map<number, BlockEntity>();
+                if (voxelEntities) {
+                  for (const entry of voxelEntities) entityByVoxel.set(entry.index, entry.blockEntity);
+                }
+                const claimOwner = effectiveId ?? frame.parentWorldId;
+                const voxelCount = voxels.length / 4;
+                for (let i = 0; i < voxelCount; i++) {
+                  if (++puts > blockLimit) {
+                    throw new Error(`the procedure writes more than ${blockLimit.toLocaleString('en-US')} blocks. Split it into several calls.`);
+                  }
+                  const base = i * 4;
+                  const lx = voxels[base];
+                  const ly = voxels[base + 1];
+                  const lz = voxels[base + 2];
+                  const rawState = palette[voxels[base + 3]];
+                  const [wx, wy, wz] = childFrame.toWorldPoint([lx, ly, lz]);
+                  const state = childFrame.toWorldState(voxelState(rawState));
+                  if (dryRun && state && catalog.blocks && !catalog.blocks.has(state.name)) {
+                    noteUnknown(state.name, `voxel asset "${asset.id}"`);
+                  }
+                  const key = `${wx},${wy},${wz}`;
+                  if (space) space.check(wx, wy, wz, key, state, tag, nextOwners);
+                  ownCells.set(key, state);
+                  overlay.set(key, state);
+                  const entity = entityByVoxel.get(i);
+                  if (entity) blockEntities.set(key, structuredClone(entity));
+                  else blockEntities.delete(key);
+                  if (!hasRelationalInOverlay && isRelational(state)) hasRelationalInOverlay = true;
+                  if (gradeWrites.size) gradeWrites.delete(key);
+                  construction?.add(key);
+                  if (claimOwner !== undefined || last.size) last.set(key, claimOwner);
+                  collector.worldPoints.push([wx, wy, wz]);
+                  collector.localPoints.push([lx, ly, lz]);
+                  voxelBlocksWritten++;
+                }
+              }
+
+              // 2. Run parametric steps if present.
+              if (asset.steps?.length) {
+                runSteps(
+                  asset.steps,
+                  boundParams,
+                  childFrame,
+                  `${path} › ${asset.id}`,
+                  depth + 1,
+                  childOnly,
+                  false,
+                  registerChildren ? collector : {
+                    cells: ownCells,
+                    worldPoints: collector.worldPoints,
+                    localPoints: collector.localPoints,
+                    children: collector.children,
+                  },
+                );
+              }
+
+              // Compute tight world & local boxes for this instance.
+              let worldBox: Box | null = null;
+              if (collector.worldPoints.length) {
+                const wMin = [Infinity, Infinity, Infinity];
+                const wMax = [-Infinity, -Infinity, -Infinity];
+                for (const [x, y, z] of collector.worldPoints) {
+                  if (x < wMin[0]) wMin[0] = x;
+                  if (y < wMin[1]) wMin[1] = y;
+                  if (z < wMin[2]) wMin[2] = z;
+                  if (x > wMax[0]) wMax[0] = x;
+                  if (y > wMax[1]) wMax[1] = y;
+                  if (z > wMax[2]) wMax[2] = z;
+                }
+                worldBox = { min: wMin, max: wMax, size: wMin.map((v, i) => wMax[i] - v + 1) };
+              }
+              for (const childId of collector.children) {
+                worldBox = unionBox(worldBox, planned.get(childId)?.box);
+              }
+
+              let localBox: Box | null = null;
+              if (collector.localPoints.length) {
+                const lMin = [Infinity, Infinity, Infinity];
+                const lMax = [-Infinity, -Infinity, -Infinity];
+                for (const [x, y, z] of collector.localPoints) {
+                  if (x < lMin[0]) lMin[0] = x;
+                  if (y < lMin[1]) lMin[1] = y;
+                  if (z < lMin[2]) lMin[2] = z;
+                  if (x > lMax[0]) lMax[0] = x;
+                  if (y > lMax[1]) lMax[1] = y;
+                  if (z > lMax[2]) lMax[2] = z;
+                }
+                localBox = { min: lMin, max: lMax, size: lMin.map((v, i) => lMax[i] - v + 1) };
+              }
+
+              // Evaluate custom asset anchors in childFrame's local space, then transform into parent & world space.
+              const childCtx = makeCtx(childFrame);
+              const assetLocalRefs: Refs = {};
+              const worldRefs: Refs = {};
+              if (asset.anchors) {
+                for (const [anchorName, expr] of Object.entries(asset.anchors)) {
+                  const value = expand(childCtx, expr, boundParams);
+                  if (typeof value === 'number' || (Array.isArray(value) && value.every(n => typeof n === 'number'))) {
+                    const localAnchor = value as AnchorValue;
+                    assetLocalRefs[anchorName] = localAnchor;
+                    worldRefs[anchorName] = childFrame.toWorldAnchor(localAnchor);
+                  }
+                }
+              }
+
+              // Transform child local box & anchors into parent's local coordinate system for sibling references!
+              const parentLocalRefs: Refs = {};
+              for (const [name, localVal] of Object.entries(assetLocalRefs)) {
+                parentLocalRefs[name] = isIdentityTransform(localTransform)
+                  ? localVal
+                  : transformAnchorValue(localVal, localTransform);
+              }
+              let parentLocalBox: Box | null = null;
+              if (localBox) {
+                const c1 = transformPoint(localBox.min, localTransform);
+                const c2 = transformPoint(localBox.max, localTransform);
+                const pMin = [0, 1, 2].map(i => Math.min(c1[i], c2[i]));
+                const pMax = [0, 1, 2].map(i => Math.max(c1[i], c2[i]));
+                parentLocalBox = { min: pMin, max: pMax, size: pMin.map((v, i) => pMax[i] - v + 1) };
+                if (containerCollector) {
+                  containerCollector.localPoints.push(pMin as [number, number, number], pMax as [number, number, number]);
+                  if (worldBox) {
+                    containerCollector.worldPoints.push(worldBox.min as [number, number, number], worldBox.max as [number, number, number]);
+                  }
+                }
+              }
+              if (rawId !== undefined) {
+                const parentLocalAnchors = parentLocalBox ? { ...anchorsOf(parentLocalBox), ...parentLocalRefs } : { ...parentLocalRefs };
+                frame.localAnchors.set(rawId, { anchors: parentLocalAnchors, box: parentLocalBox });
+              }
+
+              if (effectiveId !== undefined) {
+                const worldAnchors = worldBox ? { ...anchorsOf(worldBox), ...worldRefs } : { ...worldRefs };
+                const worldTransform = composeTransforms(childFrame.transforms, asset.defaultFacing);
+                planned.set(effectiveId, { anchors: worldAnchors, box: worldBox });
+                const parent = frame.parentWorldId ?? (preserveParent?.partId === effectiveId ? preserveParent.parentId : undefined);
+                if (frame.parentWorldId && containerCollector) containerCollector.children.push(effectiveId);
+                parts.push({
+                  id: effectiveId,
+                  op: assetKind,
+                  tier: assetKind,
+                  assetId: resolved.source === 'inline' ? asset.id : `${resolved.source}:${asset.id}`,
+                  // An asset the procedure defined itself is kept with the part, so
+                  // the part can be built again from the very same definition.
+                  ...(resolved.source === 'inline' ? { definition: asset } : {}),
+                  ...(parent ? { parent } : {}),
+                  ...(collector.children.length ? { children: collector.children } : {}),
+                  transform: worldTransform,
+                  ...(Object.keys(boundParams).length ? { params: boundParams } : {}),
+                  ...(materialMap && Object.keys(materialMap).length ? { materialMap } : {}),
+                  cells: ownCells,
+                  box: worldBox,
+                  anchors: worldAnchors,
+                  refs: worldRefs,
+                  input: {
+                    [assetKind]: ref,
+                    at: worldTransform.at,
+                    ...(worldTransform.facing ? { facing: worldTransform.facing } : { rotation: worldTransform.rotation }),
+                    ...(worldTransform.mirror && worldTransform.mirror !== 'none' ? { mirror: worldTransform.mirror } : {}),
+                    ...(Object.keys(boundParams).length ? { params: boundParams } : {}),
+                    ...(materialMap && Object.keys(materialMap).length ? { material_map: materialMap } : {}),
+                  },
+                  variables,
+                });
+                partsById.set(effectiveId, parts[parts.length - 1]);
+              }
+
+              // Count unique blocks placed by this component/assembly for step reporting.
+              if (recordStepReports) {
+                const unique = new Set<string>(ownCells.keys());
+                const visitSubtree = (childIds: string[]) => {
+                  for (const cid of childIds) {
+                    const p = partsById.get(cid);
+                    if (!p) continue;
+                    for (const key of p.cells.keys()) unique.add(key);
+                    if (p.children?.length) visitSubtree(p.children);
+                  }
+                };
+                visitSubtree(collector.children);
+                const totalBlocks = unique.size || voxelBlocksWritten;
+                steps.push({
+                  ...(effectiveId === undefined ? {} : { id: effectiveId }),
+                  op: assetKind,
+                  tier: assetKind,
+                  assetId: asset.id,
+                  blocks: totalBlocks,
+                });
+              }
             }
+          } catch (error) {
+            // The blocks the catalog lacks are named once, with the error, at the
+            // outer level of the run.
+            throw new Error(`${tag}: ${(error as Error).message}`, { cause: error });
+          } finally {
+            currentStep = outerStep;
           }
-        } catch (error) {
-          // Whatever the catalog lacked before this step is worth saying with it.
-          const found = unknownBlocks.size ? `\n${unknownBlockReport(unknownBlocks, catalog)}` : '';
-          throw new Error(`${tag}: ${(error as Error).message}${found}`, { cause: error });
-        } finally {
-          currentStep = outerStep;
         }
+      } catch (error) {
+        // Whatever the catalog lacked before this step is worth saying with it.
+        if (depth === 0 && unknownBlocks.size) {
+          throw new Error(`${(error as Error).message}\n${unknownBlockReport(unknownBlocks, catalog, suggestions)}`, { cause: error });
+        }
+        throw error;
       }
     }
   }
@@ -1038,7 +1152,7 @@ export function planProcedure(procedure: unknown, {
 
   // The blocks the catalog does not have are named all at once, so a long
   // procedure is put right in one round instead of one block per round.
-  if (unknownBlocks.size) throw new Error(unknownBlockReport(unknownBlocks, catalog));
+  if (unknownBlocks.size) throw new Error(unknownBlockReport(unknownBlocks, catalog, suggestions));
 
   // A door a later step has built over would leave its other half hanging in the air.
   for (const { tag, guard: [x, y, z, state] } of guards) {
@@ -1054,14 +1168,57 @@ export function planProcedure(procedure: unknown, {
     const chain: string[] = [];
     if (!owner) return chain;
     chain.push(owner);
-    let parent = parts.find(p => p.id === owner)?.parent ?? model.parts.get(owner)?.parent;
+    let parent = partsById.get(owner)?.parent ?? model.parts.get(owner)?.parent;
     while (parent) {
       chain.push(parent);
-      parent = parts.find(p => p.id === parent)?.parent ?? model.parts.get(parent)?.parent;
+      parent = partsById.get(parent)?.parent ?? model.parts.get(parent)?.parent;
     }
     return chain;
   };
-  const restores = model.restoresFor(topPlannedIds.length ? topPlannedIds : planned.keys());
+  const replacedRoots = parts.filter(part => !part.parent || !partsById.has(part.parent)).map(part => part.id);
+  const restores = model.restoresFor(replacedRoots);
+
+  // The parts this run replaces, and the order the claims will have once they
+  // have given way: a part that is built again stands where it stood.
+  const leaving = new Set<string>();
+  for (const id of replacedRoots) {
+    if (model.parts.has(id)) for (const desc of model.descendantIds(id)) leaving.add(desc);
+  }
+  const shadowedCells = new Set<string>();
+  if (leaving.size) {
+    const positions = new Map<string, number>();
+    for (const id of model.parts.keys()) positions.set(id, positions.size);
+    for (const part of parts) if (!positions.has(part.id)) positions.set(part.id, positions.size);
+    const runTop = new Map<string, number>();
+    for (const part of parts) for (const key of part.cells.keys()) {
+      if (!model.claims.has(key)) continue;
+      runTop.set(key, Math.max(runTop.get(key) ?? -1, positions.get(part.id)!));
+    }
+    for (const key of overlay.keys()) {
+      const writer = last.get(key);
+      if (!writer || !leaving.has(writer)) continue;
+      const top = model.claims.get(key)?.findLast(id => !leaving.has(id));
+      if (!top || positions.get(top)! <= (runTop.get(key) ?? -1)) continue;
+      // The existing upper part keeps its visible block and block entity.
+      restores.delete(key);
+      overlay.delete(key);
+      blockEntities.delete(key);
+      shadowedCells.add(key);
+    }
+  }
+  // The blocks in a column a part left alone are not put back: they stay as
+  // they are when the part is built again. Only the blocks of that part are
+  // left alone; another part that stands over them still gives way.
+  for (const key of [...restores.keys()]) {
+    const stack = model.claims.get(key) ?? [];
+    let owner: string | undefined;
+    for (let index = stack.length - 1; index >= 0; index--) {
+      if (leaving.has(stack[index])) { owner = stack[index]; break; }
+    }
+    if (!owner) continue;
+    const [x, , z] = parseTriple(key);
+    if (leavesAloneColumn(x, z, owner)) restores.delete(key);
+  }
   const postRestoreView: View = restores.size ? {
     bounds: sceneBounds,
     get: (x, y, z) => {
@@ -1080,6 +1237,8 @@ export function planProcedure(procedure: unknown, {
   } : worldView;
 
   if (hasRelationalInOverlay || sceneHasRelational) {
+    // The blocks the run wrote itself: their connections are settled as well.
+    const explicitWrites = new Set(overlay.keys());
     const seeds: number[][] = [];
     for (const [key, state] of overlay) {
       if (gradeWrites.size && gradeWrites.has(key)) continue;
@@ -1095,6 +1254,10 @@ export function planProcedure(procedure: unknown, {
     if (seeds.length) {
       for (const [x, y, z, state] of resolveRelations(postRestoreView, seeds)) {
         const key = `${x},${y},${z}`;
+        // A block that is only written to settle a connection is left alone in
+        // a column a step left alone; a block the run wrote itself still has
+        // its connections settled.
+        if (shadowedCells.has(key) || (!explicitWrites.has(key) && leavesAloneColumn(x, z))) continue;
         if (space && !sameState(state, postRestoreView.get(x, y, z))) {
           const owner = last.get(key) ?? model.claims.get(key)?.at(-1);
           space.check(x, y, z, key, state, 'block connections', ownerChainFor(owner));
@@ -1108,7 +1271,13 @@ export function planProcedure(procedure: unknown, {
   for (const part of parts) {
     const isGradePart = part.op === 'grade_site';
     for (const [key, state] of part.cells) {
-      if (state === null ? !isGradePart : !overlay.get(key) && !(gradeWrites.size && gradeWrites.has(key))) part.cells.delete(key);
+      // A cell a part above stands on is still held by this part.
+      if (shadowedCells.has(key)) continue;
+      if (state === null ? !isGradePart : !overlay.get(key) && !(gradeWrites.size && gradeWrites.has(key))) {
+        // A part that took blocks away keeps the box of the place it took them from.
+        if (state === null) part.keepBox = true;
+        part.cells.delete(key);
+      }
     }
   }
   // What the cells of the new parts held before any part claimed them, as they are now, before anything is written.
@@ -1146,13 +1315,12 @@ export function planProcedure(procedure: unknown, {
     return blocks.stateAt(x, y, z) ?? null;
   }, supportPoints);
 
-  const partById = new Map(parts.map(p => [p.id, p]));
   const subtreeBlockCount = (part: PlannedPart): number => {
     if (!part.children?.length) return part.cells.size;
     const keys = new Set<string>(part.cells.keys());
     const walk = (idsList: string[]) => {
       for (const cid of idsList) {
-        const child = partById.get(cid);
+        const child = partsById.get(cid);
         if (!child) continue;
         for (const k of child.cells.keys()) keys.add(k);
         if (child.children?.length) walk(child.children);
@@ -1160,6 +1328,63 @@ export function planProcedure(procedure: unknown, {
     };
     walk(part.children);
     return keys.size;
+  };
+
+  /** Recreates the asset's local frame from its saved world transform and child records. */
+  const frameOfPart = (part: Part): ExecutionFrame => {
+    const frame = createFrame('root', part.transform ? [part.transform] : [], []);
+    for (const childId of part.children ?? []) {
+      const child = model.parts.get(childId);
+      if (!child) continue;
+      const box = child.box && boxBetween(frame.fromWorldPoint(child.box.min), frame.fromWorldPoint(child.box.max));
+      const anchors: Anchors = box ? anchorsOf(box) : {};
+      for (const [name, value] of Object.entries(child.refs)) {
+        if (typeof value === 'number') anchors[name] = value;
+        else if (value.length === 3) anchors[name] = frame.fromWorldPoint(value);
+        else if (value.length === 2) {
+          const [x, , z] = frame.fromWorldPoint([value[0], 0, value[1]]);
+          anchors[name] = [x, z];
+        } else anchors[name] = value;
+      }
+      frame.localAnchors.set(localIdOf(child), { anchors, box });
+    }
+    return frame;
+  };
+
+  /**
+   * Brings a part that holds other parts back in line with them: the anchors
+   * of its own that count from what it holds are worked out again, so an anchor
+   * that names a part that moved follows it.
+   */
+  const refreshAnchorsOf = (id: string): void => {
+    const part = model.parts.get(id);
+    if (!part) return;
+    const kind: AssetKind | undefined = part.tier === 'assembly' ? 'assembly' : part.tier === 'component' ? 'component' : undefined;
+    if (!kind) return;
+    const ref = part.input && typeof part.input === 'object' && !Array.isArray(part.input)
+      ? String((part.input as Record<string, unknown>)[kind] ?? '')
+      : '';
+    const asset = part.definition ?? (ref ? resolveAsset(ref, kind)?.asset : undefined);
+    if (!asset?.anchors) return;
+    const frame = frameOfPart(part);
+    const ctx = makeCtx(frame);
+    const refs: Refs = { ...part.refs };
+    let changed = false;
+    for (const [name, expr] of Object.entries(asset.anchors)) {
+      let value: unknown;
+      try { value = expand(ctx, expr, part.params ?? {}); } catch { continue; }
+      if (typeof value !== 'number' && !(Array.isArray(value) && value.every(n => typeof n === 'number'))) continue;
+      const anchor = frame.toWorldAnchor(value as AnchorValue);
+      if (JSON.stringify(refs[name]) === JSON.stringify(anchor)) continue;
+      changed = true;
+      refs[name] = anchor;
+    }
+    if (!changed) return;
+    model.parts.set(id, {
+      ...part,
+      refs,
+      anchors: part.box ? { ...anchorsOf(part.box), ...refs } : { ...refs },
+    });
   };
 
   return {
@@ -1191,18 +1416,35 @@ export function planProcedure(procedure: unknown, {
     },
     /** Takes the plan into the ledger once the scene holds it. */
     commit() {
-      const rebuilt = parts.map(({ id, op, tier, assetId, parent, children, transform, params, materialMap, input, variables, box, refs, cells }) => partFromCells({
-        id, op, tier, assetId, parent, children, transform, params, materialMap, input, variables, box, refs,
+      const rebuilt = parts.map(({ id, op, tier, assetId, parent, children, transform, params, materialMap, definition, input, variables, box, refs, cells, keepBox }) => partFromCells({
+        id, op, tier, assetId, parent, children, transform, params, materialMap, definition, input, variables, box, refs,
         seed,
+        worldSeed,
+        keepBox,
         cellMap: cells,
-        resolveState: (key, own) => (last.get(key) === id ? overlay.get(key) ?? null : own),
+        // The state a part holds is the one it wrote. A cell a part above
+        // stands on is not written this time, so the part keeps what it wrote
+        // there before.
+        resolveState: (key, own) => {
+          if (last.get(key) !== id) return own;
+          return overlay.has(key) ? overlay.get(key)! : own;
+        },
       }));
       for (const [key, state] of fresh) if (!model.claims.has(key) && !model.baseline.has(key)) model.baseline.set(key, state);
       model.levels = working.levels;
       model.axes = working.axes;
-      model.rebuildBatch(topPlannedIds.length ? topPlannedIds : rebuilt.map(p => p.id), rebuilt);
-      // The parts above a part that moved or changed size measure something else now.
-      for (const part of parts) if (part.parent) refreshAncestorBoxes(model, part.id);
+      model.rebuildBatch(replacedRoots, rebuilt);
+      // The parts above a part that moved or changed size measure something else
+      // now. Each of them is measured once, however many parts it holds.
+      const above = new Set<string>();
+      for (const part of parts) {
+        let parent = part.parent;
+        while (parent && !partsById.has(parent) && !above.has(parent)) {
+          above.add(parent);
+          parent = model.parts.get(parent)?.parent;
+        }
+      }
+      for (const id of refreshBoxes(model, above)) refreshAnchorsOf(id);
     },
   };
 }
@@ -1232,6 +1474,88 @@ function ownerChainOf(model: Model, part: Part): string[] {
   return chain;
 }
 
+/** The name a part is known by in the space of the part that holds it. */
+function localIdOf(part: Part): string {
+  return part.parent && part.id.startsWith(`${part.parent}__`) ? part.id.slice(part.parent.length + 2) : part.id;
+}
+
+/** The parts that hold a part, from the outermost down to the one that holds it. */
+function ancestorsOf(model: Model, part: Part): Part[] {
+  const chain: Part[] = [];
+  let current: Part | undefined = part;
+  while (current?.parent) {
+    const parent = model.parts.get(current.parent);
+    if (!parent) break;
+    chain.unshift(parent);
+    current = parent;
+  }
+  return chain;
+}
+
+/**
+ * The frame of the parts that hold a part: the material overrides they carry,
+ * and the anchors of the parts beside it, in the space they are known by.
+ */
+function parentContextOf(model: Model, part: Part): ParentContext {
+  const chain = ancestorsOf(model, part);
+  const anchors = new Map<string, { anchors: Anchors; box: Box | null }>();
+  for (const one of chain) {
+    const entry = { anchors: one.anchors, box: one.box };
+    anchors.set(one.id, entry);
+    anchors.set(localIdOf(one), entry);
+    for (const childId of one.children ?? []) {
+      const child = model.parts.get(childId);
+      if (!child) continue;
+      const childEntry = { anchors: child.anchors, box: child.box };
+      anchors.set(childId, childEntry);
+      anchors.set(localIdOf(child), childEntry);
+    }
+  }
+  return { materialMaps: chain.map(one => one.materialMap), anchors };
+}
+
+/** Whether a step of a procedure names a part. */
+function namesThePart(steps: unknown, id: string): boolean {
+  if (!Array.isArray(steps)) return false;
+  for (const step of steps) {
+    if (!step || typeof step !== 'object') continue;
+    const record = step as Record<string, unknown>;
+    if (record.id === id) return true;
+    if (namesThePart(record.steps, id)) return true;
+  }
+  return false;
+}
+
+/**
+ * The world seed of the run that built a part, looked for in the runs the
+ * project kept, for the parts that were built before the seed was kept with
+ * the part itself.
+ */
+function tracedWorldSeed(options: PlanProcedureOptions, existing: Part): string | undefined {
+  const runs = options.scene.design.procedures ?? [];
+  const owners = [...ancestorsOf(options.model, existing).map(part => part.id), existing.id];
+  for (let index = runs.length - 1; index >= 0; index--) {
+    const { procedure, only } = runs[index];
+    if (only?.length && !only.some(id => owners.includes(id))) continue;
+    const document = Array.isArray(procedure) ? { steps: procedure } : procedure as { seed?: unknown; steps?: unknown };
+    if (!document || !owners.some(id => namesThePart(document.steps, id))) continue;
+    if (document.seed === undefined) return options.scene.seed;
+    try { return parseWorldSeed(document.seed); } catch { continue; }
+  }
+  return undefined;
+}
+
+/**
+ * The seeds a part is built again with: the world seed it was built with, and
+ * the material seed. A part that was built before the world seed was kept with
+ * it takes the seed of the run that built it, as far as the project kept it,
+ * and the seed of the project otherwise.
+ */
+function seedsOf(existing: Part, options: PlanProcedureOptions): { worldSeed: string; seed: number } {
+  const worldSeed = existing.worldSeed ?? tracedWorldSeed(options, existing) ?? options.scene.seed;
+  return { worldSeed, seed: existing.seed ?? hashSeed(worldSeed) };
+}
+
 /**
  * Re-plans an existing Component or Assembly instance in place with updated
  * parameters, placement transform, or material overrides.
@@ -1245,10 +1569,6 @@ export function planPartUpdate(
   if (!existing) throw new Error(`There is no part "${partId}" in the model.`);
   if ((existing.tier !== 'component' && existing.tier !== 'assembly') || !existing.assetId) {
     throw new Error(`Part "${partId}" is a primitive (${existing.op}); patch its step arguments with edit_model(action: "update", args: { … }).`);
-  }
-  if (!existing.assetId.includes(':')) {
-    // An asset written in the procedure itself is not kept in the model, only its name.
-    throw new Error(`Part "${partId}" was built from an asset the procedure defined itself, which the model does not keep. Rebuild it with build(only: ["${partId}"]), or define the asset in the library.`);
   }
   const mergedParams = patch.params !== undefined
     ? { ...(existing.params ?? {}), ...patch.params }
@@ -1271,11 +1591,16 @@ export function planPartUpdate(
     ...(materialMap && Object.keys(materialMap).length ? { material_map: materialMap } : {}),
   };
 
-  return planProcedure({ seed: existing.seed, steps: [step] }, {
+  // Inline parts carry their definition. Old records use the normal asset lookup.
+  const inline = existing.definition;
+  return planProcedure({ steps: [step] }, {
     ...options,
+    only: [partId],
     variables: existing.variables,
     ownerChain: ownerChainOf(options.model, existing),
     preserveParent: existing.parent ? { partId: existing.id, parentId: existing.parent } : undefined,
+    seeds: seedsOf(existing, options),
+    ...(inline ? { inline } : {}),
   });
 }
 
@@ -1298,12 +1623,16 @@ export function planPrimitiveUpdate(
   if (step.datum) {
     throw new Error(`Part "${partId}" is a datum (${existing.op}); it names levels and axes rather than placing blocks.`);
   }
-  if (existing.parent) {
-    // A step inside a component is written in the space of that component, not in the world.
-    const parent = options.model.parts.get(existing.parent);
-    const placement = parent?.transform;
-    if (placement && !isIdentityTransform(placement)) {
-      throw new Error(`Part "${partId}" is written in the space of "${existing.parent}", which stands at [${placement.at.join(', ')}] turned ${placement.facing ?? 'south'}; update "${existing.parent}" instead.`);
+  // A step inside a component is written in the space of that component, not in
+  // the world: it counts from the anchors beside it and takes the material
+  // overrides of the parts that hold it.
+  const parentContext = existing.parent ? parentContextOf(options.model, existing) : undefined;
+  if (parentContext) {
+    for (const ancestor of ancestorsOf(options.model, existing)) {
+      const placement = ancestor.transform;
+      if (placement && !isIdentityTransform(placement)) {
+        throw new Error(`Part "${partId}" is written in the space of "${ancestor.id}", which stands at [${placement.at.join(', ')}] turned ${placement.facing ?? 'south'}; update "${ancestor.id}" instead.`);
+      }
     }
   }
   const base = existing.input && typeof existing.input === 'object' && !Array.isArray(existing.input)
@@ -1316,10 +1645,13 @@ export function planPrimitiveUpdate(
   }
   const merged = { ...base, ...overrides };
 
-  return planProcedure({ seed: existing.seed, steps: [{ op: existing.op, ...merged, id: existing.id }] }, {
+  return planProcedure({ steps: [{ op: existing.op, ...merged, id: existing.id }] }, {
     ...options,
+    only: [partId],
     variables: existing.variables,
     ownerChain: ownerChainOf(options.model, existing),
     preserveParent: existing.parent ? { partId: existing.id, parentId: existing.parent } : undefined,
+    seeds: seedsOf(existing, options),
+    ...(parentContext ? { parentContext } : {}),
   });
 }

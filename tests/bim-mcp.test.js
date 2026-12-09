@@ -10,6 +10,40 @@ import { editorMcp } from '../src/editor/editor-mcp.ts';
 import specification from '../src/mcp-tools.json' with { type: 'json' };
 import { blockAt, catalog, sceneOf } from './bim-catalog.mjs';
 
+test('selective rebuild of a rotated terrain component preserves both local and site-plan holes', async () => {
+  const scene = sceneOf([[30, 64, 40, 'stone'], [30, 64, 42, 'stone']]);
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  const land = { op: 'terrain', id: 'land', from: [0, 0], to: [3, 0], y: 0, thickness: 1 };
+  const procedure = terrain => ({
+    components: { pad: { steps: [terrain] } },
+    steps: [{ component: 'pad', id: 'terrace', at: [30, 64, 40], rotation: 90 }],
+  });
+  await call('build', { procedure: procedure(land) });
+  await call('site_plan', { action: 'set', plan: { regions: [
+    { id: 'existing', from: [30, 60, 42], to: [30, 70, 42], rule: 'preserve' },
+  ] } });
+  const next = procedure({
+    ...land, y: 1,
+    exclude: [{ from: [0, 0], to: [0, 0] }],
+    exclude_plan: 'preserve',
+  });
+
+  await call('build', { procedure: next, only: ['terrace'] });
+  for (const z of [40, 42]) {
+    assert.equal(blockAt(scene, 30, 64, z), 'grass_block');
+    assert.equal(blockAt(scene, 30, 65, z), 'air');
+  }
+  for (const z of [41, 43]) {
+    assert.equal(blockAt(scene, 30, 64, z), 'air');
+    assert.equal(blockAt(scene, 30, 65, z), 'grass_block');
+  }
+
+  const excluded = procedure({ ...land, y: 2, exclude: [{ from: [0, 0], to: [3, 0] }] });
+  const frozen = await call('build', { procedure: excluded, only: ['terrace'] });
+  assert.equal(frozen.changes, 0);
+  assert.equal(frozen.parts.find(part => part.id === 'terrace').box, null);
+});
+
 test('the tools warn that a weighted material mix is drawn per cell', () => {
   const description = name => specification.tools.find(tool => tool.name === name).description;
   assert.match(description('build'), /mix is drawn per cell/);
@@ -112,8 +146,11 @@ test('a call runs on a budget of unfolded steps and asks for more with max_steps
   await assert.rejects(call('build', { procedure: windows, max_steps: 21 }, limits), /max_steps 21 is above the hard ceiling of 20 steps/);
   await assert.rejects(call('build', { procedure: windows, max_steps: 0 }, limits), /max_steps must be a positive integer/);
   await assert.rejects(call('build', { procedure: windows, max_steps: 2.5 }, limits), /max_steps must be a positive integer/);
-  // The budget never passes the ceiling, whatever the settings say.
-  await assert.rejects(call('build', { procedure: windows }, { buildSteps: 100, buildStepCeiling: 5 }), /unfolds into more than 5 steps/);
+  // The ceiling only caps the budget while it is lower than the configured value.
+  const lowered = { buildSteps: 12, buildStepCeiling: 5 };
+  await assert.rejects(call('build', { procedure: windows }, lowered), /unfolds into more than 5 steps/);
+  const raised = { ...lowered, buildStepCeiling: 20 };
+  assert.equal((await call('build', { procedure: windows }, raised)).steps.length, 12);
 });
 
 test('build previews slope gaps and replacement, with optional post contacts and grading', async () => {

@@ -340,6 +340,8 @@ function encodeBinaryPart(part: Part): Uint8Array {
     ...(part.params ? { params: part.params } : {}),
     ...(part.materialMap ? { materialMap: part.materialMap } : {}),
     ...(part.seed !== undefined ? { seed: part.seed } : {}),
+    ...(part.worldSeed !== undefined ? { worldSeed: part.worldSeed } : {}),
+    ...(part.definition ? { definition: part.definition } : {}),
     input: part.input,
     variables: part.variables,
     box: part.box,
@@ -444,6 +446,8 @@ function decodeBinaryPart(payload: Uint8Array): Part {
   if (meta.assetId !== undefined && typeof meta.assetId !== 'string') invalid();
   if (meta.parent !== undefined && typeof meta.parent !== 'string') invalid();
   if (meta.children !== undefined && (!Array.isArray(meta.children) || meta.children.some(c => typeof c !== 'string'))) invalid();
+  if (meta.worldSeed !== undefined && typeof meta.worldSeed !== 'string') invalid();
+  if (meta.definition !== undefined && (!meta.definition || typeof meta.definition !== 'object' || Array.isArray(meta.definition))) invalid();
   const children = meta.children as string[] | undefined;
   return {
     id: meta.id,
@@ -456,6 +460,8 @@ function decodeBinaryPart(payload: Uint8Array): Part {
     ...(meta.params ? { params: meta.params as Record<string, unknown> } : {}),
     ...(meta.materialMap ? { materialMap: meta.materialMap as Record<string, string> } : {}),
     ...(meta.seed !== undefined ? { seed: meta.seed as number } : {}),
+    ...(meta.worldSeed !== undefined ? { worldSeed: meta.worldSeed as string } : {}),
+    ...(meta.definition ? { definition: meta.definition as ArchitecturalAsset } : {}),
     input: meta.input,
     variables: meta.variables as Variables,
     box,
@@ -685,7 +691,7 @@ export function* encodeNativeProject(scene: BuildScene): Generator<Uint8Array> {
         let partId = parts.get(part);
         if (partId === undefined) {
           const n = part.indices.length;
-          const sig = `${part.id}\0${part.op}\0${part.tier ?? ''}\0${part.assetId ?? ''}\0${part.parent ?? ''}\0${n}\0${n ? part.cells[0] : 0},${n ? part.cells[n * 3 - 1] : 0},${part.palette.length}`;
+          const sig = `${part.id}\0${part.op}\0${part.tier ?? ''}\0${part.assetId ?? ''}\0${part.parent ?? ''}\0${n}\0${n ? part.cells[0] : 0},${n ? part.cells[n * 3 - 1] : 0},${part.palette.length}\0${part.box ? `${part.box.min.join(',')},${part.box.max.join(',')}` : ''}`;
           const prev = partByEncoded.get(sig);
           if (
             prev &&
@@ -701,7 +707,12 @@ export function* encodeNativeProject(scene: BuildScene): Generator<Uint8Array> {
             JSON.stringify(prev.part.transform) === JSON.stringify(part.transform) &&
             JSON.stringify(prev.part.params) === JSON.stringify(part.params) &&
             JSON.stringify(prev.part.materialMap) === JSON.stringify(part.materialMap) &&
-            prev.part.seed === part.seed
+            JSON.stringify(prev.part.definition) === JSON.stringify(part.definition) &&
+            // The box is measured from the parts a part holds, so two parts that
+            // hold the same blocks in the same place still differ in it.
+            JSON.stringify(prev.part.box) === JSON.stringify(part.box) &&
+            prev.part.seed === part.seed &&
+            prev.part.worldSeed === part.worldSeed
           ) {
             partId = prev.id;
             parts.set(part, partId);

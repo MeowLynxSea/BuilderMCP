@@ -995,15 +995,15 @@ function triangleSpans(a: number[], b: number[], c: number[], px: number, pz: nu
 
 const surface: Step = {
   op: 'surface',
-  summary: 'A surface of your own: a height map, a height expression in world x and z, or a triangle mesh, compiled into stairs and slabs.',
+  summary: 'A height map, a height expression, or a triangle mesh compiled into stairs and slabs.',
   part: true,
   args: {
-    at: { type: 'position', required: true, description: 'Origin cell. Mesh vertices and height-map rows count from it; a height expression does not: its x and z are world coordinates.' },
+    at: { type: 'position', required: true, description: 'Origin cell of the mesh, height map, or expression footprint.' },
     rows: { type: 'any', description: 'Height map: an array of heights per row, rows along +z from at and each row along +x.' },
     cell: { type: 'any', description: '[x, z] blocks per height map cell. Default [1, 1].' },
     size: { type: 'any', description: '[x, z] extent in blocks, for height expressions. The surface covers size[0] cells along +x from at and size[1] along +z.' },
-    height: { type: 'string', raw: true, description: 'Expression for the height of the surface above at, worked out in world x and z: "= 2 * sin(x / 3) * cos(z / 4)". u and v are the same point counted from at: u = (x - at.x) / size[0] and v = (z - at.z) / size[1], so u is 0 at at and grows by 1/size[0] a cell; "= 6 * u" is a ramp along +x. The result is a height above the Y of at, not an absolute Y.' },
-    base: { type: 'string', raw: true, description: 'Expression for the height of the bottom of a solid surface, in the same world x and z (and u, v) as height, and above the Y of at. Default 0.' },
+    height: { type: 'string', raw: true, description: 'Expression for the height above at.y. x and z use world coordinates at the top level and local coordinates inside a component or assembly. u = (x - at.x) / size[0] and v = (z - at.z) / size[1]. "= 6 * u" makes a ramp along +x.' },
+    base: { type: 'string', raw: true, description: 'Expression for the bottom of a solid surface, measured from at.y and using the same x, z, u and v as height. Default 0.' },
     solid: { type: 'boolean', description: 'Fill from the surface down to base instead of building a shell. Default true for rows and height, false for a mesh.' },
     mesh: { type: 'any', description: '{ vertices: [[x, y, z], …], faces: [[a, b, c], …] } with vertex indices; faces may have four corners. A shell follows open and closed meshes alike; solid needs a closed one.' },
     thickness: THICKNESS,

@@ -139,6 +139,10 @@ export interface Part {
   materialMap?: Record<string, string>;
   /** The seed of the run that built it, so a part rebuilt on its own stays what it was. */
   seed?: number;
+  /** The 64-bit world seed of that run, kept apart from the material seed above. */
+  worldSeed?: string;
+  /** The asset definition, when the run defined the asset in the procedure itself. */
+  definition?: ArchitecturalAsset;
   input: unknown;
   variables: Variables;
   palette: (BlockState | null)[];
@@ -248,6 +252,8 @@ export interface Ctx {
   view: View;
   evaluate(text: string, variables?: Variables): any;
   partBox?(id: string): Box | null | undefined;
+  /** The point of the current frame in world space, for the steps that place by it. */
+  toWorldPoint?(point: readonly number[]): readonly number[];
 }
 
 /** The type an argument declares. */
@@ -289,6 +295,8 @@ export interface Plan {
   refs?: Refs;
   metrics?: Record<string, number>;
   guards?: [number, number, number, BlockState][];
+  /** The columns of the footprint the step leaves alone, in its own local cells. */
+  preserves?(x: number, z: number): boolean;
   emit(emit: Emit): void;
 }
 

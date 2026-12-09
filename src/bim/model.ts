@@ -7,7 +7,7 @@
 
 import { sameState, stateKey } from '../core/scene.ts';
 import type { BuildScene } from '../core/scene.ts';
-import type { Anchors, AnchorValue, AssetTier, AssetTransform, Axis, BlockState, Box, Level, Model, Part, Refs, Variables } from './types.ts';
+import type { Anchors, AnchorValue, ArchitecturalAsset, AssetTier, AssetTransform, Axis, BlockState, Box, Level, Model, Part, Refs, Variables } from './types.ts';
 
 /** What a step planned, from which a part of the ledger is made. */
 export interface PartInput {
@@ -21,11 +21,15 @@ export interface PartInput {
   params?: Record<string, unknown>;
   materialMap?: Record<string, string>;
   seed?: number;
+  worldSeed?: string;
+  definition?: ArchitecturalAsset;
   input: unknown;
   variables: Variables;
   box: Box | null;
   entries: [number, number, number, BlockState | null][];
   refs?: Refs;
+  /** Keeps the box of a part that wrote no blocks of its own, such as a clear. */
+  keepBox?: boolean;
 }
 
 /** Standard anchors every part exposes from its bounding box. */
@@ -57,7 +61,7 @@ export function anchorValue(anchors: Anchors | undefined, name: string): AnchorV
  * A part from what one step planned. `entries` are [x, y, z, state] for every
  * cell it wrote; `refs` are further anchors the step has for later steps.
  */
-export function partOf({ id, op, tier, assetId, parent, children, transform, params, materialMap, seed, input, variables, box, entries, refs = {} }: PartInput): Part {
+export function partOf({ id, op, tier, assetId, parent, children, transform, params, materialMap, seed, worldSeed, definition, input, variables, box, entries, refs = {}, keepBox }: PartInput): Part {
   const palette: (BlockState | null)[] = [];
   const codes = new Map<string, number>();
   const stateCodes = new Map<BlockState | null, number>();
@@ -85,7 +89,7 @@ export function partOf({ id, op, tier, assetId, parent, children, transform, par
     at.set(`${x},${y},${z}`, index);
   }
   const hasContent = entries.length > 0 || Boolean(children?.length);
-  const effectiveBox = hasContent ? box : null;
+  const effectiveBox = hasContent || keepBox ? box : null;
   return {
     id, op,
     ...(tier ? { tier } : {}),
@@ -96,13 +100,15 @@ export function partOf({ id, op, tier, assetId, parent, children, transform, par
     ...(params ? { params } : {}),
     ...(materialMap ? { materialMap } : {}),
     ...(seed !== undefined ? { seed } : {}),
+    ...(worldSeed !== undefined ? { worldSeed } : {}),
+    ...(definition ? { definition } : {}),
     input, variables, palette, cells, indices, at, refs,
     box: effectiveBox,
     anchors: effectiveBox ? { ...anchorsOf(effectiveBox), ...refs } : { ...refs },
   };
 }
 
-export function partFromCells({ id, op, tier, assetId, parent, children, transform, params, materialMap, seed, input, variables, box, cellMap, resolveState, refs = {} }: Omit<PartInput, 'entries'> & {
+export function partFromCells({ id, op, tier, assetId, parent, children, transform, params, materialMap, seed, worldSeed, definition, input, variables, box, cellMap, resolveState, refs = {}, keepBox }: Omit<PartInput, 'entries'> & {
   cellMap: Map<string, BlockState | null>;
   resolveState: (key: string, own: BlockState | null) => BlockState | null;
 }): Part {
@@ -137,7 +143,7 @@ export function partFromCells({ id, op, tier, assetId, parent, children, transfo
     index++;
   }
   const hasContent = count > 0 || Boolean(children?.length);
-  const effectiveBox = hasContent ? box : null;
+  const effectiveBox = hasContent || keepBox ? box : null;
   return {
     id, op,
     ...(tier ? { tier } : {}),
@@ -148,6 +154,8 @@ export function partFromCells({ id, op, tier, assetId, parent, children, transfo
     ...(params ? { params } : {}),
     ...(materialMap ? { materialMap } : {}),
     ...(seed !== undefined ? { seed } : {}),
+    ...(worldSeed !== undefined ? { worldSeed } : {}),
+    ...(definition ? { definition } : {}),
     input, variables, palette, cells, indices, at, refs,
     box: effectiveBox,
     anchors: effectiveBox ? { ...anchorsOf(effectiveBox), ...refs } : { ...refs },
@@ -204,6 +212,34 @@ export function refreshAncestorBoxes(model: Model, id: string): void {
     });
     current = parent;
   }
+}
+
+/** How many parts hold a part: the root is 0, its children 1, and so on. */
+function depthOf(model: Model, id: string): number {
+  let depth = 0;
+  let current = model.parts.get(id);
+  while (current?.parent) {
+    depth++;
+    current = model.parts.get(current.parent);
+    if (depth > 64) break;
+  }
+  return depth;
+}
+
+/** Remeasures the given parts once each, deepest first. */
+export function refreshBoxes(model: Model, ids: ReadonlySet<string>): string[] {
+  const ordered = [...ids].sort((a, b) => depthOf(model, b) - depthOf(model, a));
+  for (const id of ordered) {
+    const part = model.parts.get(id);
+    if (!part) continue;
+    const box = boxOfPart(part, model);
+    model.parts.set(part.id, {
+      ...part,
+      box,
+      anchors: box ? { ...anchorsOf(box), ...part.refs } : { ...part.refs },
+    });
+  }
+  return ordered;
 }
 
 /** How much of a part still stands as it was built. */
@@ -354,7 +390,14 @@ export class BimModel implements Model {
     this.rebuildBatch([part.id], [part]);
   }
 
-  /** Replaces one or more existing part subtrees with freshly built parts while preserving baseline. */
+  /**
+   * Replaces one or more existing part subtrees with freshly built parts while
+   * preserving baseline.
+   *
+   * A part that is built again keeps the place it had: it stays under the parts
+   * that were written over it, and it keeps its place in the ledger, so the
+   * order of the claims survives a save and a reopen as well.
+   */
   rebuildBatch(replacedRoots: Iterable<string>, nextParts: Part[]) {
     const oldKeys = new Set<string>();
     const removing = new Set<string>();
@@ -368,25 +411,39 @@ export class BimModel implements Model {
         for (const desc of this.descendantIds(part.id)) removing.add(desc);
       }
     }
-    for (const id of removing) {
-      const last = this.parts.get(id);
-      if (!last) continue;
-      for (const key of last.at.keys()) {
-        oldKeys.add(key);
-        const raw = this.claims.get(key);
-        if (!raw) continue;
-        if (raw.length === 1 && raw[0] === id) {
-          this.claims.delete(key);
-          continue;
-        }
-        const stack = this.#mutableStack(key)!;
-        const at = stack.indexOf(id);
-        if (at >= 0) stack.splice(at, 1);
-        if (!stack.length) this.claims.delete(key);
-      }
-      this.parts.delete(id);
+    if (!removing.size) {
+      for (const part of nextParts) this.record(part);
+      return;
     }
-    for (const part of nextParts) this.record(part);
+    for (const id of removing) {
+      for (const key of this.parts.get(id)?.at.keys() ?? []) oldKeys.add(key);
+    }
+    const nextOwners = new Map<string, string[]>();
+    for (const part of nextParts) for (const key of part.at.keys()) {
+      const owners = nextOwners.get(key);
+      if (owners) owners.push(part.id);
+      else nextOwners.set(key, [part.id]);
+    }
+    // The parts that are built again keep their place in the ledger; the parts
+    // that are gone leave it.
+    const replaced = new Set(nextParts.map(part => part.id));
+    for (const id of removing) {
+      if (!replaced.has(id)) this.parts.delete(id);
+    }
+    for (const part of nextParts) this.parts.set(part.id, part);
+    // The order the parts were built in: a part that is built again keeps the
+    // place it had, and a part that is new comes last.
+    const positions = new Map<string, number>();
+    let position = 0;
+    for (const id of this.parts.keys()) positions.set(id, position++);
+    const affected = new Set(oldKeys);
+    for (const key of nextOwners.keys()) affected.add(key);
+    for (const key of affected) {
+      const stack = (this.claims.get(key) ?? []).filter(id => !removing.has(id));
+      stack.push(...nextOwners.get(key) ?? []);
+      if (!stack.length) { this.claims.delete(key); continue; }
+      this.claims.set(key, stack.sort((a, b) => positions.get(a)! - positions.get(b)!));
+    }
     // A cell the new run no longer covers is back where it began, and need not be remembered.
     for (const key of oldKeys) if (!this.claims.has(key)) this.baseline.delete(key);
   }
@@ -481,6 +538,8 @@ export function serializeModel(model: Model) {
       ...(part.params ? { params: part.params } : {}),
       ...(part.materialMap ? { materialMap: part.materialMap } : {}),
       ...(part.seed !== undefined ? { seed: part.seed } : {}),
+      ...(part.worldSeed !== undefined ? { worldSeed: part.worldSeed } : {}),
+      ...(part.definition ? { definition: part.definition } : {}),
       input: part.input, variables: part.variables, box: part.box, refs: part.refs,
       palette: part.palette, cells: Array.from(part.cells), indices: Array.from(part.indices),
     })),
@@ -507,6 +566,8 @@ export function restoreModel<T extends Model>(model: T, data: unknown) {
     if (saved.parent !== undefined && typeof saved.parent !== 'string') fail();
     if (saved.children !== undefined && (!Array.isArray(saved.children) || saved.children.some((c: unknown) => typeof c !== 'string'))) fail();
     if (saved.seed !== undefined && !Number.isInteger(saved.seed)) fail();
+    if (saved.worldSeed !== undefined && typeof saved.worldSeed !== 'string') fail();
+    if (saved.definition !== undefined && (!saved.definition || typeof saved.definition !== 'object' || Array.isArray(saved.definition))) fail();
     const palette: (BlockState | null)[] = [];
     const codes = new Map<string, number>();
     const cells = Int32Array.from(saved.cells);
@@ -532,6 +593,8 @@ export function restoreModel<T extends Model>(model: T, data: unknown) {
       ...(saved.params ? { params: saved.params } : {}),
       ...(saved.materialMap ? { materialMap: saved.materialMap } : {}),
       ...(saved.seed !== undefined ? { seed: saved.seed } : {}),
+      ...(saved.worldSeed !== undefined ? { worldSeed: saved.worldSeed } : {}),
+      ...(saved.definition ? { definition: saved.definition as ArchitecturalAsset } : {}),
       input: saved.input, variables: saved.variables,
       box, refs, palette, cells, indices, at,
       anchors: box ? { ...anchorsOf(box), ...refs } : { ...refs },

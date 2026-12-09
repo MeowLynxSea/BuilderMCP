@@ -133,6 +133,57 @@ test('a dry run names every block the catalog does not have, with the closest na
   assert.equal(scene.blocks.size, 0);
 });
 
+test('a dry run continues past unknown slab, stair, and fence materials', async () => {
+  const scene = sceneOf();
+  const steps = [
+    { op: 'columns', at: [0, 0], y: 10, material: 'missing_marble', base: 'slab' },
+    { op: 'band', from: [0, 0], to: [2, 0], y: 20, profile: 'cornice', material: 'missing_bricks' },
+    { op: 'wall', from: [0, 30, 0], to: [2, 30, 0], material: 'stone', cap: 'fence', cap_material: 'missing_timber' },
+    fill(null, [0, 40, 0], [1, 40, 1], 'missing_tiles'),
+  ];
+  await assert.rejects(build(scene, { steps }, { dryRun: true }), error => {
+    assert.match(error.message, /Unknown blocks in this procedure \(4\)/);
+    for (const [index, name] of ['missing_marble', 'missing_bricks', 'missing_timber', 'missing_tiles'].entries()) {
+      assert.match(error.message, new RegExp(`steps\\[${index}\\]: Unknown block "minecraft:${name}"`));
+    }
+    return true;
+  });
+  await assert.rejects(build(scene, { steps }), /steps\[0\]: Unknown block "minecraft:missing_marble"/);
+  await assert.rejects(build(scene, { steps: [{ ...steps[0], material: 'stone' }] }, { dryRun: true }), /base "slab" needs a material family/);
+  assert.equal(scene.blocks.size, 0);
+});
+
+test('a dry run keeps unknown block diagnostics when unfolding a later template fails', () => {
+  const scene = sceneOf();
+  assert.throws(() => plan(scene, { steps: [
+    fill(null, [0, 0, 0], [0, 0, 0], 'missing_tiles'),
+    { use: 'missing_template' },
+  ] }, { dryRun: true }), error => {
+    assert.match(error.message, /template "missing_template"/i);
+    assert.equal(error.message.match(/Unknown blocks in this procedure/g)?.length, 1);
+    assert.match(error.message, /steps\[0\]: Unknown block "minecraft:missing_tiles"/);
+    return true;
+  });
+});
+
+test('a dry run searches the catalog once per missing block ID', () => {
+  let searches = 0;
+  class CountingBlocks extends Map {
+    keys() {
+      searches++;
+      return super.keys();
+    }
+  }
+  const previewCatalog = { ...catalog, blocks: new CountingBlocks(catalog.blocks) };
+  const steps = Array.from({ length: 20 }, (_, x) => fill(null, [x, 0, 0], [x, 0, 0], 'granite_wall'));
+  assert.throws(() => plan(sceneOf(), { steps }, { catalog: previewCatalog, dryRun: true }), error => {
+    assert.equal(error.message.match(/Unknown block "minecraft:granite_wall"/g)?.length, 20);
+    assert.match(error.message, /Did you mean "minecraft:granite"/);
+    return true;
+  });
+  assert.equal(searches, 1);
+});
+
 test('a named clear followed by a build into the cleared cells commits without null states in the part ledger', async () => {
   const scene = sceneOf(Array.from({ length: 216 }, (_, index) => [index % 6, Math.floor(index / 36), Math.floor(index / 6) % 6, 'stone']));
   await build(scene, { steps: [
@@ -462,6 +513,13 @@ test('a surface height expression works in world x and z, with u and v counted f
   const world = sceneOf();
   await build(world, { steps: [{ op: 'surface', at: [200, 60, 200], size: [4, 4], height: '= x', material: 'stone' }] });
   assert.deepEqual(tops(world, [200, 201, 202, 203], 200), [260, 261, 262, 263]);
+
+  const local = sceneOf();
+  await build(local, {
+    components: { ramp: { steps: [{ op: 'surface', at: [0, 60, 0], size: [4, 4], height: '= x', material: 'stone' }] } },
+    steps: [{ component: 'ramp', at: [200, 0, 200] }],
+  });
+  assert.deepEqual(tops(local, [200, 201, 202, 203], 200), [60, 61, 62, 63]);
   // The height is relative to the Y of at, not an absolute Y.
   const relative = sceneOf();
   await build(relative, { steps: [{ op: 'surface', at: [0, 60, 0], size: [4, 4], height: '= 5 + u * 4', material: 'stone' }] });

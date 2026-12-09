@@ -62,14 +62,9 @@ fn update_limits(limits: &mut Limits, update: Limits) -> Result<(), String> {
             ));
         }
     }
+    // Keep the configured step budget so it is restored when the ceiling is raised.
+    // Tool schemas and the editor clamp the effective budget for each call.
     limits.extend(update);
-    // The step budget a call runs on can never pass the ceiling a single call is held to.
-    if let (Some(budget), Some(ceiling)) = (
-        limits.get("buildSteps").copied(),
-        limits.get("buildStepCeiling").copied(),
-    ) {
-        limits.insert("buildSteps".to_string(), budget.min(ceiling));
-    }
     Ok(())
 }
 
@@ -571,6 +566,40 @@ mod tests {
         let limit = &tool.input_schema["properties"]["limit"];
         assert_eq!(limit["maximum"], 2);
         assert_eq!(limit["default"], 2);
+    }
+
+    #[test]
+    fn lowering_the_step_ceiling_keeps_the_configured_budget() {
+        let mut preferences = Preferences::default();
+        update_limits(
+            &mut preferences.limits,
+            Limits::from([("buildSteps".into(), 1875)]),
+        )
+        .unwrap();
+        update_limits(
+            &mut preferences.limits,
+            Limits::from([("buildStepCeiling".into(), 100)]),
+        )
+        .unwrap();
+        let saved = serde_json::to_vec(&preferences).unwrap();
+        let mut restored: Preferences = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(restored.limits["buildSteps"], 1875);
+
+        let tools = load_tools();
+        for (ceiling, default) in [(100, 100), (20_000, 1875)] {
+            update_limits(
+                &mut restored.limits,
+                Limits::from([("buildStepCeiling".into(), ceiling)]),
+            )
+            .unwrap();
+            for name in ["build", "edit_model"] {
+                let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+                let tool = tool_with_limits(tool.clone(), &restored.limits);
+                let steps = &tool.input_schema["properties"]["max_steps"];
+                assert_eq!(steps["maximum"], ceiling, "{name}");
+                assert_eq!(steps["default"], default, "{name}");
+            }
+        }
     }
 
     #[test]

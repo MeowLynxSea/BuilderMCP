@@ -14,6 +14,7 @@ import { captureVoxelAsset, createAssetRegistry, parseAsset, projectAssetsOf, sa
 import { modelOf } from '../src/bim/model.ts';
 import { planPartUpdate, planProcedure } from '../src/bim/procedure.ts';
 import { editorMcp } from '../src/editor/editor-mcp.ts';
+import { BlockCatalog } from '../src/packs/resource-pack.ts';
 
 // Strict vanilla block catalog covering all blocks referenced by primitives, built-in components & assemblies.
 const horizontal = ['north', 'south', 'west', 'east'];
@@ -330,6 +331,39 @@ test('array copies a source round a center keeping its own phase, four ways and 
   await assert.rejects(call('build', {
     procedure: { steps: [{ op: 'set', id: 'seed', cells: shape, material: 'stone_bricks' }, { op: 'array', part: 'seed', mode: 'symmetry', folds: 4, center: [0, 0], folds: 6 }] },
   }), /folds must be one of 4, 8/);
+});
+
+test('overlapping symmetry copies preserve source blocks and give solid cells precedence over air', async () => {
+  const scene = makeScene();
+  const { call } = makeMcp(scene);
+  await call('build', { procedure: [
+    { op: 'set', id: 'seed', cells: [[-1, 10, -1], [1, 10, 1]], material: 'stone' },
+    { op: 'array', part: 'seed', mode: 'symmetry', center: [0, 0], skip_air: false },
+  ] });
+  assert.deepEqual([...scene.blocks.keys()].sort(), ['-1,10,-1', '-1,10,1', '1,10,-1', '1,10,1']);
+  for (const x of [-1, 1]) for (const z of [-1, 1]) assert.equal(blockAt(scene, x, 10, z), 'stone');
+
+  const destination = makeScene([[0, 10, 2, 'glass']]);
+  await makeMcp(destination).call('build', { procedure: [
+    { op: 'set', id: 'seed', cells: [[-2, 10, -1], [2, 10, 1]], material: 'stone' },
+    { op: 'array', part: 'seed', mode: 'symmetry', center: [0, 0], skip_air: false },
+  ] });
+  assert.equal(blockAt(destination, 0, 10, 2), 'air');
+  assert.deepEqual([...destination.blocks.keys()].sort(), ['-1,10,2', '-2,10,-1', '1,10,-2', '2,10,1']);
+});
+
+test('radial preserve_phase honors signed and multi-turn sweeps', async () => {
+  const signed = async sweep => {
+    const scene = makeScene([[-1, 10, -1, 'stone'], [1, 10, 1, 'gold_block']]);
+    await makeMcp(scene).call('build', { procedure: [{
+      op: 'array', from: [-1, 10, -1], to: [1, 10, 1], mode: 'radial', preserve_phase: true, center: [0, 0], count: 4, sweep,
+    }] });
+    return scene;
+  };
+  assert.equal(blockAt(await signed(360), 1, 10, -1), 'gold_block');
+  assert.equal(blockAt(await signed(-360), 1, 10, -1), 'stone');
+  const twice = await signed(720);
+  assert.deepEqual([...twice.blocks.keys()].sort(), ['-1,10,-1', '1,10,1']);
 });
 
 test('all 10 built-in components and 5 built-in assemblies instantiate cleanly across orientations, mirrors and branches', async () => {
@@ -680,6 +714,20 @@ test('a part is worked on in the space its ancestor was given', async () => {
     call('build', { procedure: [{ op: 'fill', id: 'intruder', from: [2, 64, 2], to: [2, 64, 2], material: 'stone' }] }),
     /space plan conflict/,
   );
+});
+
+test('a dry run reports unloaded block IDs in a project voxel assembly', async () => {
+  const scene = makeScene();
+  const name = 'example:ornate_bricks';
+  scene.blocks.set('0,0,0', { pos: [0, 0, 0], state: { name }, blockEntity: null });
+  const catalog = new BlockCatalog();
+  const { call } = makeMcp(scene, { catalog: () => catalog });
+  await call('manage_assets', { action: 'capture', id: 'ornate', scope: 'project', source: 'scene' });
+  const procedure = [{ assembly: 'project:ornate', id: 'copy', at: [4, 0, 0] }];
+  await assert.rejects(call('build', { procedure, dry_run: true }), /Unknown block "example:ornate_bricks" for voxel asset "ornate"/);
+  assert.equal(scene.blocks.size, 1);
+  assert.equal((await call('build', { procedure })).changes, 1);
+  assert.equal(blockAt(scene, 4, 0, 0), name);
 });
 
 test('voxel asset capture, blockEntity preservation, transform placement, manage_assets and list_assets work end-to-end', async () => {
