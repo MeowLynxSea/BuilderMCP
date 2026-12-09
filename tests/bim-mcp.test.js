@@ -99,6 +99,23 @@ test('default budgets allow repeated build writes above 300,000 and ASCII views 
   await assert.rejects(call('analyze', { ...query, to: [399, 0, 399] }), /160,000 cells, over the limit of 100,000/);
 });
 
+test('a call runs on a budget of unfolded steps and asks for more with max_steps', async () => {
+  const scene = sceneOf();
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  const windows = { steps: [{ op: 'fill', from: [0, 0, 0], to: [0, 0, 0], material: 'stone', repeat: 12 }] };
+  const limits = { buildSteps: 4, buildStepCeiling: 20 };
+  // The budget holds the call back until it asks for more steps.
+  await assert.rejects(call('build', { procedure: windows }, limits), /unfolds into more than 4 steps\. Split it into several calls\. A single call may run up to 20 steps; ask for that with max_steps\./);
+  const more = await call('build', { procedure: windows, max_steps: 12 }, limits);
+  assert.equal(more.steps.length, 12);
+  // The ceiling is where a single call stops, whatever it asks for.
+  await assert.rejects(call('build', { procedure: windows, max_steps: 21 }, limits), /max_steps 21 is above the hard ceiling of 20 steps/);
+  await assert.rejects(call('build', { procedure: windows, max_steps: 0 }, limits), /max_steps must be a positive integer/);
+  await assert.rejects(call('build', { procedure: windows, max_steps: 2.5 }, limits), /max_steps must be a positive integer/);
+  // The budget never passes the ceiling, whatever the settings say.
+  await assert.rejects(call('build', { procedure: windows }, { buildSteps: 100, buildStepCeiling: 5 }), /unfolds into more than 5 steps/);
+});
+
 test('build previews slope gaps and replacement, with optional post contacts and grading', async () => {
   const scene = sceneOf();
   const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });

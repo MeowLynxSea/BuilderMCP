@@ -57,4 +57,6 @@
 
 限额写在应用设置里（`src/mcp-limits.json` 的默认值是出厂值，用户可改），会影响：单批 `set_blocks` 条数、单次 `fill_box` 体积、`build` 展开的步数与写入次数、`analyze` 的检查格数与视图格数、`capture_screenshot` 的最长边、`render_block_states` 的状态数、翻页上限。
 
+`build` 的展开步数分两层：每次调用默认用「步骤预算」，一次调用可以用 `"max_steps"` 申请到「步骤硬上限」为止；两个数都由用户设置。
+
 需要当前值时跑 `scripts/mcp_probe.py`，别猜也别在结论里写死。

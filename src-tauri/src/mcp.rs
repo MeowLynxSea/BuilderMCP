@@ -63,6 +63,13 @@ fn update_limits(limits: &mut Limits, update: Limits) -> Result<(), String> {
         }
     }
     limits.extend(update);
+    // The step budget a call runs on can never pass the ceiling a single call is held to.
+    if let (Some(budget), Some(ceiling)) = (
+        limits.get("buildSteps").copied(),
+        limits.get("buildStepCeiling").copied(),
+    ) {
+        limits.insert("buildSteps".to_string(), budget.min(ceiling));
+    }
     Ok(())
 }
 
@@ -325,15 +332,24 @@ impl ServerHandler for McpServer {
 fn tool_with_limits(mut tool: Tool, limits: &Limits) -> Tool {
     for (key, setting) in LIMIT_SETTINGS.iter() {
         if let Some([name, field, keyword]) = &setting.schema
-            && name == tool.name.as_ref()
+            // The tool names of a schema entry are a list, so one limit can hold several tools.
+            && name
+                .split(',')
+                .any(|wanted| wanted.trim() == tool.name.as_ref())
         {
             let schema = Arc::make_mut(&mut tool.input_schema);
             let property = &mut schema.get_mut("properties").expect("MCP tool properties")[field];
-            property[keyword] = json!(limits[key]);
+            let value = limits[key];
+            property[keyword] = json!(value);
             if keyword == "maximum"
                 && let Some(default) = property["default"].as_u64()
             {
-                property["default"] = json!(default.min(limits[key].into()));
+                property["default"] = json!(default.min(value.into()));
+            }
+            if keyword == "default"
+                && let Some(maximum) = property["maximum"].as_u64()
+            {
+                property["default"] = json!(u64::from(value).min(maximum));
             }
         }
     }

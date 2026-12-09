@@ -49,6 +49,7 @@ export interface McpLimits {
   screenshotEdge: number;
   renderStates: number;
   buildSteps: number;
+  buildStepCeiling: number;
   buildBlocks: number;
   analyzeCells: number;
   analyzeView: number;
@@ -98,6 +99,40 @@ export interface EditorApi {
 type McpHandler = (args: McpArgs, scene: BuildScene, limits: McpLimits) => unknown;
 
 const defaultLimits = Object.fromEntries(Object.entries(limitSettings).map(([key, setting]) => [key, setting.default])) as unknown as McpLimits;
+
+/**
+ * The hard ceiling a single call is held to, whatever it asks for.
+ */
+function stepCeiling(limits: McpLimits): number {
+  return Number.isFinite(limits.buildStepCeiling) ? limits.buildStepCeiling : limitSettings.buildStepCeiling.default;
+}
+
+/**
+ * The step budget one call runs on: what the user set as the budget, never
+ * above the ceiling a single call is held to. A call may ask for more steps
+ * with max_steps, as far as that ceiling reaches.
+ */
+function stepBudget(limits: McpLimits, requested: unknown): number {
+  const ceiling = stepCeiling(limits);
+  const budget = Math.min(Number.isFinite(limits.buildSteps) ? limits.buildSteps : limitSettings.buildSteps.default, ceiling);
+  if (requested === undefined) return budget;
+  if (!Number.isInteger(requested) || (requested as number) < 1) throw new Error('max_steps must be a positive integer.');
+  const wanted = requested as number;
+  if (wanted > ceiling) {
+    throw new Error(`max_steps ${wanted} is above the hard ceiling of ${ceiling} steps a single call may run. The user can raise that ceiling in the editor's MCP settings.`);
+  }
+  return wanted;
+}
+
+/**
+ * A procedure that unfolds past its budget is told how much a call may ask
+ * for, so it can ask instead of splitting the work up.
+ */
+function withStepCeiling(error: unknown, ceiling: number): unknown {
+  const message = (error as Error).message ?? '';
+  if (!/unfolds into more than \d+ steps/.test(message)) return error;
+  return new Error(`${message} A single call may run up to ${ceiling} steps; ask for that with max_steps.`, { cause: error });
+}
 const partIds = (model: Model) => [...model.parts.keys()];
 const nameParts = (ids: string[]) => ids.map(id => `"${id}"`).join(', ');
 
@@ -645,9 +680,11 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
 
       throw new Error('manage_assets action must be define, capture, copy, import, export or delete.');
     },
-    build: async ({ procedure, dry_run = false, only, support_points }, scene, { buildSteps, buildBlocks }) => {
+    build: async ({ procedure, dry_run = false, only, support_points, max_steps }, scene, limits) => {
       if (typeof dry_run !== 'boolean') throw new Error('dry_run must be a boolean.');
       if (only !== undefined && (!Array.isArray(only) || !only.length || only.some((id: unknown) => typeof id !== 'string'))) throw new Error('only must be a list of part ids.');
+      const { buildBlocks } = limits;
+      const steps = stepBudget(limits, max_steps);
       let supportPoints: number[][] | undefined;
       if (support_points !== undefined) {
         if (!dry_run || !Array.isArray(support_points) || !support_points.length || support_points.length > buildBlocks) throw new Error('support_points requires dry_run and a non-empty array within the build block limit.');
@@ -655,18 +692,22 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
         if (new Set(supportPoints.map(pos => pos.join(','))).size !== supportPoints.length) throw new Error('support_points must be unique.');
       }
       const model = dry_run ? modelOf(scene) : modelOf(scene).copy();
-      const plan = planProcedure(procedure, {
-        model,
-        scene,
-        catalog: editor.catalog(),
-        limits: { steps: buildSteps, blocks: buildBlocks },
-        only,
-        dryRun: dry_run,
-        supportPoints,
-        sitePlan: sitePlanOf(scene),
-        assets: assetRegistryFor(scene),
-      });
-      if (dry_run) return { ...plan.summary(), blockCount: scene.blocks.size };
+      let plan: ReturnType<typeof planProcedure>;
+      try {
+        plan = planProcedure(procedure, {
+          model,
+          scene,
+          catalog: editor.catalog(),
+          limits: { steps, blocks: buildBlocks },
+          only,
+          dryRun: dry_run,
+          supportPoints,
+          sitePlan: sitePlanOf(scene),
+          assets: assetRegistryFor(scene),
+        });
+      } catch (error) {
+        throw withStepCeiling(error, stepCeiling(limits));
+      }      if (dry_run) return { ...plan.summary(), blockCount: scene.blocks.size };
       const catalog = editor.catalog();
       plan.commit();
       const procedures = [...(scene.design.procedures ?? []), structuredClone({ procedure, only })];
@@ -727,8 +768,9 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
       };
       return full ? { ...summary, model: serializeModel(model) } : summary;
     },
-    edit_model: async (args, scene, { buildSteps, buildBlocks }) => {
+    edit_model: async (args, scene, limits) => {
       const { action, parts, model: document } = args;
+      const { buildBlocks } = limits;
       const model = modelOf(scene);
       if (action === 'clear') {
         const cleared = model.parts.size;
@@ -755,26 +797,30 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
           model: workingModel,
           scene,
           catalog: editor.catalog(),
-          limits: { steps: buildSteps, blocks: buildBlocks },
+          limits: { steps: stepBudget(limits, args.max_steps), blocks: buildBlocks },
           dryRun,
           sitePlan: sitePlanOf(scene),
           assets: assetRegistryFor(scene),
         };
-        const plan = primitive && part
-          ? planPrimitiveUpdate(args.part, { args: primitiveArgs(args, part) }, options)
-          : planPartUpdate(
-            args.part,
-            {
-              params: args.params,
-              at: args.at,
-              facing: args.facing as Facing | undefined,
-              rotation: args.rotation as 0 | 90 | 180 | 270 | undefined,
-              mirror: args.mirror as MirrorMode | undefined,
-              material_map: args.material_map,
-            },
-            options,
-          );
-        if (dryRun) return { ...plan.summary(), blockCount: scene.blocks.size };
+        let plan: ReturnType<typeof planPrimitiveUpdate>;
+        try {
+          plan = primitive && part
+            ? planPrimitiveUpdate(args.part, { args: primitiveArgs(args, part) }, options)
+            : planPartUpdate(
+              args.part,
+              {
+                params: args.params,
+                at: args.at,
+                facing: args.facing as Facing | undefined,
+                rotation: args.rotation as 0 | 90 | 180 | 270 | undefined,
+                mirror: args.mirror as MirrorMode | undefined,
+                material_map: args.material_map,
+              },
+              options,
+            );
+        } catch (error) {
+          throw withStepCeiling(error, stepCeiling(limits));
+        }        if (dryRun) return { ...plan.summary(), blockCount: scene.blocks.size };
         const catalog = editor.catalog();
         plan.commit();
         const changes = await applyPlannedBlocks(scene, plan, catalog, { ...scene.design, model: workingModel });

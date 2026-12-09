@@ -378,7 +378,7 @@ export function planProcedure(procedure: unknown, {
   if (!document || typeof document !== 'object' || !Array.isArray(document.steps) || !document.steps.length) {
     throw new Error('A procedure needs steps, an array with at least one step.');
   }
-  const stepLimit = limits.steps ?? 400;
+  const stepLimit = limits.steps ?? limitSettings.buildSteps.default;
   const blockLimit = limits.blocks ?? limitSettings.buildBlocks.default;
   const worldSeed = document.seed === undefined ? scene.seed : parseWorldSeed(document.seed);
   const seed = document.seed === undefined

@@ -16,7 +16,7 @@
 | 用 `grade_site` 之后地形接缝明显 | 在已有地形上做了局部挖填 | 局部挖填的边界和原地形不连续；撤掉这次 build，改用建筑自己的基础填平轮廓内低洼 |
 | 盖到了既有建筑 | 轮廓里本来就有东西 | 建前用 `analyze` 的 `find`/`stats` 或 `list_blocks` 查轮廓；给要保留的部分加 `site_plan` 的 `preserve` |
 | `analyze connected` 报建筑和地面是两块 | 建筑没有真正接地 | 看 `dry_run` 的 `unsupported`；补基础或调基线 |
-| `build` 报超出步数/写入预算 | 一次展开太大 | 拆成多次 `build`；预算由用户设置决定 |
+| `build` 报超出步数/写入预算 | 一次展开太大 | 展开步数不够时加 `"max_steps": 5000` 申请更多（上限由用户设置决定）；写入预算只能拆成多次 `build` |
 | `build` 报 `Unknown build step` | op 名拼错或不存在 | 用 `list_build_steps {"op":"…"}` 查全名，29 个步骤见 `step-library.md` |
 | 变量/模板参数不生效 | 变量要写在表达式里 | 写成 `"= i"` 或 `"{{i}}"`；`@` 开头只给 `@level:`/`@grid:`/`@part.` 用 |
 | `surface` 的高度表达式冲到天上（比如坡道到了 Y=33） | 以为表达式里的 `x`, `z` 是相对 `at` 的局部坐标 | 它们是**世界坐标**；相对位置用归一化的 `u`, `v`（`"= 6 * u"` 沿 +x 起坡）。详见 `step-library.md` 的「高度表达式的坐标系」 |
