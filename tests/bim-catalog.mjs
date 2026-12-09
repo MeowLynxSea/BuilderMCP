@@ -72,8 +72,8 @@ export function plan(scene, procedure, options = {}) {
 }
 
 /** Runs a procedure the way the build tool does: planned, written as one change, then taken into the ledger. */
-export async function build(scene, procedure, { only, dryRun, limits } = {}) {
-  const result = plan(scene, procedure, { only, dryRun, limits });
+export async function build(scene, procedure, { only, dryRun, limits, sitePlan } = {}) {
+  const result = plan(scene, procedure, { only, dryRun, limits, sitePlan });
   if (!dryRun) {
     result.commit();
     await scene.setBlocks(result.entries.map(([x, y, z, state]) => ({ pos: [x, y, z], state })), state => catalog.state(state));

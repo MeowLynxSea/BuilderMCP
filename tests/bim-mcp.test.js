@@ -244,7 +244,7 @@ test('MCP imports and analyzes a slope, previews grading, and restores the origi
   assert.ok(terrain.steps.some(step => step.op === 'grade_site'));
   assert.ok(terrain.steps.some(step => step.op === 'import_heightmap'));
   const source = { op: 'import_heightmap', from: [0, 0], heights: [[0, 1, 2, 3], [0, 1, 2, 3]], base: 0 };
-  assert.deepEqual((await call('build', { procedure: [source] })).steps[0].metrics, { samples: 8, no_data: 0 });
+  assert.deepEqual((await call('build', { procedure: [source] })).steps[0].metrics, { samples: 8, no_data: 0, excluded: 0 });
   assert.match((await call('analyze', { check: 'slope' })).report, /max 45\.00°.*\n.*W 8/);
   assert.match((await call('analyze', { check: 'elevation', limit: 2 })).report, /min 0, max 3, mean 1\.50.*\n.*\n.*Y 0\.\.1: 4 columns/);
   assert.match((await call('analyze', { check: 'elevation', view: 'north' })).report, /Elevation from the north/);
@@ -281,7 +281,7 @@ test('MCP imports ASCII DEM and interpolates contour lines, preserving no-data c
     contours: [{ y: 2, points: [[0, 0], [0, 2]] }, { y: 6, points: [[2, 0], [2, 2]] }] };
   const grade = { op: 'grade_site', from: [1, 1], to: [2, 1], y: 3 };
   const result = await call('build', { procedure: [dem, contours, grade] });
-  assert.deepEqual(result.steps.map(step => step.metrics), [{ samples: 3, no_data: 1 }, { samples: 9, no_data: 0 }, { cut: 1, fill: 2 }]);
+  assert.deepEqual(result.steps.map(step => step.metrics), [{ samples: 3, no_data: 1, excluded: 0 }, { samples: 9, no_data: 0, excluded: 0 }, { cut: 1, fill: 2 }]);
   assert.deepEqual([[-2, 0, 0], [-1, 4, 0], [-2, 2, 1], [-1, 4, 1], [1, 2, 0], [2, 4, 0], [3, 6, 0], [2, 4, 1]].map(pos => blockAt(scene, ...pos)), ['grass_block', 'air', 'grass_block', 'grass_block', 'grass_block', 'grass_block', 'grass_block', 'air']);
   const before = scene.blocks.size;
   await assert.rejects(call('build', { procedure: [grade, { op: 'import_heightmap', from: [0, 0], heights: [[1], [2, 3]] }] }), /same width/);

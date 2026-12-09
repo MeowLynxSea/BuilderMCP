@@ -1,6 +1,7 @@
 import limits from '../../mcp-limits.json' with { type: 'json' };
 import { isAir, MAX_COORDINATE } from '../../core/scene.ts';
 import { picker } from '../materials.ts';
+import { exclusionsOf } from '../exclusion.ts';
 import { boxOf, coordinate, count, plan, positive } from './common.ts';
 import type { BlockState, Step } from '../types.ts';
 
@@ -133,6 +134,9 @@ const importHeightmap: Step = {
     thickness: { type: 'integer', default: 6, description: 'Number of blocks per column including the surface, unless base is given.' },
     base: { type: 'integer', description: 'Fixed lowest written Y, inclusive, instead of thickness. Must not be above any sampled surface.' },
     layers: { type: 'any', description: '{ surface, filler, deep, filler_depth }. Defaults: grass_block over 3 dirt rows over stone. Each layer takes a material or a mix; a mix is drawn per cell, so a mixed ground comes out speckled.' },
+    exclude: { type: 'any', description: 'Parts of the plan left alone: [{ from: [x, z], to: [x, z], shape?: "box"|"ellipse"|"circle" }, …]. The columns inside them are not written.' },
+    exclude_plan: { type: 'any', description: 'Take the holes from the project site plan: "preserve", "keep_clear", "reserve", "all", or a list of those rules. The footprint of every matching region is left alone.' },
+    exclude_regions: { type: 'any', description: 'Leave the footprint of these site plan regions alone, by id: "base" or ["base", "yard"].' },
   },
   plan(args, ctx) {
     const sources = [args.heights, args.dem, args.contours].filter(source => source !== undefined);
@@ -149,7 +153,9 @@ const importHeightmap: Step = {
     const scale = positive(args.scale, 'import_heightmap.scale');
     const thickness = count(args.thickness, 'import_heightmap.thickness');
     const base = args.base === undefined ? undefined : coordinate(args.base, 'import_heightmap.base');
-    let low = Infinity, high = -Infinity;
+    let low = Infinity, high = -Infinity, skipped = 0;
+    const holes = exclusionsOf({ exclude: args.exclude, exclude_plan: args.exclude_plan, exclude_regions: args.exclude_regions }, ctx.sitePlan);
+    const excluded = (x: number, z: number): boolean => holes.some(hole => hole.contains(x, z));
     const columns: [number, number, number, number][] = [];
     for (const [row, values] of grid.entries()) {
       if (!Array.isArray(values) || values.length !== width) throw new Error('import_heightmap: all data rows must have the same width.');
@@ -159,6 +165,7 @@ const importHeightmap: Step = {
         const top = coordinate(Math.round(args.offset + value * scale), `import_heightmap sample [${col}, ${row}]`);
         const bottom = base ?? coordinate(top - thickness + 1, 'import_heightmap column base');
         if (bottom > top) throw new Error(`import_heightmap: base is above sample [${col}, ${row}].`);
+        if (excluded(x0 + col, z0 + row)) { skipped++; continue; }
         columns.push([x0 + col, z0 + row, bottom, top]);
         low = Math.min(low, bottom);
         high = Math.max(high, top);
@@ -173,7 +180,7 @@ const importHeightmap: Step = {
     const fillerDepth = count(layers.filler_depth ?? 3, 'layers.filler_depth', 0);
     return {
       box: boxOf([x0, low, z0], [x1, high, z1]),
-      metrics: { samples: columns.length, no_data: width * grid.length - columns.length },
+      metrics: { samples: columns.length, no_data: width * grid.length - columns.length, excluded: skipped },
       emit({ put }) {
         for (const [x, z, bottom, top] of columns) for (let y = bottom; y <= top; y++) {
           put(x, y, z, (y === top ? surface : top - y <= fillerDepth ? filler : deep)(x, y, z));

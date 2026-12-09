@@ -30,7 +30,7 @@
 |---|---|---|
 | `steps.datums` | `levels` | 命名标高，如 `"@level:L2 + 1"` |
 | | `grid` | 命名轴线，如 `"@grid:B"` |
-| `steps.terrain` | `terrain` | 一片地面：噪声高度场加分层地貌，带水和岸 |
+| `steps.terrain` | `terrain` | 一片地面：噪声高度场加分层地貌，带水和岸；可挖空、可用几个矩形 |
 | | `grade_site` | 把一块 XZ 足迹挖填成水平面，报告实际挖填方块数 |
 | | `import_heightmap` | 由高度矩阵、ESRI ASCII DEM 或等高线生成分层地面 |
 | | `fill` | 一个盒子：实心、中空（房间）或只留十二条棱 |
@@ -67,6 +67,7 @@
 - **柱子**：先 `columns` 定位，再用 `build` 的 `only` 单独重建这一根，方便反复调。
 - **门被盖住**：`build` 会报错。让出这一步的范围，或把墙的 `openings` 放在这一步之后。
 - **`grade_site` / `terrain` / `import_heightmap` 只在新建整片地形时用**：已有地形上局部挖填会留下接缝。建筑要落地，用建筑自己的基础填平轮廓内的低洼，不要改地——详见 `site-and-terrain.md` 的「建筑落地规范」。
+- **给已建好的基地补外围地形**：用 `terrain` 的挖空参数（`exclude` / `exclude_plan` / `exclude_regions`），一次画整片、把基地让开，高度场连成一片，不用拆四条带子——详见 `site-and-terrain.md` 的「地形挖空」。
 
 ## 高度表达式的坐标系
 

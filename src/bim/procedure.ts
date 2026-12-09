@@ -481,6 +481,7 @@ export function planProcedure(procedure: unknown, {
       seed,
       worldSeed,
       blockLimit,
+      sitePlan,
       view: frame.view,
       evaluate: (text, variables = {}) => evaluate(text.trim().replace(/^=\s*/, ''), {
         reference: (id, name) => anchorValue(anchorsOfPart(id), name),

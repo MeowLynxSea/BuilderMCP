@@ -4,6 +4,7 @@
 export type { BlockEntity, BlockState, Box, Position } from '../core/scene.ts';
 
 import type { BlockEntity, BlockState, Box, Position } from '../core/scene.ts';
+import type { SitePlan } from './site-plan.ts';
 
 /** A cell in block space, as [x, y, z]. */
 export type Cell = Position;
@@ -240,6 +241,8 @@ export interface Ctx {
   seed: number;
   worldSeed: string;
   blockLimit?: number;
+  /** The project's site plan, for the steps that leave its regions alone. */
+  sitePlan?: SitePlan;
   view: View;
   evaluate(text: string, variables?: Variables): any;
   partBox?(id: string): Box | null | undefined;

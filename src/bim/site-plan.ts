@@ -59,6 +59,32 @@ export function shapeMeasure(shape: Shape, min: Position, max: Position, x: numb
   }
 }
 
+/**
+ * The same shapes read from above: the footprint a region covers on the plan,
+ * with its height ignored. A sphere is the circle of its widest section, a
+ * cone or a pyramid the whole of their base, so a hole cut from a region is
+ * never smaller than the region is wide.
+ */
+export function shapeContainsPlan(shape: Shape, min: Position, max: Position, x: number, z: number): boolean {
+  const sx = max[0] - min[0] + 1, sz = max[2] - min[2] + 1, sy = max[1] - min[1] + 1;
+  const cx = (min[0] + max[0]) / 2, cz = (min[2] + max[2]) / 2;
+  switch (shape) {
+    case 'box':
+      return x >= min[0] && x <= max[0] && z >= min[2] && z <= max[2];
+    case 'cylinder':
+    case 'ellipsoid':
+    case 'cone':
+      return Math.hypot((x - cx) / (sx / 2), (z - cz) / (sz / 2)) <= 1;
+    case 'sphere':
+      return Math.hypot(x - cx, z - cz) <= Math.min(sx, sy, sz) / 2;
+    case 'pyramid':
+    case 'wedge':
+      return x >= min[0] && x <= max[0] && z >= min[2] && z <= max[2];
+    default:
+      return false;
+  }
+}
+
 export function shapeContains(shape: Shape, min: Position, max: Position, x: number, y: number, z: number): boolean {
   return shapeMeasure(shape, min, max, x, y, z) <= 0;
 }
