@@ -319,7 +319,10 @@ export function createMaterialMapper(
       }
       if (Object.keys(kept).length) properties = kept;
     }
-    const mapped = catalog.state(properties ? { name: target, properties } : { name: target });
+    const named = properties ? { name: target, properties } : { name: target };
+    // A block the catalog does not have is planned as it was named, so a dry
+    // run can carry on and name it at the end.
+    const mapped = materials.has(target) ? catalog.state(named) : named;
     cache.set(state, mapped);
     return mapped;
   };

@@ -18,6 +18,7 @@ import { applyStep, expand, planStep, stepOf } from './ops/index.ts';
 import { unionBox } from './ops/common.ts';
 import { resolveRelations, STEP } from './resolve.ts';
 import { spaceCheck } from './site-plan.ts';
+import { suggestBlockIds } from './suggest.ts';
 import {
   composeTransforms,
   createMaterialMapper,
@@ -178,6 +179,19 @@ function* rounds(repeat: unknown, variables: Variables, path: string, expandValu
   }
   // The round's number is there for ids, as in "floor_{{round}}".
   for (const [round, state] of states.entries()) yield { ...variables, ...state, round };
+}
+
+/** The blocks a procedure asked for that the catalog does not have, one line each. */
+function unknownBlockReport(issues: Map<string, { id: string; step: string; label: string }>, catalog: Catalog): string {
+  const lines = [...issues.values()].map(issue => {
+    const near = suggestBlockIds(catalog, issue.id);
+    const hint = near.length
+      ? ` Did you mean ${near.map(name => `"${name}"`).join(', ')}?`
+      : ' No close match in the loaded resource pack; search for it with search_palette.';
+    return `- ${issue.step}: Unknown block "${issue.id}" for ${issue.label}.${hint}`;
+  });
+  const count = new Set([...issues.values()].map(issue => issue.id)).size;
+  return `Unknown blocks in this procedure (${count}):\n${lines.join('\n')}`;
 }
 
 /** One step with its loops run, its `when` checked, and its templates filled in. */
@@ -391,7 +405,13 @@ export function planProcedure(procedure: unknown, {
     return baseRegistry.get(ref, kind);
   };
 
-  const materials = createMaterials(catalog);
+  // A dry run writes down the blocks the catalog does not have and carries on,
+  // so one run names every one of them instead of stopping at the first.
+  const unknownBlocks = new Map<string, { id: string; step: string; label: string }>();
+  let currentStep = '';
+  const materials = createMaterials(catalog, dryRun ? {
+    record: (id, label) => { unknownBlocks.set(`${id}|${currentStep}|${label}`, { id, step: currentStep, label }); },
+  } : undefined);
   // Levels and axes named in this run count at once; the model takes them over at commit.
   const working: DatumModel = { levels: new Map(model.levels), axes: new Map(model.axes) };
   const planned = new Map<string, { anchors: Anchors; box: Box | null }>();
@@ -596,6 +616,8 @@ export function planProcedure(procedure: unknown, {
         }
         const { variables, path } = unfolded;
         const tag = `${path}${describe(variables)}`;
+        const outerStep = currentStep;
+        currentStep = path;
         try {
           const rawId = unfolded.step.id === undefined ? undefined : String(expandValue(unfolded.step.id, variables));
           if (rawId !== undefined && !ID.test(rawId)) {
@@ -1002,13 +1024,21 @@ export function planProcedure(procedure: unknown, {
             }
           }
         } catch (error) {
-          throw new Error(`${tag}: ${(error as Error).message}`, { cause: error });
+          // Whatever the catalog lacked before this step is worth saying with it.
+          const found = unknownBlocks.size ? `\n${unknownBlockReport(unknownBlocks, catalog)}` : '';
+          throw new Error(`${tag}: ${(error as Error).message}${found}`, { cause: error });
+        } finally {
+          currentStep = outerStep;
         }
       }
     }
   }
 
   runSteps(document.steps, initialVariables ?? {}, rootFrame, 'steps', 0, only, true);
+
+  // The blocks the catalog does not have are named all at once, so a long
+  // procedure is put right in one round instead of one block per round.
+  if (unknownBlocks.size) throw new Error(unknownBlockReport(unknownBlocks, catalog));
 
   // A door a later step has built over would leave its other half hanging in the air.
   for (const { tag, guard: [x, y, z, state] } of guards) {

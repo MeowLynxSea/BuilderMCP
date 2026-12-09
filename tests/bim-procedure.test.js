@@ -100,6 +100,39 @@ test('a dry run reports a procedure without touching the scene or the ledger, an
   assert.equal(modelOf(scene).restoresFor(['pad']).get('0,0,0').name, 'minecraft:gold_block');
 });
 
+test('a dry run names every block the catalog does not have, with the closest names it knows', async () => {
+  const scene = sceneOf();
+  const error = await build(scene, { steps: [
+    fill(null, [0, 0, 0], [1, 0, 1], 'minecraft:chain'),
+    fill(null, [0, 1, 0], [1, 1, 1], 'granite_wall'),
+    fill(null, [0, 2, 0], [1, 2, 1], 'qqqqqqqqqqqqqqqqqqqq'),
+  ] }, { dryRun: true }).then(() => null, (failure) => failure);
+  // Every block the catalog lacks is named at once, each with the step that asked for it.
+  assert.match(error.message, /Unknown blocks in this procedure \(3\)/);
+  assert.match(error.message, /steps\[0\]: Unknown block "minecraft:chain" for fill material\./);
+  assert.match(error.message, /steps\[1\]: Unknown block "minecraft:granite_wall" for fill material\./);
+  assert.match(error.message, /steps\[2\]: Unknown block "minecraft:qqqqqqqqqqqqqqqqqqqq" for fill material\./);
+  // The closest names the catalog knows are offered, so the block can be put right in one go.
+  assert.match(error.message, /Unknown block "minecraft:granite_wall" for fill material\. Did you mean "minecraft:granite"/);
+  assert.match(error.message, /Unknown block "minecraft:qqqqqqqqqqqqqqqqqqqq" for fill material\. No close match in the loaded resource pack/);
+  // Nothing was written, and the ledger is as it was.
+  assert.equal(scene.blocks.size, 0);
+  assert.equal(modelOf(scene).parts.size, 0);
+  // A step that faults for another reason still says which blocks were found before it.
+  const faulted = await build(scene, { steps: [
+    fill(null, [0, 0, 0], [1, 0, 1], 'minecraft:chain'),
+    fill(null, [0, 1, 0], [1, 1, 1], 'stone', { colour: 'red' }),
+  ] }, { dryRun: true }).then(() => null, (failure) => failure);
+  assert.match(faulted.message, /steps\[1\]: fill: unknown argument "colour"/);
+  assert.match(faulted.message, /Unknown block "minecraft:chain" for fill material/);
+  // A build that writes is still stopped by the first block the catalog does not have.
+  await assert.rejects(build(scene, { steps: [
+    fill(null, [0, 0, 0], [1, 0, 1], 'minecraft:chain'),
+    fill(null, [0, 1, 0], [1, 1, 1], 'no_such_block'),
+  ] }), /steps\[0\]: Unknown block "minecraft:chain" for fill material\. Search for it with search_palette\./);
+  assert.equal(scene.blocks.size, 0);
+});
+
 test('a named clear followed by a build into the cleared cells commits without null states in the part ledger', async () => {
   const scene = sceneOf(Array.from({ length: 216 }, (_, index) => [index % 6, Math.floor(index / 36), Math.floor(index / 6) % 6, 'stone']));
   await build(scene, { steps: [

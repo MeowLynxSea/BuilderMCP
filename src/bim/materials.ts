@@ -63,7 +63,19 @@ export function isExceptionForConnection(state: BlockState): boolean {
   return EXCEPTION_FOR_CONNECTION.test(state.name);
 }
 
-export function createMaterials(catalog: Catalog): Materials {
+/**
+ * Collects the blocks a procedure asks for that the catalog does not have.
+ *
+ * A dry run hands one of these to the materials, so a block the catalog has
+ * never heard of is written down and the run carries on, and every one of them
+ * can be named at the end instead of only the first.
+ */
+export interface BlockIssues {
+  /** Writes down a block the catalog does not have, with the step that asked for it. */
+  record(id: string, label: string): void;
+}
+
+export function createMaterials(catalog: Catalog, issues?: BlockIssues): Materials {
   const families = new Map<string, Family>();
   const relationalNames = new Map<string, boolean>();
   const optionsOf = (name: string) => catalog.stateProperties?.(name) ?? null;
@@ -74,7 +86,13 @@ export function createMaterials(catalog: Catalog): Materials {
   };
   const exact = (input: string | StateSpec, label: string) => {
     const state = stateOf(input);
-    if (!known(state.name)) throw new Error(`Unknown block "${state.name}" for ${label}. Search for it with search_palette.`);
+    if (!known(state.name)) {
+      if (!issues) throw new Error(`Unknown block "${state.name}" for ${label}. Search for it with search_palette.`);
+      // A block the catalog lacks is written down and planned as it was named,
+      // so the rest of the procedure still runs and can be looked at as well.
+      issues.record(state.name, label);
+      return state;
+    }
     validateStateProperties(state, optionsOf(state.name), label);
     return catalog.state(state);
   };

@@ -129,6 +129,21 @@ test('build previews slope gaps and replacement, with optional post contacts and
   assert.equal((await preview({ only: ['deck'] })).terrain.replaced, 0);
 });
 
+test('a dry run names every block the catalog does not have, with the closest names it knows', async () => {
+  const scene = sceneOf();
+  const call = editorMcp(() => scene, { access: () => 'read_write', catalog: () => catalog, status() {} });
+  const error = await call('build', { procedure: [
+    { op: 'fill', from: [0, 0, 0], to: [1, 0, 1], material: 'minecraft:chain' },
+    { op: 'fill', from: [0, 1, 0], to: [1, 1, 1], material: 'minecraft:granite_wall' },
+  ], dry_run: true }).then(() => null, (failure) => failure);
+  // One round names every block the catalog lacks, each with the step that asked for it.
+  assert.match(error.message, /Unknown blocks in this procedure \(2\)/);
+  assert.match(error.message, /steps\[0\]: Unknown block "minecraft:chain" for fill material\./);
+  assert.match(error.message, /steps\[1\]: Unknown block "minecraft:granite_wall" for fill material\. Did you mean "minecraft:granite"/);
+  // A dry run writes nothing.
+  assert.equal(scene.blocks.size, 0);
+});
+
 const house = {
   steps: [
     { op: 'levels', levels: { ground: 64 } },

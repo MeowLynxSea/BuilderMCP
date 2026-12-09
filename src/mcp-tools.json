@@ -365,7 +365,7 @@
       "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["procedure"], "additionalProperties": false, "properties": {
         "procedure": { "anyOf": [{ "type": "object" }, { "type": "array", "minItems": 1 }], "description": "{ seed?, templates?, components?, assemblies?, steps: [step, …] }, or just the steps. A step is { op, …arguments, id?, repeat?, when? }, { component, id?, at?, facing?/rotation?, mirror?, params?, material_map?, repeat?, when? }, { assembly, ... }, or { use: TEMPLATE, args?: {…}, repeat?, when? }." },
-        "dry_run": { "type": "boolean", "default": false, "description": "Plan without writing. The terrain report counts changed existing blocks and unsupported contacts, with example coordinates. By default it checks the lowest construction block in each X/Z column. It searches 32 blocks down and reports contacts with no support in that distance separately." },
+        "dry_run": { "type": "boolean", "default": false, "description": "Plan without writing. The terrain report counts changed existing blocks and unsupported contacts, with example coordinates. By default it checks the lowest construction block in each X/Z column. It searches 32 blocks down and reports contacts with no support in that distance separately. A dry run reads the whole procedure and names every block the catalog does not have in one go, each with the step that asked for it and the closest names the catalog knows, instead of stopping at the first." },
         "support_points": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/cell" }, "description": "With dry_run, check these planned construction blocks as the ground contacts, for example the bottoms of posts. Cover counts still include the whole build." },
         "only": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Run only the steps, components or assemblies with these ids, as to rebuild one part or subtree with new arguments. Levels and axes still apply." }
       } }
@@ -410,7 +410,7 @@
         "rotation": { "enum": [-270, -180, -90, 0, 90, 180, 270], "description": "update: new CW Y rotation in degrees." },
         "mirror": { "enum": ["none", "x", "z"], "description": "update: new mirror axis." },
         "material_map": { "anyOf": [{ "type": "object", "additionalProperties": { "type": "string" } }, { "type": "null" }], "description": "update: replacement material_map, or null to clear material overrides." },
-        "dry_run": { "type": "boolean", "default": false, "description": "update: preview terrain contacts and changes without writing." },
+        "dry_run": { "type": "boolean", "default": false, "description": "update: preview terrain contacts and changes without writing. Every block the catalog does not have is named at once." },
         "model": { "type": "object", "description": "import: the model document from get_model(export: true)." }
       } }
     }

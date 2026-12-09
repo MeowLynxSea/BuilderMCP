@@ -415,8 +415,11 @@ export function railMaterial(ctx: Ctx, material: string | StateSpec, label = 'ra
   const family = ctx.materials.shapeStates(material).family;
   const split = family.base.indexOf(':') + 1;
   const name = [family.fence, family.wall, family.base, `${family.base.slice(0, split)}${family.base.slice(split)}_pane`].find(candidate => candidate && ctx.materials.has(candidate));
-  if (!name) throw new Error(`${label}: give a fence, wall or pane block, or a family that has one.`);
-  return name;
+  if (name) return name;
+  // A block the catalog does not have is taken as it was named, so a dry run
+  // carries on and names it at the end.
+  if (!ctx.materials.has(family.base)) return family.base;
+  throw new Error(`${label}: give a fence, wall or pane block, or a family that has one.`);
 }
 /** Two readings of a column, each a flat sorted list of intervals, as one reading: what either of them fills. */
 function united(first: number[], second: number[]): number[] {
