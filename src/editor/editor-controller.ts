@@ -1242,6 +1242,21 @@ function writeProject(project: ProjectTab, path: string | null, overwrite: boole
   });
 }
 
+/** 另存为：把当前工程另存一份到选定位置，当前标签页仍指向原来的文件。 */
+function writeProjectCopy(project: ProjectTab, path: string | null) {
+  return withFileProgress('正在另存工程', async report => {
+    const { scene } = project;
+    const filename = path ? fileInfo(path).filename : `${safeFilename(scene.name)}.builder`;
+    await report(filename, '编码并写入文件');
+    const revision = scene.revision;
+    const blockCount = scene.blocks.size;
+    const saved = await saveNativeProject(scene, path, true);
+    toast('已另存为 ' + filename);
+    status(path ? '另存到 ' + path : '另存为 .builder');
+    return { ...saved, revision, blockCount };
+  });
+}
+
 async function saveCurrentProject(project: ProjectTab = activeProject) {
   headerMenus.close();
   let path = project.file?.format === 'builder' ? project.file.path : null;
@@ -1251,6 +1266,19 @@ async function saveCurrentProject(project: ProjectTab = activeProject) {
   }
   requireUnusedSavePath(path, project);
   return writeProject(project, path, true);
+}
+
+/** 另存为：另存一份 .builder 副本，不改变当前打开项目的位置与保存状态。 */
+async function saveCurrentProjectAs(project: ProjectTab = activeProject) {
+  headerMenus.close();
+  const path = desktop ? await chooseProjectSavePath(project.scene.name, 'builder') : null;
+  if (desktop && !path) return null;
+  requireUnusedSavePath(path, project);
+  // 选回当前工程自己的文件时等价于保存，标记为已保存状态。
+  if (path && project.file?.path && filePathKey(path) === filePathKey(project.file.path)) {
+    return writeProject(project, path, true);
+  }
+  return writeProjectCopy(project, path);
 }
 
 function exportCurrentStructure(format: string) {
@@ -1691,6 +1719,7 @@ bindDialogs();
 setAction('project-new', () => projectAction(() => newProject()));
 setAction('project-open', () => openEditorProjects(chooseStructureFiles));
 setAction('project-save', () => projectAction(() => saveCurrentProject()));
+setAction('project-save-as', () => projectAction(() => saveCurrentProjectAs()));
 setAction('project-close', () => closeProjectTab(activeProject));
 setAction('project-settings', projectSettings);
 function editVersions<T>(scene: BuildScene, action: (scene: BuildScene) => T) {

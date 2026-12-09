@@ -21,6 +21,7 @@ export function ProjectTabs() {
         key: 'select', label: `切换到 ${tab.title}`, icon: <Icon name="file-box" />, onSelect: () => tab.select(),
       }]),
       { key: 'save', label: '保存项目', icon: <Icon name="save" />, shortcut: 'Ctrl+S', disabled: !tab.active, onSelect: () => actions['project-save']?.() },
+      { key: 'save-as', label: '另存为…', icon: <Icon name="copy" />, disabled: !tab.active, onSelect: () => actions['project-save-as']?.() },
       { key: 'sep', separator: true },
       { key: 'close', label: '关闭项目', icon: <Icon name="x" />, shortcut: 'Ctrl+W', danger: true, onSelect: () => tab.close() },
     ]);
