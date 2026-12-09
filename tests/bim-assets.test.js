@@ -238,6 +238,100 @@ test('array primitive supports linear, grid, radial modes, part source, rotation
   assert.equal(ringPart.blocks, 8);
 });
 
+test('array copies a source round a center keeping its own phase, four ways and eight', async () => {
+  const shape = [[2, 10, 1], [3, 10, 1], [2, 10, 2]];
+  const cellsOf = scene => [...scene.blocks.values()]
+    .filter(block => block.pos[1] === 10)
+    .map(block => `${block.pos[0]},${block.pos[2]}`)
+    .sort();
+  // The four quarter turns of a point about the origin, and the four mirrors with them.
+  const turns = (x, z) => [[x, z], [-z, x], [-x, -z], [z, -x]];
+  const orbit = (x, z) => [...turns(x, z), ...turns(x, -z)];
+
+  // radial with preserve_phase: the source keeps its angle and distance, and the
+  // copies are that source turned about the center.
+  const scene = makeScene();
+  const { call } = makeMcp(scene);
+  await call('build', {
+    procedure: {
+      steps: [
+        { op: 'set', id: 'seed', cells: shape, material: 'stone_bricks' },
+        { op: 'array', id: 'quad', part: 'seed', mode: 'radial', preserve_phase: true, center: [0, 0], count: 4, sweep: 360 },
+      ],
+    },
+  });
+  assert.deepEqual(cellsOf(scene), [
+    '-1,2', '-1,3', '-2,-1', '-2,-2', '-2,2', '-3,-1',
+    '1,-2', '1,-3', '2,-2', '2,1', '2,2', '3,1',
+  ]);
+  // Every cell stands where the source stands turned about the center.
+  for (const [x, z] of cellsOf(scene).map(cell => cell.split(',').map(Number))) {
+    for (const [tx, tz] of turns(x, z)) assert.ok(cellsOf(scene).includes(`${tx},${tz}`), `${x},${z} misses ${tx},${tz}`);
+  }
+
+  // symmetry mode, four ways: the same copies, from the mode of its own.
+  const quad = makeScene();
+  const { call: quadCall } = makeMcp(quad);
+  await quadCall('build', {
+    procedure: {
+      steps: [
+        { op: 'set', id: 'seed', cells: shape, material: 'stone_bricks' },
+        { op: 'array', id: 'quad', part: 'seed', mode: 'symmetry', folds: 4, center: [0, 0] },
+      ],
+    },
+  });
+  assert.deepEqual(cellsOf(quad), cellsOf(scene));
+
+  // symmetry mode, eight ways: the mirrors come with the turns.
+  const eight = makeScene();
+  const { call: eightCall } = makeMcp(eight);
+  await eightCall('build', {
+    procedure: {
+      steps: [
+        { op: 'set', id: 'seed', cells: shape, material: 'stone_bricks' },
+        { op: 'array', id: 'eight', part: 'seed', mode: 'symmetry', folds: 8, center: [0, 0] },
+      ],
+    },
+  });
+  const eightCells = cellsOf(eight);
+  assert.equal(eightCells.length, 20);
+  for (const [x, z] of eightCells.map(cell => cell.split(',').map(Number))) {
+    for (const [tx, tz] of orbit(x, z)) assert.ok(eightCells.includes(`${tx},${tz}`), `${x},${z} misses ${tx},${tz}`);
+  }
+
+  // A square center that is not the origin, and a source that is not square.
+  const off = makeScene();
+  const { call: offCall } = makeMcp(off);
+  await offCall('build', {
+    procedure: {
+      steps: [
+        { op: 'fill', id: 'hall', from: [11, 10, 11], to: [13, 10, 12], material: 'cobblestone' },
+        { op: 'array', id: 'quad', part: 'hall', mode: 'symmetry', folds: 4, center: [10, 10] },
+      ],
+    },
+  });
+  // The hall turns about the center, so its 3×2 footprint becomes 2×3.
+  assert.ok(off.blocks.has('9,10,11'));
+  assert.ok(off.blocks.has('8,10,13'));
+  assert.ok(off.blocks.has('11,10,9'));
+  assert.ok(off.blocks.has('12,10,7'));
+  assert.ok(off.blocks.has('7,10,8'));
+
+  // Arguments that do not fit the mode are refused with the reason.
+  await assert.rejects(call('build', {
+    procedure: { steps: [{ op: 'set', id: 'seed', cells: shape, material: 'stone_bricks' }, { op: 'array', part: 'seed', mode: 'radial', preserve_phase: true, center: [0, 0], count: 4, radius: 8 }] },
+  }), /radius does not apply/);
+  await assert.rejects(call('build', {
+    procedure: { steps: [{ op: 'set', id: 'seed', cells: shape, material: 'stone_bricks' }, { op: 'array', part: 'seed', mode: 'radial', preserve_phase: true, center: [0, 0], count: 8, sweep: 360 }] },
+  }), /whole quarter turn/);
+  await assert.rejects(call('build', {
+    procedure: { steps: [{ op: 'set', id: 'seed', cells: shape, material: 'stone_bricks' }, { op: 'array', part: 'seed', mode: 'symmetry', folds: 4, center: [0, 0], count: 4 }] },
+  }), /count, radius, start_angle and sweep do not apply/);
+  await assert.rejects(call('build', {
+    procedure: { steps: [{ op: 'set', id: 'seed', cells: shape, material: 'stone_bricks' }, { op: 'array', part: 'seed', mode: 'symmetry', folds: 4, center: [0, 0], folds: 6 }] },
+  }), /folds must be one of 4, 8/);
+});
+
 test('all 10 built-in components and 5 built-in assemblies instantiate cleanly across orientations, mirrors and branches', async () => {
   assert.equal(BUILTIN_COMPONENTS.length, 10);
   assert.equal(BUILTIN_ASSEMBLIES.length, 5);

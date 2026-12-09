@@ -46,16 +46,68 @@ function rotatedSize([w, h, d]: readonly number[], rotation: 0 | 90 | 180 | 270)
   return (rotation / 90) % 2 === 1 ? [d, h, w] : [w, h, d];
 }
 
+/** A plan point turned a quarter at a time about a centre, the way the array rotation turns a copy. */
+function turnAbout(x: number, z: number, cx: number, cz: number, turns: number): [number, number] {
+  const dx = x - cx;
+  const dz = z - cz;
+  if (turns === 1) return [cx - dz, cz + dx];
+  if (turns === 2) return [cx - dx, cz - dz];
+  if (turns === 3) return [cx + dz, cz - dx];
+  return [cx + dx, cz + dz];
+}
+
+/** The corner the source box takes when it is turned a quarter at a time about a centre. */
+function turnedCorner(min: number[], max: number[], cx: number, cz: number, turns: number): [number, number] {
+  let x = Infinity;
+  let z = Infinity;
+  for (const [px, pz] of [[min[0], min[2]], [max[0], min[2]], [min[0], max[2]], [max[0], max[2]]]) {
+    const [tx, tz] = turnAbout(px, pz, cx, cz, turns);
+    x = Math.min(x, tx);
+    z = Math.min(z, tz);
+  }
+  return [x, z];
+}
+
+/** One copy of the source: where its corner stands, how it is turned, and whether it is mirrored. */
+interface Instance {
+  origin: [number, number, number];
+  rotation: 0 | 90 | 180 | 270;
+  mirror: MirrorMode;
+}
+
+/**
+ * The copies of a source box under the square symmetry group about a centre:
+ * the four quarter turns, and with folds 8 the four mirrors, which the turns
+ * carry across the two axes and the two diagonals through the centre.
+ */
+function symmetricInstances(min: number[], max: number[], cx: number, cz: number, folds: number): Instance[] {
+  const base = min[1];
+  const out: Instance[] = [];
+  for (let turns = 0; turns < 4; turns++) {
+    const [x, z] = turnedCorner(min, max, cx, cz, turns);
+    out.push({ origin: [x, base, z], rotation: (turns * 90) as 0 | 90 | 180 | 270, mirror: 'none' });
+  }
+  if (folds === 8) {
+    // Across the two axes through the centre, each a flip of the source in one direction.
+    out.push({ origin: [min[0], base, 2 * cz - max[2]], rotation: 0, mirror: 'z' });
+    out.push({ origin: [2 * cx - max[0], base, min[2]], rotation: 0, mirror: 'x' });
+    // Across the two diagonals through the centre, each a quarter turn of a mirrored source.
+    out.push({ origin: [cx - cz + min[2], base, cz - cx + min[0]], rotation: 90, mirror: 'z' });
+    out.push({ origin: [cx + cz - max[2], base, cx + cz - max[0]], rotation: 90, mirror: 'x' });
+  }
+  return out;
+}
+
 const array: Step = {
   op: 'array',
   tier: 'primitive',
-  summary: 'Repeats a box of existing blocks or an earlier part in a linear, 2D/3D grid, or radial array, with optional rotation, alternating mirror and material substitution.',
+  summary: 'Repeats a box of existing blocks or an earlier part in a linear, 2D/3D grid, radial array, or round a center point, with optional rotation, alternating mirror and material substitution.',
   part: true,
   args: {
     part: { type: 'string', description: 'Id of an earlier part whose bounding box supplies the blocks to array. Give part, or from and to.' },
     from: { type: 'position', description: 'Source box corner [x, y, z]. Requires to.' },
     to: { type: 'position', description: 'Opposite source box corner [x, y, z].' },
-    mode: { type: 'linear|grid|radial', default: 'linear', description: 'linear: along step or toward target. grid: 2D [nx, nz] or 3D [nx, ny, nz] lattice. radial: around a center point.' },
+    mode: { type: 'linear|grid|radial|symmetry', default: 'linear', description: 'linear: along step or toward target. grid: 2D [nx, nz] or 3D [nx, ny, nz] lattice. radial: around a center point. symmetry: the source copied round a center point, four ways or eight.' },
     count: { type: 'integer', description: 'linear or radial: total number of instances.' },
     step: { type: 'any', description: 'linear: [dx, dz] or [dx, dy, dz] offset between consecutive instances.' },
     target: { type: 'position', description: 'linear: destination minimum corner [x, y, z] for the last instance, instead of step.' },
@@ -66,6 +118,8 @@ const array: Step = {
     start_angle: { type: 'scalar', default: 0, description: 'radial: starting angle in degrees (0 along +X, 90 along +Z).' },
     sweep: { type: 'scalar', default: 360, description: 'radial: angular span in degrees.' },
     rotate_instances: { type: 'boolean', default: true, description: 'radial: snap each copy to the nearest 90° Y rotation so it faces radially.' },
+    preserve_phase: { type: 'boolean', default: false, description: 'radial: keep the source at its own angle and distance from the center, and copy it turned a quarter at a time about the center, instead of rebuilding the ring from start_angle and radius.' },
+    folds: { type: '4|8', default: 4, description: 'symmetry: 4 for the four quarter turns about the center, 8 to add the four mirrored copies.' },
     start: { type: 'position', description: 'Origin minimum corner [x, y, z] for the first linear/grid instance. Default: the source box minimum corner.' },
     include_source: { type: 'boolean', default: false, description: 'Rewrite the source instance when an instance lands on the source box origin.' },
     step_rotation: { type: 'integer', default: 0, description: 'linear: cumulative CW Y rotation in degrees per instance (multiple of 90).' },
@@ -118,8 +172,7 @@ const array: Step = {
       ctx.catalog ?? { state: input => ctx.materials.resolve(input, 'array.material_map')[0].state },
     );
 
-    const mode = args.mode as 'linear' | 'grid' | 'radial';
-    interface Instance { origin: [number, number, number]; rotation: 0 | 90 | 180 | 270; mirror: MirrorMode }
+    const mode = args.mode as 'linear' | 'grid' | 'radial' | 'symmetry';
     const instances: Instance[] = [];
     const startOrigin = (args.start ? cell(args.start, 'array.start') : [...min]) as [number, number, number];
 
@@ -191,34 +244,66 @@ const array: Step = {
           }
         }
       }
-    } else {
+    } else if (mode === 'radial') {
       if (args.center === undefined) throw new Error('array: radial mode requires center [x, z] or [x, y, z].');
       const [cx, cz, cy] = plan(args.center, 'array.center');
       const total = count(args.count ?? 4, 'array.count', 2);
-      const sourceCenterX = (min[0] + max[0]) / 2;
-      const sourceCenterZ = (min[2] + max[2]) / 2;
-      const defaultRadius = Math.hypot(sourceCenterX - cx, sourceCenterZ - cz);
-      const radius = args.radius !== undefined ? positive(args.radius, 'array.radius') : (defaultRadius > 0 ? defaultRadius : Math.max(size[0], size[2]));
-      const startAngle = Number(args.start_angle ?? 0);
       const sweep = Number(args.sweep ?? 360);
-      if (!Number.isFinite(startAngle) || !Number.isFinite(sweep) || sweep === 0) {
-        throw new Error('array: radial start_angle must be finite and sweep must be non-zero.');
+      if (!Number.isFinite(sweep) || sweep === 0) {
+        throw new Error('array: radial sweep must be a finite, non-zero number.');
       }
-      const fullCircle = Math.abs(sweep) >= 360 - 1e-6;
-      const baseY = cy ?? min[1];
-      for (let i = 0; i < total; i++) {
-        const frac = fullCircle ? i / total : i / (total - 1);
-        const angleDeg = startAngle + sweep * frac;
-        const rad = (angleDeg * Math.PI) / 180;
-        const snapped = args.rotate_instances
-          ? (((Math.round((angleDeg - startAngle) / 90) * 90) % 360) + 360) % 360 as 0 | 90 | 180 | 270
-          : 0;
-        const rSize = rotatedSize(size, snapped);
-        const px = Math.round(cx + Math.cos(rad) * radius - (rSize[0] - 1) / 2);
-        const pz = Math.round(cz + Math.sin(rad) * radius - (rSize[2] - 1) / 2);
-        const mirror: MirrorMode = i % 2 === 1 ? mirrorAlt : 'none';
-        instances.push({ origin: [px, baseY, pz], rotation: snapped, mirror });
+      if (args.preserve_phase) {
+        // The source keeps the angle and the distance it already has about the
+        // center, and every copy is that source turned a quarter at a time
+        // about the center, so the copies land where the source stands turned.
+        if (args.radius !== undefined) throw new Error('array: radial preserve_phase keeps the source at its own distance from the center, so radius does not apply.');
+        if (Number(args.start_angle) !== 0) throw new Error('array: radial preserve_phase keeps the source at its own angle about the center, so start_angle does not apply.');
+        if (args.rotate_instances === false) throw new Error('array: radial preserve_phase turns every copy with the source about the center, so rotate_instances cannot be off.');
+        if (mirrorAlt !== 'none') throw new Error('array: radial preserve_phase copies the source as it stands, so mirror_alternate does not apply.');
+        const fullCircle = Math.abs(sweep) >= 360 - 1e-6;
+        const step = fullCircle ? 360 / total : sweep / (total - 1);
+        const turns = step / 90;
+        if (!Number.isInteger(turns)) {
+          throw new Error(`array: radial preserve_phase needs the step to be a whole quarter turn, so that every copy lands on the grid; got ${step}°. Use count 4 for four ways about the center, or mode "symmetry" for eight.`);
+        }
+        for (let i = 0; i < total; i++) {
+          const turn = ((((turns * i) % 4) + 4) % 4) as number;
+          const [x, z] = turnedCorner(min, max, cx, cz, turn);
+          instances.push({ origin: [x, min[1], z], rotation: (turn * 90) as 0 | 90 | 180 | 270, mirror: 'none' });
+        }
+      } else {
+        const sourceCenterX = (min[0] + max[0]) / 2;
+        const sourceCenterZ = (min[2] + max[2]) / 2;
+        const defaultRadius = Math.hypot(sourceCenterX - cx, sourceCenterZ - cz);
+        const radius = args.radius !== undefined ? positive(args.radius, 'array.radius') : (defaultRadius > 0 ? defaultRadius : Math.max(size[0], size[2]));
+        const startAngle = Number(args.start_angle ?? 0);
+        if (!Number.isFinite(startAngle)) {
+          throw new Error('array: radial start_angle must be finite.');
+        }
+        const fullCircle = Math.abs(sweep) >= 360 - 1e-6;
+        const baseY = cy ?? min[1];
+        for (let i = 0; i < total; i++) {
+          const frac = fullCircle ? i / total : i / (total - 1);
+          const angleDeg = startAngle + sweep * frac;
+          const rad = (angleDeg * Math.PI) / 180;
+          const snapped = args.rotate_instances
+            ? (((Math.round((angleDeg - startAngle) / 90) * 90) % 360) + 360) % 360 as 0 | 90 | 180 | 270
+            : 0;
+          const rSize = rotatedSize(size, snapped);
+          const px = Math.round(cx + Math.cos(rad) * radius - (rSize[0] - 1) / 2);
+          const pz = Math.round(cz + Math.sin(rad) * radius - (rSize[2] - 1) / 2);
+          const mirror: MirrorMode = i % 2 === 1 ? mirrorAlt : 'none';
+          instances.push({ origin: [px, baseY, pz], rotation: snapped, mirror });
+        }
       }
+    } else {
+      if (args.center === undefined) throw new Error('array: symmetry mode requires center [x, z] or [x, y, z].');
+      if (args.count !== undefined || args.radius !== undefined || Number(args.start_angle) !== 0 || Number(args.sweep) !== 360) {
+        throw new Error('array: symmetry mode places the copies by symmetry about the center, so count, radius, start_angle and sweep do not apply.');
+      }
+      if (mirrorAlt !== 'none') throw new Error('array: symmetry mode mirrors the copies itself, so mirror_alternate does not apply.');
+      const [cx, cz] = plan(args.center, 'array.center');
+      instances.push(...symmetricInstances(min, max, cx, cz, Number(args.folds ?? 4)));
     }
 
     const filtered = instances.filter(instance => {
