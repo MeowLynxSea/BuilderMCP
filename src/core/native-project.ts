@@ -339,6 +339,7 @@ function encodeBinaryPart(part: Part): Uint8Array {
     ...(part.transform ? { transform: part.transform } : {}),
     ...(part.params ? { params: part.params } : {}),
     ...(part.materialMap ? { materialMap: part.materialMap } : {}),
+    ...(part.seed !== undefined ? { seed: part.seed } : {}),
     input: part.input,
     variables: part.variables,
     box: part.box,
@@ -454,6 +455,7 @@ function decodeBinaryPart(payload: Uint8Array): Part {
     ...(meta.transform ? { transform: meta.transform as AssetTransform } : {}),
     ...(meta.params ? { params: meta.params as Record<string, unknown> } : {}),
     ...(meta.materialMap ? { materialMap: meta.materialMap as Record<string, string> } : {}),
+    ...(meta.seed !== undefined ? { seed: meta.seed as number } : {}),
     input: meta.input,
     variables: meta.variables as Variables,
     box,
@@ -698,7 +700,8 @@ export function* encodeNativeProject(scene: BuildScene): Generator<Uint8Array> {
             JSON.stringify(prev.part.children) === JSON.stringify(part.children) &&
             JSON.stringify(prev.part.transform) === JSON.stringify(part.transform) &&
             JSON.stringify(prev.part.params) === JSON.stringify(part.params) &&
-            JSON.stringify(prev.part.materialMap) === JSON.stringify(part.materialMap)
+            JSON.stringify(prev.part.materialMap) === JSON.stringify(part.materialMap) &&
+            prev.part.seed === part.seed
           ) {
             partId = prev.id;
             parts.set(part, partId);

@@ -65,6 +65,8 @@
 - 给步骤加 `id`，它就成为建筑模型里的一个**部件**；构件/装配体实例的子步骤会自动挂在父节点之下（`parent__child`）。
 - `get_model {}` 列出所有部件、完好程度和包围盒；传 `{"tree": true}` 返回三层嵌套树，传 `{"tier": "component" | "assembly" | "primitive"}` 按层级筛选；`get_model {"part":"shell"}` 读它的锚点、变换、参数、`input` 和 `variables`。
 - **修改已放置构件/装配体**：用 `edit_model {"action": "update", "part": "cottage_1", "at": ..., "facing": ..., "mirror": ..., "params": { ... }, "material_map": { ... }, "dry_run": true}` 原地实时重算并替换整棵子树，无需手拆重画。
+- **修改已放置原语部件**：用 `edit_model {"action": "update", "part": "wedge_1", "args": { "facing": "north" }}` 原地重算这一个部件，它原来占的方块会还原回去。`args` 里写该步骤自己声明的参数（`list_build_steps {"op":"solid"}` 查），没写的保持原样；`at`、`facing` 也可以直接写在顶层当简写。材质用 `args {"material":"stone"}` 改；原语没有 `params`/`rotation`/`mirror`/`material_map`，那些是构件/装配体专用的。
+- 构件内部的原语是按构件的局部坐标写的，只有当那个构件就放在世界原点、也没转向时才能单独改，否则请改那个构件本身。
 - 改原语步骤方案后，用**同样的步骤**加 `{"only":["shell"]}` 只重建那一个部件；`levels` 和 `grid` 仍然生效。
 - `edit_model {"action":"remove","parts":["shell"]}` 拆掉部件（若为构件/装配体则递归拆除整个子树），并把它占据之前的方块还原回去。
 - `edit_model {"action":"clear"}` 只清空模型账本，**方块留在场景里**；`{"action":"import","model":…}` 用 `get_model {"export":true}` 导出的文档替换模型。

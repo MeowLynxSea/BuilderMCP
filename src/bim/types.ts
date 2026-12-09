@@ -137,6 +137,8 @@ export interface Part {
   transform?: AssetTransform;
   params?: Record<string, unknown>;
   materialMap?: Record<string, string>;
+  /** The seed of the run that built it, so a part rebuilt on its own stays what it was. */
+  seed?: number;
   input: unknown;
   variables: Variables;
   palette: (BlockState | null)[];

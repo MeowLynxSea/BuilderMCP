@@ -30,7 +30,7 @@ description: 用方块工坊的 Builder MCP 搭建、编辑、检查或导出 Mi
 | 8 | 出图核对 | `set_camera` + `capture_screenshot`，必要时 `render_block_states` | 外观与坐标对得上 |
 | 9 | 沉淀与交付 | `manage_assets`（需要复用时捕获/保存资产）、`save_project` / `export_structure` | 把真实绝对路径告诉用户 |
 
-改动既有建筑时，在第 6 步之前先 `get_model {"tree": true}` 看清三层部件；修改已放置构件/装配体的参数、位置、朝向或材质直接用 `edit_model {"action":"update", ...}`；只重建某个原语部件用 `build` 的 `only`。做错了用 `undo_redo {"action":"undo"}` 回退最近一次编辑。
+改动既有建筑时，在第 6 步之前先 `get_model {"tree": true}` 看清三层部件；修改已放置构件/装配体的参数、位置、朝向或材质直接用 `edit_model {"action":"update", ...}`；改一个原语部件的参数用 `edit_model {"action":"update","part":"...","args":{...}}`，要整体重跑某个原语部件用 `build` 的 `only`。做错了用 `undo_redo {"action":"undo"}` 回退最近一次编辑。
 
 ## 按任务读参考文件
 

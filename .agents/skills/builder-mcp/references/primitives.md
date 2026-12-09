@@ -39,6 +39,14 @@
   - `min_support`（默认 0.5）是最低层方块里必须有正下方支撑的比例；低于这个比例整件跳过，计入 `skippedUnsupported`。要求全部接地就设 `1`；允许悬空不检查就设 `0`。
   - 源选区本身不参与支撑判断。
 
+## 改一个已放置的原语部件
+
+- `edit_model {"action":"update","part":"wedge_1","args":{"facing":"north"}}` —— 按 id 原地改这一个部件的参数并重算，方块一次性写入，它原来占的格子会还原。
+- `args` 里只写要改的参数，键名是该步骤声明的参数名（`list_build_steps {"op":"solid"}` 可查）；写错会报错并列出该步骤接受哪些参数。没写的参数保持部件原来的值。
+- `at`、`facing` 也可以直接写在顶层当简写：`edit_model {"action":"update","part":"wedge_1","facing":"north"}`。对构件/装配体来说它们是摆放位置和朝向，对原语来说是该步骤自己的 `at`、`facing` 参数。
+- 原语没有 `params`、`rotation`、`mirror`、`material_map`；材质用 `args {"material":"stone"}` 改。
+- 构件内部的原语按构件的局部坐标写成，除非那个构件就放在世界原点、也没转向，否则请改那个构件本身。
+
 ## 撤销
 
 - `undo_redo {"action":"undo"}` / `{"action":"redo"}` —— 回退最近一次项目编辑，**用户在桌面里手改的也算**。

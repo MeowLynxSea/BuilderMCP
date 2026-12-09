@@ -13,7 +13,7 @@ import { evaluate, evaluateCondition } from './expression.ts';
 import { BUILTIN_ASSETS } from './library/builtins.ts';
 import { createMaterials } from './materials.ts';
 import { hashSeed } from './math.ts';
-import { anchorsOf, anchorValue, partFromCells } from './model.ts';
+import { anchorsOf, anchorValue, partFromCells, refreshAncestorBoxes } from './model.ts';
 import { applyStep, expand, planStep, stepOf } from './ops/index.ts';
 import { unionBox } from './ops/common.ts';
 import { resolveRelations, STEP } from './resolve.ts';
@@ -52,6 +52,7 @@ import type {
   Facing,
   MirrorMode,
   Model,
+  Part,
   Refs,
   Variables,
   View,
@@ -334,6 +335,10 @@ export interface PlanProcedureOptions {
   assets?: AssetResolver;
   libraryAssets?: readonly ArchitecturalAsset[];
   preserveParent?: { partId: string; parentId: string };
+  /** The variables the steps see, as the run that placed them left them. */
+  variables?: Variables;
+  /** The parts that hold the one being re-planned, as the run that placed it counted them. */
+  ownerChain?: string[];
 }
 
 /**
@@ -352,6 +357,8 @@ export function planProcedure(procedure: unknown, {
   assets,
   libraryAssets,
   preserveParent,
+  variables: initialVariables,
+  ownerChain,
 }: PlanProcedureOptions) {
   const document = (Array.isArray(procedure) ? { steps: procedure } : procedure) as RawDocument | null;
   if (!document || typeof document !== 'object' || !Array.isArray(document.steps) || !document.steps.length) {
@@ -557,7 +564,7 @@ export function planProcedure(procedure: unknown, {
     };
   }
 
-  const rootFrame = createFrame('root', [], []);
+  const rootFrame = createFrame('root', [], [], undefined, ownerChain ?? []);
 
   function runSteps(
     stepList: unknown[],
@@ -717,7 +724,8 @@ export function planProcedure(procedure: unknown, {
             }
             if (effectiveId !== undefined && (!frame.parentWorldId || containerCollector)) {
               planned.set(effectiveId, { anchors: worldAnchorsObj, box: worldBox });
-              const parent = frame.parentWorldId;
+              // A part re-planned on its own keeps the parent it was built under.
+              const parent = frame.parentWorldId ?? (preserveParent?.partId === effectiveId ? preserveParent.parentId : undefined);
               if (parent && containerCollector) containerCollector.children.push(effectiveId);
               if (!parent) topPlannedIds.push(effectiveId);
               parts.push({
@@ -1000,7 +1008,7 @@ export function planProcedure(procedure: unknown, {
     }
   }
 
-  runSteps(document.steps, {}, rootFrame, 'steps', 0, only, true);
+  runSteps(document.steps, initialVariables ?? {}, rootFrame, 'steps', 0, only, true);
 
   // A door a later step has built over would leave its other half hanging in the air.
   for (const { tag, guard: [x, y, z, state] } of guards) {
@@ -1155,6 +1163,7 @@ export function planProcedure(procedure: unknown, {
     commit() {
       const rebuilt = parts.map(({ id, op, tier, assetId, parent, children, transform, params, materialMap, input, variables, box, refs, cells }) => partFromCells({
         id, op, tier, assetId, parent, children, transform, params, materialMap, input, variables, box, refs,
+        seed,
         cellMap: cells,
         resolveState: (key, own) => (last.get(key) === id ? overlay.get(key) ?? null : own),
       }));
@@ -1162,6 +1171,8 @@ export function planProcedure(procedure: unknown, {
       model.levels = working.levels;
       model.axes = working.axes;
       model.rebuildBatch(topPlannedIds.length ? topPlannedIds : rebuilt.map(p => p.id), rebuilt);
+      // The parts above a part that moved or changed size measure something else now.
+      for (const part of parts) if (part.parent) refreshAncestorBoxes(model, part.id);
     },
   };
 }
@@ -1173,6 +1184,22 @@ export interface PartUpdatePatch {
   rotation?: 0 | 90 | 180 | 270;
   mirror?: MirrorMode;
   material_map?: Record<string, string> | null;
+}
+
+/** The arguments a primitive step is re-planned with. */
+export interface PrimitiveUpdatePatch {
+  args?: Record<string, unknown>;
+}
+
+/** The parts that hold a part, the part itself last, as the run that built it counted them. */
+function ownerChainOf(model: Model, part: Part): string[] {
+  const chain: string[] = [];
+  let current: Part | undefined = part;
+  while (current) {
+    chain.unshift(current.id);
+    current = current.parent ? model.parts.get(current.parent) : undefined;
+  }
+  return chain;
 }
 
 /**
@@ -1187,7 +1214,11 @@ export function planPartUpdate(
   const existing = options.model.parts.get(partId);
   if (!existing) throw new Error(`There is no part "${partId}" in the model.`);
   if ((existing.tier !== 'component' && existing.tier !== 'assembly') || !existing.assetId) {
-    throw new Error(`Part "${partId}" is a primitive (${existing.op}); only placed components and assemblies can be updated by edit_model(action: "update"). Use build(only: ["${partId}"]) for primitives.`);
+    throw new Error(`Part "${partId}" is a primitive (${existing.op}); patch its step arguments with edit_model(action: "update", args: { … }).`);
+  }
+  if (!existing.assetId.includes(':')) {
+    // An asset written in the procedure itself is not kept in the model, only its name.
+    throw new Error(`Part "${partId}" was built from an asset the procedure defined itself, which the model does not keep. Rebuild it with build(only: ["${partId}"]), or define the asset in the library.`);
   }
   const mergedParams = patch.params !== undefined
     ? { ...(existing.params ?? {}), ...patch.params }
@@ -1210,8 +1241,55 @@ export function planPartUpdate(
     ...(materialMap && Object.keys(materialMap).length ? { material_map: materialMap } : {}),
   };
 
-  return planProcedure({ steps: [step] }, {
+  return planProcedure({ seed: existing.seed, steps: [step] }, {
     ...options,
+    variables: existing.variables,
+    ownerChain: ownerChainOf(options.model, existing),
+    preserveParent: existing.parent ? { partId: existing.id, parentId: existing.parent } : undefined,
+  });
+}
+
+/**
+ * Re-plans a primitive step in place with new arguments: the part keeps its id,
+ * its place in the ledger and the place of everything it holds, and only the
+ * arguments that changed are taken from the patch.
+ */
+export function planPrimitiveUpdate(
+  partId: string,
+  patch: PrimitiveUpdatePatch,
+  options: PlanProcedureOptions,
+) {
+  const existing = options.model.parts.get(partId);
+  if (!existing) throw new Error(`There is no part "${partId}" in the model.`);
+  if (existing.tier === 'component' || existing.tier === 'assembly') {
+    throw new Error(`Part "${partId}" is a ${existing.tier}; update it with params, at, facing, rotation, mirror or material_map, not with step arguments.`);
+  }
+  const step = stepOf(existing.op);
+  if (step.datum) {
+    throw new Error(`Part "${partId}" is a datum (${existing.op}); it names levels and axes rather than placing blocks.`);
+  }
+  if (existing.parent) {
+    // A step inside a component is written in the space of that component, not in the world.
+    const parent = options.model.parts.get(existing.parent);
+    const placement = parent?.transform;
+    if (placement && !isIdentityTransform(placement)) {
+      throw new Error(`Part "${partId}" is written in the space of "${existing.parent}", which stands at [${placement.at.join(', ')}] turned ${placement.facing ?? 'south'}; update "${existing.parent}" instead.`);
+    }
+  }
+  const base = existing.input && typeof existing.input === 'object' && !Array.isArray(existing.input)
+    ? { ...existing.input as Record<string, unknown> }
+    : {};
+  const overrides = patch.args ?? {};
+  const unknown = Object.keys(overrides).filter(name => !Object.hasOwn(step.args, name));
+  if (unknown.length) {
+    throw new Error(`${existing.op} takes ${Object.keys(step.args).join(', ')}; it has no ${unknown.join(', ')}.`);
+  }
+  const merged = { ...base, ...overrides };
+
+  return planProcedure({ seed: existing.seed, steps: [{ op: existing.op, ...merged, id: existing.id }] }, {
+    ...options,
+    variables: existing.variables,
+    ownerChain: ownerChainOf(options.model, existing),
     preserveParent: existing.parent ? { partId: existing.id, parentId: existing.parent } : undefined,
   });
 }

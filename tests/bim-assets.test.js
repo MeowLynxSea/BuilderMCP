@@ -550,12 +550,42 @@ test('hierarchical model tree, site_plan ancestor allow_parts, live edit_model(u
   assert.equal(chimneyAfter.params.height, chimneyBefore.params.height + 2);
   assert.equal(chimneyAfter.parent, 'my_cottage');
 
+  // A component is not patched with step arguments; its parameters are named.
+  await assert.rejects(
+    call('edit_model', { action: 'update', part: 'my_cottage__chimney', args: { height: 4 } }),
+    /is a component; its parameters are changed with params/,
+  );
+
   // Recursive remove tears down entire subtree and restores baseline (and leaves unrelated gold_block untouched).
   const removed = await call('edit_model', { action: 'remove', parts: ['my_cottage'] });
   assert.deepEqual(removed.parts, []);
   assert.equal(blockAt(scene, 22, 64, 22), 'gold_block');
   assert.equal(blockAt(scene, 4, 64, 4), 'air');
   assert.equal(blockAt(scene, 4, 63, 4), 'grass_block');
+});
+
+test('a part is worked on in the space its ancestor was given', async () => {
+  const ground = [];
+  for (let x = -5; x <= 25; x++) for (let z = -5; z <= 25; z++) ground.push([x, 63, z, 'grass_block']);
+  const scene = makeScene(ground);
+  const { call } = makeMcp(scene);
+  await call('site_plan', {
+    action: 'set',
+    plan: { regions: [{ id: 'cottage_lot', from: [-2, 64, -2], to: [18, 82, 18], rule: 'reserve', allow_parts: ['my_cottage'], shape: 'box' }] },
+  });
+  await call('build', { procedure: { steps: [{ assembly: 'timber_cottage', id: 'my_cottage', at: [2, 64, 2] }] } });
+
+  // The lot is reserved for the cottage, so the parts it holds may be worked on inside it.
+  const chimney = await call('get_model', { part: 'my_cottage__chimney' });
+  assert.deepEqual(chimney.box.min, [7, 64, 1]);
+  await call('edit_model', { action: 'update', part: 'my_cottage__chimney', params: { height: chimney.params.height + 2 } });
+  assert.equal((await call('get_model', { part: 'my_cottage__chimney' })).params.height, chimney.params.height + 2);
+
+  // Another part may not build there.
+  await assert.rejects(
+    call('build', { procedure: [{ op: 'fill', id: 'intruder', from: [2, 64, 2], to: [2, 64, 2], material: 'stone' }] }),
+    /space plan conflict/,
+  );
 });
 
 test('voxel asset capture, blockEntity preservation, transform placement, manage_assets and list_assets work end-to-end', async () => {

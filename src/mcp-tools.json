@@ -397,15 +397,16 @@
       } }
     },
     {
-      "name": "edit_model", "description": "Removes model parts (including whole Component/Assembly subtrees), updates a placed Component or Assembly in place with new parameters/position/orientation/material_map, imports a model exported by get_model, or clears the model. remove and update touch blocks as one undoable change.",
+      "name": "edit_model", "description": "Removes model parts (including whole Component/Assembly subtrees), updates a placed Component, Assembly or Primitive in place with new parameters/position/orientation/material_map or with new step arguments, imports a model exported by get_model, or clears the model. remove and update touch blocks as one undoable change.",
       "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false },
       "inputSchema": { "type": "object", "required": ["action"], "additionalProperties": false, "properties": {
-        "action": { "enum": ["remove", "update", "import", "clear"], "description": "remove: take parts (and any nested children) out of the scene and model. update: re-parameterize, move, rotate, mirror or re-skin a placed component or assembly in place. import: replace the model with an exported one. clear: forget every part, level and axis, leaving the blocks." },
+        "action": { "enum": ["remove", "update", "import", "clear"], "description": "remove: take parts (and any nested children) out of the scene and model. update: re-parameterize, move, rotate, mirror or re-skin a placed component or assembly in place, or patch the arguments of a primitive step in place. import: replace the model with an exported one. clear: forget every part, level and axis, leaving the blocks." },
         "parts": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "remove: the ids of the parts, components or assemblies to take out." },
-        "part": { "type": "string", "description": "update: id of the placed component or assembly instance to update." },
-        "params": { "type": "object", "description": "update: parameter overrides merged with the instance's current params." },
-        "at": { "$ref": "#/$defs/cell", "description": "update: new world origin [x, y, z]." },
-        "facing": { "enum": ["north", "east", "south", "west"], "description": "update: new world facing." },
+        "part": { "type": "string", "description": "update: id of the part to update: a placed component, assembly or primitive." },
+        "params": { "type": "object", "description": "update: parameter overrides merged with the instance's current params. Components and assemblies only." },
+        "args": { "type": "object", "description": "update: the step arguments to change, as the primitive step declares them, for instance { facing: \"north\" } or { material: \"stone\" }. The arguments left out keep the ones the part was built with. Primitives only." },
+        "at": { "$ref": "#/$defs/cell", "description": "update: new world origin [x, y, z]. For a component or assembly its placement; for a primitive the at argument of its step, when it has one." },
+        "facing": { "enum": ["north", "east", "south", "west"], "description": "update: new world facing. For a component or assembly its placement; for a primitive the facing argument of its step, when it has one." },
         "rotation": { "enum": [-270, -180, -90, 0, 90, 180, 270], "description": "update: new CW Y rotation in degrees." },
         "mirror": { "enum": ["none", "x", "z"], "description": "update: new mirror axis." },
         "material_map": { "anyOf": [{ "type": "object", "additionalProperties": { "type": "string" } }, { "type": "null" }], "description": "update: replacement material_map, or null to clear material overrides." },

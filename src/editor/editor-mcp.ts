@@ -18,7 +18,7 @@ import {
 import { BUILTIN_ASSETS } from '../bim/library/builtins.ts';
 import { BimModel, modelOf, restoreModel, serializeModel } from '../bim/model.ts';
 import type { ArchitecturalAsset, AssetFormat, AssetKind, AssetSource, AssetTier, Facing, MirrorMode, Model, Part } from '../bim/types.ts';
-import { planPartUpdate, planProcedure } from '../bim/procedure.ts';
+import { planPartUpdate, planPrimitiveUpdate, planProcedure } from '../bim/procedure.ts';
 import { clearSitePlan, replaceSitePlan, sitePlanOf } from '../bim/site-plan.ts';
 import { random } from '../bim/math.ts';
 import { OPS, catalog as stepCatalog, hierarchy as buildHierarchy, section as buildSection, sections as buildSections } from '../bim/ops/index.ts';
@@ -136,6 +136,26 @@ function placementState(catalog: BlockCatalog, input: unknown, label: string) {
   const state = stateOf(input);
   if (catalog.blocks?.has(state.name)) validateStateProperties(state, catalog.stateProperties(state.name), label);
   return catalog.state(state);
+}
+
+/**
+ * The step arguments a primitive part is re-planned with: the arguments given
+ * in `args`, with `at` and `facing` taken as the ones of the step itself.
+ */
+function primitiveArgs(args: McpArgs, part: Part): Record<string, unknown> {
+  for (const key of ['params', 'rotation', 'mirror', 'material_map']) {
+    if (args[key] !== undefined) {
+      throw new Error(`Part "${part.id}" is a primitive (${part.op}); ${key} does not apply to it. Patch its step arguments with args, or update the component that holds it.`);
+    }
+  }
+  const patch: Record<string, unknown> = {};
+  if (args.args !== undefined) {
+    if (!args.args || typeof args.args !== 'object' || Array.isArray(args.args)) throw new Error('args must be an object of the step arguments to change.');
+    Object.assign(patch, args.args);
+  }
+  if (args.at !== undefined) patch.at = args.at;
+  if (args.facing !== undefined) patch.facing = args.facing;
+  return patch;
 }
 
 function snapshotInfo({ id, message, date, parents, merge }: VersionSnapshot) {
@@ -721,30 +741,39 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
         return { parts: partIds(imported), levels: [...imported.levels.keys()], axes: [...imported.axes.keys()] };
       }
       if (action === 'update') {
-        if (typeof args.part !== 'string' || !args.part) throw new Error('update needs part, the id of a placed component or assembly.');
-        const dryRun = Boolean(args.dry_run);
+        if (typeof args.part !== 'string' || !args.part) throw new Error('update needs part, the id of the part to update.');
         if (args.dry_run !== undefined && typeof args.dry_run !== 'boolean') throw new Error('dry_run must be a boolean.');
+        const dryRun = Boolean(args.dry_run);
+        const model = modelOf(scene);
+        const part = model.parts.get(args.part);
+        const primitive = part !== undefined && part.tier !== 'component' && part.tier !== 'assembly';
+        if (!primitive && part && args.args !== undefined) {
+          throw new Error(`Part "${part.id}" is a ${part.tier}; its parameters are changed with params, not with step arguments.`);
+        }
         const workingModel = dryRun ? model : model.copy();
-        const plan = planPartUpdate(
-          args.part,
-          {
-            params: args.params,
-            at: args.at,
-            facing: args.facing as Facing | undefined,
-            rotation: args.rotation as 0 | 90 | 180 | 270 | undefined,
-            mirror: args.mirror as MirrorMode | undefined,
-            material_map: args.material_map,
-          },
-          {
-            model: workingModel,
-            scene,
-            catalog: editor.catalog(),
-            limits: { steps: buildSteps, blocks: buildBlocks },
-            dryRun,
-            sitePlan: sitePlanOf(scene),
-            assets: assetRegistryFor(scene),
-          },
-        );
+        const options = {
+          model: workingModel,
+          scene,
+          catalog: editor.catalog(),
+          limits: { steps: buildSteps, blocks: buildBlocks },
+          dryRun,
+          sitePlan: sitePlanOf(scene),
+          assets: assetRegistryFor(scene),
+        };
+        const plan = primitive && part
+          ? planPrimitiveUpdate(args.part, { args: primitiveArgs(args, part) }, options)
+          : planPartUpdate(
+            args.part,
+            {
+              params: args.params,
+              at: args.at,
+              facing: args.facing as Facing | undefined,
+              rotation: args.rotation as 0 | 90 | 180 | 270 | undefined,
+              mirror: args.mirror as MirrorMode | undefined,
+              material_map: args.material_map,
+            },
+            options,
+          );
         if (dryRun) return { ...plan.summary(), blockCount: scene.blocks.size };
         const catalog = editor.catalog();
         plan.commit();

@@ -20,6 +20,7 @@ export interface PartInput {
   transform?: AssetTransform;
   params?: Record<string, unknown>;
   materialMap?: Record<string, string>;
+  seed?: number;
   input: unknown;
   variables: Variables;
   box: Box | null;
@@ -56,7 +57,7 @@ export function anchorValue(anchors: Anchors | undefined, name: string): AnchorV
  * A part from what one step planned. `entries` are [x, y, z, state] for every
  * cell it wrote; `refs` are further anchors the step has for later steps.
  */
-export function partOf({ id, op, tier, assetId, parent, children, transform, params, materialMap, input, variables, box, entries, refs = {} }: PartInput): Part {
+export function partOf({ id, op, tier, assetId, parent, children, transform, params, materialMap, seed, input, variables, box, entries, refs = {} }: PartInput): Part {
   const palette: (BlockState | null)[] = [];
   const codes = new Map<string, number>();
   const stateCodes = new Map<BlockState | null, number>();
@@ -94,13 +95,14 @@ export function partOf({ id, op, tier, assetId, parent, children, transform, par
     ...(transform ? { transform } : {}),
     ...(params ? { params } : {}),
     ...(materialMap ? { materialMap } : {}),
+    ...(seed !== undefined ? { seed } : {}),
     input, variables, palette, cells, indices, at, refs,
     box: effectiveBox,
     anchors: effectiveBox ? { ...anchorsOf(effectiveBox), ...refs } : { ...refs },
   };
 }
 
-export function partFromCells({ id, op, tier, assetId, parent, children, transform, params, materialMap, input, variables, box, cellMap, resolveState, refs = {} }: Omit<PartInput, 'entries'> & {
+export function partFromCells({ id, op, tier, assetId, parent, children, transform, params, materialMap, seed, input, variables, box, cellMap, resolveState, refs = {} }: Omit<PartInput, 'entries'> & {
   cellMap: Map<string, BlockState | null>;
   resolveState: (key: string, own: BlockState | null) => BlockState | null;
 }): Part {
@@ -145,10 +147,63 @@ export function partFromCells({ id, op, tier, assetId, parent, children, transfo
     ...(transform ? { transform } : {}),
     ...(params ? { params } : {}),
     ...(materialMap ? { materialMap } : {}),
+    ...(seed !== undefined ? { seed } : {}),
     input, variables, palette, cells, indices, at, refs,
     box: effectiveBox,
     anchors: effectiveBox ? { ...anchorsOf(effectiveBox), ...refs } : { ...refs },
   };
+}
+
+/**
+ * The box a part covers: the cells it owns, and the parts it holds. A part that
+ * was moved or resized leaves the parts above it measuring something else, so
+ * their boxes are worked out again from what they hold now.
+ */
+function boxOfPart(part: Part, model: Model): Box | null {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  let any = false;
+  for (const key of part.at.keys()) {
+    const first = key.indexOf(',');
+    const second = key.indexOf(',', first + 1);
+    const x = Number(key.slice(0, first));
+    const y = Number(key.slice(first + 1, second));
+    const z = Number(key.slice(second + 1));
+    if (x < min[0]) min[0] = x;
+    if (y < min[1]) min[1] = y;
+    if (z < min[2]) min[2] = z;
+    if (x > max[0]) max[0] = x;
+    if (y > max[1]) max[1] = y;
+    if (z > max[2]) max[2] = z;
+    any = true;
+  }
+  for (const childId of part.children ?? []) {
+    const child = model.parts.get(childId);
+    if (!child?.box) continue;
+    for (let axis = 0; axis < 3; axis++) {
+      if (child.box.min[axis] < min[axis]) min[axis] = child.box.min[axis];
+      if (child.box.max[axis] > max[axis]) max[axis] = child.box.max[axis];
+    }
+    any = true;
+  }
+  if (!any) return null;
+  return { min, max, size: min.map((value, axis) => max[axis] - value + 1) };
+}
+
+/** Brings the box and the anchors of the parts that hold a part back in line with it. */
+export function refreshAncestorBoxes(model: Model, id: string): void {
+  let current: Part | undefined = model.parts.get(id);
+  while (current?.parent) {
+    const parent = model.parts.get(current.parent);
+    if (!parent) return;
+    const box = boxOfPart(parent, model);
+    model.parts.set(parent.id, {
+      ...parent,
+      box,
+      anchors: box ? { ...anchorsOf(box), ...parent.refs } : { ...parent.refs },
+    });
+    current = parent;
+  }
 }
 
 /** How much of a part still stands as it was built. */
@@ -425,6 +480,7 @@ export function serializeModel(model: Model) {
       ...(part.transform ? { transform: part.transform } : {}),
       ...(part.params ? { params: part.params } : {}),
       ...(part.materialMap ? { materialMap: part.materialMap } : {}),
+      ...(part.seed !== undefined ? { seed: part.seed } : {}),
       input: part.input, variables: part.variables, box: part.box, refs: part.refs,
       palette: part.palette, cells: Array.from(part.cells), indices: Array.from(part.indices),
     })),
@@ -450,6 +506,7 @@ export function restoreModel<T extends Model>(model: T, data: unknown) {
     if (saved.assetId !== undefined && typeof saved.assetId !== 'string') fail();
     if (saved.parent !== undefined && typeof saved.parent !== 'string') fail();
     if (saved.children !== undefined && (!Array.isArray(saved.children) || saved.children.some((c: unknown) => typeof c !== 'string'))) fail();
+    if (saved.seed !== undefined && !Number.isInteger(saved.seed)) fail();
     const palette: (BlockState | null)[] = [];
     const codes = new Map<string, number>();
     const cells = Int32Array.from(saved.cells);
@@ -474,6 +531,7 @@ export function restoreModel<T extends Model>(model: T, data: unknown) {
       ...(saved.transform ? { transform: saved.transform } : {}),
       ...(saved.params ? { params: saved.params } : {}),
       ...(saved.materialMap ? { materialMap: saved.materialMap } : {}),
+      ...(saved.seed !== undefined ? { seed: saved.seed } : {}),
       input: saved.input, variables: saved.variables,
       box, refs, palette, cells, indices, at,
       anchors: box ? { ...anchorsOf(box), ...refs } : { ...refs },
