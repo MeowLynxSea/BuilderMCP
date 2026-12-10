@@ -66,8 +66,22 @@ const nonSupporting = /^minecraft:(?:water|lava|bubble_column|powder_snow|short_
 export const isGroundSupport = (state: BlockState | null | undefined): boolean => !!state && !isAir(state.name) && !nonSupporting.test(state.name);
 const horizontal = ['north', 'east', 'south', 'west'];
 
+/** 新建工程的默认名称；项目名仍是这个默认值时视为「未配置名称」。 */
+export const DEFAULT_PROJECT_NAME = '未命名建筑';
+
+/**
+ * 导出文件名基准：项目没有配置名称时沿用已保存的 .builder 文件名，
+ * 保证导出的结构文件与工程文件同名。
+ */
+export function exportBaseName(name: string, savedBuilderName?: string | null): string {
+  const trimmed = name.trim();
+  if (trimmed && trimmed !== DEFAULT_PROJECT_NAME) return trimmed;
+  const base = (savedBuilderName ?? '').trim();
+  return base || trimmed || DEFAULT_PROJECT_NAME;
+}
+
 export function emptyProject(dataVersion = DEFAULT_DATA_VERSION, seed: number | bigint | string = randomWorldSeed()): Project {
-  return { version: 1, name: '未命名建筑', dataVersion, seed: parseWorldSeed(seed), blocks: [] };
+  return { version: 1, name: DEFAULT_PROJECT_NAME, dataVersion, seed: parseWorldSeed(seed), blocks: [] };
 }
 
 export function point(value: unknown, label = '坐标'): Position {

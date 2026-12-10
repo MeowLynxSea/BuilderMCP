@@ -181,7 +181,7 @@ export async function writeFile(bytes: Uint8Array, path: string) {
   return path;
 }
 
-export async function saveNativeProject(scene: BuildScene, path: string | null, overwrite = true) {
+export async function saveNativeProject(scene: BuildScene, path: string | null, overwrite = true, fileName?: string) {
   if (desktop) {
     const iter = encodeNativeProject(scene);
     const first = iter.next();
@@ -213,7 +213,7 @@ export async function saveNativeProject(scene: BuildScene, path: string | null, 
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   for (const chunk of encodeNativeProject(scene)) { chunks.push(chunk); bytes += chunk.byteLength; }
-  const savedPath = downloadFile(new Blob(chunks as Uint8Array<ArrayBuffer>[]), safeFilename(scene.name), NATIVE_PROJECT_FORMAT);
+  const savedPath = downloadFile(new Blob(chunks as Uint8Array<ArrayBuffer>[]), safeFilename(fileName ?? scene.name), NATIVE_PROJECT_FORMAT);
   return { path: savedPath, format: NATIVE_PROJECT_FORMAT, bytes };
 }
 
@@ -246,7 +246,7 @@ export async function readProjectFile(path: string, clipboard?: Clipboard, block
   return { path, format, scene } satisfies OpenedProject;
 }
 
-export async function saveStructureFile(scene: BuildScene, path: string | null, format: string, overwrite: boolean, { preserveOrigin = true }: { preserveOrigin?: boolean } = {}) {
+export async function saveStructureFile(scene: BuildScene, path: string | null, format: string, overwrite: boolean, { preserveOrigin = true, fileName }: { preserveOrigin?: boolean; fileName?: string } = {}) {
   const project = { version: 1 as const, name: scene.name, dataVersion: scene.dataVersion, seed: scene.seed, blocks: scene.blocks };
   if (desktop && format !== 'litematic') {
     return saveBinary<SavedStructure>('save_structure_file', packStructure(project), { path, format, overwrite, preserveOrigin });
@@ -261,7 +261,7 @@ export async function saveStructureFile(scene: BuildScene, path: string | null, 
     ? encodeLitematic(project, options)
     : encodeStructure(project, format, options);
   if (desktop) return saveBinary<SavedStructure>('save_structure_file', bytes, { path, format, overwrite, preserveOrigin, encoded: true });
-  const name = safeFilename(scene.name);
+  const name = safeFilename(fileName ?? scene.name);
   return { path: downloadFile(bytes, name, format), format, bytes: bytes.length };
 }
 

@@ -27,7 +27,7 @@ import { dataVersionFor, minecraftVersionFor } from '../core/minecraft-versions.
 import { ModelPreview } from '../rendering/model-preview.ts';
 import { BlockCatalog, loadArchive } from '../packs/resource-pack.ts';
 import type { ResourcePack } from '../packs/resource-pack.ts';
-import { BuildScene, boundsOf, cellKey, DEFAULT_BLOCK_LIMIT, emptyProject, MAX_COORDINATE, samePoint, sameState } from '../core/scene.ts';
+import { BuildScene, boundsOf, cellKey, DEFAULT_BLOCK_LIMIT, emptyProject, exportBaseName, MAX_COORDINATE, samePoint, sameState } from '../core/scene.ts';
 import { sitePlanOf } from '../bim/site-plan.ts';
 import type { SitePlan } from '../bim/site-plan.ts';
 import {
@@ -53,6 +53,8 @@ interface PopoverElement extends HTMLElement {
 interface ProjectFile {
   path: string | null;
   format: string;
+  /** File name without extension; kept in browser mode where there is no path. */
+  name?: string;
 }
 
 /** One project tab: its scene, the file it came from and what is still unsaved. */
@@ -591,7 +593,7 @@ function setProjection(projection: string) {
 
 async function saveViewportImage() {
   if (!viewport) throw new Error('三维视图不可用。');
-  const filename = `${safeFilename(build.name)}-透明渲染`;
+  const filename = `${safeFilename(projectExportName())}-透明渲染`;
   const { data } = await viewport.capture(1920, { transparent: true });
   if (await saveFile(decodeBase64(data), filename, 'png')) toast('已导出透明 PNG');
 }
@@ -1138,7 +1140,7 @@ async function readProjectTab(source: string | File, report: (name: string, stag
   await report(filename, `读取工程${position}`);
   const file = await (path === null ? readBrowserProjectFile(source as File, projectClipboard, appSettings.blockLimit) : readProjectFile(path, projectClipboard, appSettings.blockLimit));
   await report(filename, `载入方块${position}`);
-  return { scene: file.scene, file: { path: file.path, format: file.format }, placeholder: false,
+  return { scene: file.scene, file: { path: file.path, format: file.format, name: fileInfo(filename).name }, placeholder: false,
     savedRevision: file.scene.revision, savedVersionGeneration: file.scene.versions?.generation };
 }
 
@@ -1212,14 +1214,20 @@ function requireUnusedSavePath(path: string | null, project: ProjectTab) {
   if (owner && owner !== project) throw new Error('目标文件已经在另一个项目标签中打开。');
 }
 
-function writeStructure(scene: BuildScene, path: string | null, format: string, overwrite: boolean, { preserveOrigin = true }: { preserveOrigin?: boolean } = {}) {
+/** 导出文件名基准：项目没有配置名称时沿用已保存的 .builder 文件名。 */
+function projectExportName(project: ProjectTab = activeProject): string {
+  const saved = project.file?.format === 'builder' ? project.file.name : null;
+  return exportBaseName(project.scene.name, saved);
+}
+
+function writeStructure(scene: BuildScene, path: string | null, format: string, overwrite: boolean, { preserveOrigin = true, fileName }: { preserveOrigin?: boolean; fileName?: string } = {}) {
   return withFileProgress('正在导出结构', async report => {
-    const filename = path ? fileInfo(path).filename : `${safeFilename(scene.name)}.${format}`;
+    const filename = path ? fileInfo(path).filename : `${safeFilename(fileName ?? scene.name)}.${format}`;
     await report(filename, '编码并写入文件');
     if (!preserveOrigin && !scene.blocks.size) throw new Error('Place blocks in the scene before exporting.');
     const revision = scene.revision;
     const blockCount = scene.blocks.size;
-    const saved = await saveStructureFile(scene, path, format, overwrite, { preserveOrigin });
+    const saved = await saveStructureFile(scene, path, format, overwrite, { preserveOrigin, fileName });
     return { saved, revision, blockCount };
   });
 }
@@ -1227,12 +1235,15 @@ function writeStructure(scene: BuildScene, path: string | null, format: string, 
 function writeProject(project: ProjectTab, path: string | null, overwrite: boolean) {
   return withFileProgress('正在保存项目', async report => {
     const { scene } = project;
-    await report(path ? fileInfo(path).filename : `${safeFilename(scene.name)}.builder`, '编码并写入文件');
+    const fileName = projectExportName(project);
+    await report(path ? fileInfo(path).filename : `${safeFilename(fileName)}.builder`, '编码并写入文件');
     const revision = scene.revision;
     const versionGeneration = scene.versions?.generation;
     const blockCount = scene.blocks.size;
-    const saved = await saveNativeProject(scene, path, overwrite);
-    project.file = { path: desktop ? saved.path : null, format: saved.format };
+    const saved = await saveNativeProject(scene, path, overwrite, fileName);
+    // 桌面端由 MCP 自动生成的文件名带随机后缀，不作为命名基准。
+    const savedName = path ? fileInfo(path).name : desktop ? undefined : fileInfo(saved.path).name;
+    project.file = { path: desktop ? saved.path : null, format: saved.format, name: savedName };
     project.savedRevision = revision;
     project.savedVersionGeneration = versionGeneration;
     if (project === activeProject) updateScene();
@@ -1271,6 +1282,7 @@ async function saveCurrentProject(project: ProjectTab = activeProject) {
 /** 另存为：另存一份 .builder 副本，不改变当前打开项目的位置与保存状态。 */
 async function saveCurrentProjectAs(project: ProjectTab = activeProject) {
   headerMenus.close();
+  // 副本另起文件名，避免默认落回当前工程文件。
   const path = desktop ? await chooseProjectSavePath(project.scene.name, 'builder') : null;
   if (desktop && !path) return null;
   requireUnusedSavePath(path, project);
@@ -1284,10 +1296,11 @@ async function saveCurrentProjectAs(project: ProjectTab = activeProject) {
 function exportCurrentStructure(format: string) {
   return projectAction(async () => {
     headerMenus.close();
-    const path = desktop ? await chooseStructureSavePath(build.name, format) : null;
+    const fileName = projectExportName();
+    const path = desktop ? await chooseStructureSavePath(fileName, format) : null;
     if (desktop && !path) return;
     requireUnusedSavePath(path, activeProject);
-    await writeStructure(build, path, format, true);
+    await writeStructure(build, path, format, true, { fileName });
     toast('已导出 .' + format);
   });
 }
@@ -1307,7 +1320,7 @@ function saveMcpProject({ path, format, overwrite }: { path?: string; format?: s
     const replace = overwrite ?? (path === undefined && Boolean(target));
     requireUnusedSavePath(target, activeProject);
     if (selectedFormat === 'builder') return writeProject(activeProject, target, replace);
-    const { saved, blockCount } = await writeStructure(build, path ?? null, selectedFormat, overwrite ?? false);
+    const { saved, blockCount } = await writeStructure(build, path ?? null, selectedFormat, overwrite ?? false, { fileName: projectExportName() });
     return { ...saved, blockCount };
   });
 }
@@ -2328,7 +2341,7 @@ if (desktop) {
       openProject: openMcpProject,
       saveProject: saveMcpProject,
       exportStructure: (scene, format) => projectAction(async () => {
-        const { saved } = await writeStructure(scene, null, format, false, { preserveOrigin: false });
+        const { saved } = await writeStructure(scene, null, format, false, { preserveOrigin: false, fileName: scene === build ? projectExportName() : scene.name });
         return saved;
       }),
       cameraInfo: () => viewport?.cameraInfo() ?? null,
