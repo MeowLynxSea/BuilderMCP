@@ -4,15 +4,15 @@ export const CHUNK_SIZE = 16;
 const CAPACITY = CHUNK_SIZE ** 3;
 export const chunkIndex = (n: number) => n >> 4;
 export const chunkKey = (x: number, y: number, z: number) => `${x >> 4},${y >> 4},${z >> 4}`;
-const localIndex = (x: number, y: number, z: number) => (x & 15) + ((z & 15) << 4) + ((y & 15) << 8);
+export const localIndex = (x: number, y: number, z: number) => (x & 15) + ((z & 15) << 4) + ((y & 15) << 8);
 export const chunkOrigin = (key: string) => {
   const first = key.indexOf(',');
   const second = key.indexOf(',', first + 1);
   return [Number(key.slice(0, first)) * CHUNK_SIZE, Number(key.slice(first + 1, second)) * CHUNK_SIZE, Number(key.slice(second + 1)) * CHUNK_SIZE];
 };
-const coordinates = (index: number, origin: number[]) => [origin[0] + (index & 15), origin[1] + (index >> 8), origin[2] + ((index >> 4) & 15)];
+export const coordinates = (index: number, origin: number[]) => [origin[0] + (index & 15), origin[1] + (index >> 8), origin[2] + ((index >> 4) & 15)];
 
-function parseTriple(key: string): [number, number, number] {
+export function parseTriple(key: string): [number, number, number] {
   const first = key.indexOf(',');
   const second = key.indexOf(',', first + 1);
   return [Number(key.slice(0, first)), Number(key.slice(first + 1, second)), Number(key.slice(second + 1))];

@@ -376,6 +376,7 @@ export function captureVoxelAsset(scene: BuildScene, options: CaptureVoxelOption
   }
   let blocks: Block[] = [];
   if (options.source === 'selection') {
+    checkCaptureSize(scene.selection.size);
     blocks = scene.selected;
     if (!blocks.length) throw new Error('Select blocks before capturing a selection asset.');
   } else if (options.source === 'box') {
@@ -446,6 +447,12 @@ export function voxelAssetFromProject(project: Project, options: {
   });
 }
 
+function checkCaptureSize(count: number) {
+  if (count > MAX_ASSET_VOXELS) {
+    throw new Error(`Captured asset has ${count.toLocaleString()} blocks, exceeding the limit of ${MAX_ASSET_VOXELS.toLocaleString()}.`);
+  }
+}
+
 function buildVoxelAssetFromBlocks(blocks: Block[], options: {
   id: string;
   name?: string;
@@ -457,9 +464,7 @@ function buildVoxelAssetFromBlocks(blocks: Block[], options: {
   origin?: unknown;
   anchors?: Record<string, unknown>;
 }): ArchitecturalAsset {
-  if (blocks.length > MAX_ASSET_VOXELS) {
-    throw new Error(`Captured asset has ${blocks.length.toLocaleString()} blocks, exceeding the limit of ${MAX_ASSET_VOXELS.toLocaleString()}.`);
-  }
+  checkCaptureSize(blocks.length);
   const bounds = boundsOf(blocks);
   if (!bounds) throw new Error('Cannot capture an empty block set.');
 

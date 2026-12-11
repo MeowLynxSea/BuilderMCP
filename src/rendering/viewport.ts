@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { boxBetween, boundsOf, cellKey, MAX_COORDINATE } from '../core/scene.ts';
+import { boxBetween, cellKey, MAX_COORDINATE } from '../core/scene.ts';
 import type { Block, BlockState, Box, BuildScene, SceneChange } from '../core/scene.ts';
 import { BlockSection, BlockStore, CHUNK_SIZE, chunkIndex, chunkOrigin } from '../core/block-store.ts';
 import { applyTexture, buildGeometry, connectedModelFaces, faceMaterial, faceNeighbors, materialKey, modelOcclusion, tintFor } from './model-geometry.ts';
@@ -1746,7 +1746,7 @@ export class Viewport {
   }
 
   updateSelection() {
-    showBox(this.selectionOutline, this.replaying ? null : boundsOf(this.build.selected));
+    showBox(this.selectionOutline, this.replaying ? null : this.build.selectionSummary.bounds);
     this.invalidate();
   }
 

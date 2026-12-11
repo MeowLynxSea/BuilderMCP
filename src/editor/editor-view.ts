@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { DEFAULT_LOCALE } from '../packs/locales.ts';
 import { DEFAULT_BLOCK_LIMIT } from '../core/scene.ts';
-import type { Block, BlockState, Box, BuildScene, Position } from '../core/scene.ts';
+import type { BlockEntity, BlockState, Box, BuildScene, Position } from '../core/scene.ts';
 import type { BlockEntry } from '../core/blocks.ts';
 import type { ArchitecturalAsset, AssetSource, AssetTier, AssetTransform } from '../bim/types.ts';
 import type { BlockCatalog, ResourcePack } from '../packs/resource-pack.ts';
@@ -181,7 +181,9 @@ export interface SelectionProperty {
 
 /** The selection inspector. */
 export interface SelectionView {
-  selected: Block[];
+  count: number;
+  state?: BlockState;
+  entity?: BlockEntity;
   properties: SelectionProperty[];
   catalog: BlockCatalog;
   preview: ModelPreview;
@@ -329,7 +331,7 @@ export const sceneView = viewState<SceneView>({
   count: 0, blockLimit: DEFAULT_BLOCK_LIMIT, bounds: null, version: '—', edition: 'Minecraft Java',
   canUndo: false, canRedo: false, hasClipboard: false, selectionCount: 0, selectionBounds: null,
 });
-export const selectionView = viewState<SelectionView>({ selected: [], properties: [] });
+export const selectionView = viewState<SelectionView>({ count: 0, properties: [] });
 export const entityView = viewState<EntityView>({ revision: 0 });
 export const entityOptionsView = viewState<EntityOptionsView>({ patterns: [], lootTables: [] });
 export const viewportView = viewState<ViewportView>({ tool: 'select', hasBrush: false, projection: 'perspective', grid: true, hasSitePlan: false, sitePlan: false, section: false, ready: false, error: '' });

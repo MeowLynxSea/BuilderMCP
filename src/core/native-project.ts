@@ -6,8 +6,9 @@ import { anchorsOf, BimModel, restoreModel } from '../bim/model.ts';
 import type { ArchitecturalAsset, AssetTier, AssetTransform, Axis, Level, Part, Refs, Variables } from '../bim/types.ts';
 import { parseSitePlan } from '../bim/site-plan.ts';
 import { blockEntityOf } from './block-entities.ts';
-import { BlockSection, CHUNK_SIZE, chunkKey, chunkOrigin } from './block-store.ts';
+import { BlockSection, CHUNK_SIZE, chunkKey, chunkOrigin, coordinates } from './block-store.ts';
 import type { BlockStore } from './block-store.ts';
+import { BlockSelection } from './block-selection.ts';
 import { BuildScene, cellKey, isAir, MAX_COORDINATE, point, projectMetadata, stateKey, stateOf } from './scene.ts';
 import type { Block, BlockState, Clipboard, HistoryEntry, SceneDesign } from './scene.ts';
 import { ProjectVersions, versionLabel } from './project-versions.ts';
@@ -17,6 +18,7 @@ export const NATIVE_PROJECT_FORMAT = 'builder';
 const MAGIC = 'buildermcp.project';
 const BINARY_MAGIC = [0x42, 0x4d, 0x43, 0x50] as const; // "BMCP"
 const BINARY_VERSION = 5;
+const COMPACT_SELECTION_VERSION = 6;
 const BINARY_HEADER_SIZE = 8;
 const FLAG_VERSIONED = 1;
 
@@ -56,6 +58,11 @@ const textDecoder = new TextDecoder('utf-8', { fatal: true });
 
 type Base64Bytes = Uint8Array & { toBase64?: () => string };
 const base64Bytes = Uint8Array as typeof Uint8Array & { fromBase64?: (value: string) => Uint8Array };
+
+function hasCompactSelection(selection: BlockSelection): boolean {
+  // Keep small selections readable by v5 editors.
+  return Boolean(selection.sections) && selection.size > SECTION_CELLS;
+}
 
 function parseChunkCoords(key: string): [number, number, number] {
   const first = key.indexOf(',');
@@ -639,7 +646,9 @@ export function* encodeNativeProject(scene: BuildScene): Generator<Uint8Array> {
   header[2] = BINARY_MAGIC[2];
   header[3] = BINARY_MAGIC[3];
   header[4] = 0;
-  header[5] = BINARY_VERSION;
+  header[5] = hasCompactSelection(scene.selection) || [scene.history, scene.future].some(stack =>
+    stack.some(entry => hasCompactSelection(entry.beforeSelection) || hasCompactSelection(entry.afterSelection)))
+    ? COMPACT_SELECTION_VERSION : BINARY_VERSION;
   header[6] = repo ? FLAG_VERSIONED : 0;
   header[7] = 0;
   yield* writer.writeRaw(header);
@@ -650,7 +659,7 @@ export function* encodeNativeProject(scene: BuildScene): Generator<Uint8Array> {
     seed: scene.seed,
     revision: scene.revision,
     lastRevision: scene.lastRevision,
-    selection: [...scene.selection],
+    selection: encodeSelection(scene.selection),
     palette: sharedPalette,
   });
 
@@ -774,8 +783,8 @@ export function* encodeNativeProject(scene: BuildScene): Generator<Uint8Array> {
       const metaBytes = textEncoder.encode(JSON.stringify({
         ...entry,
         updates: [...updates],
-        beforeSelection: [...beforeSelection],
-        afterSelection: [...afterSelection],
+        beforeSelection: encodeSelection(beforeSelection),
+        afterSelection: encodeSelection(afterSelection),
         design: design && [designs.get(design.before), designs.get(design.after)],
         hasSections: sections !== undefined,
       }));
@@ -856,10 +865,59 @@ function blockOf(value: Block) {
   return blockEntity ? { pos, state, blockEntity } : { pos, state };
 }
 
-function selectionOf(value: unknown) {
-  if (!Array.isArray(value)) invalid();
-  for (const key of value) keyPoint(key);
-  return new Set<string>(value);
+function encodeSelection(selection: BlockSelection) {
+  if (!hasCompactSelection(selection)) return [...selection];
+  return { sections: Array.from(selection.sections!, ([key, section]) => {
+    if (section.size === SECTION_CELLS) return [key, null];
+    if (section.cuboid) return [key, [...section.cuboid.start, ...section.cuboid.end]];
+    const mask = new Uint8Array(SECTION_CELLS / 8) as Base64Bytes;
+    for (const index of section.indices()) mask[index >> 3] |= 1 << (index & 7);
+    return [key, mask.toBase64?.() ?? btoa(String.fromCharCode(...mask))];
+  }) };
+}
+
+function selectionOf(value: unknown, compact = false) {
+  if (Array.isArray(value)) {
+    for (const key of value) keyPoint(key);
+    return new BlockSelection(value);
+  }
+  if (!compact || !value || typeof value !== 'object' || !('sections' in value) || !Array.isArray(value.sections)) invalid();
+  const sections = new Map<string, BlockSection>();
+  for (const row of value.sections) {
+    if (!Array.isArray(row) || row.length !== 2) invalid();
+    const [key, mask] = row;
+    const origin = keyPoint(key, CHUNK_SIZE);
+    if (sections.has(key)) invalid();
+    let section: BlockSection;
+    if (mask === null) {
+      point(origin.map(n => n + CHUNK_SIZE - 1));
+      section = new BlockSection(1);
+    } else if (Array.isArray(mask) && mask.length === 6) {
+      const min = origin.map((n, axis) => n + integer(mask[axis], 0, CHUNK_SIZE - 1));
+      const max = origin.map((n, axis) => n + integer(mask[axis + 3], min[axis] - n + 1, CHUNK_SIZE));
+      point(max.map(n => n - 1));
+      section = BlockSection.box(1, min, max);
+    } else {
+      if (typeof mask !== 'string' || mask.length !== Math.ceil(SECTION_CELLS / 24) * 4) invalid();
+      let raw: string;
+      try { raw = atob(mask); } catch { invalid(); }
+      if (raw.length !== SECTION_CELLS / 8) invalid();
+      const edge = origin.some(n => n + CHUNK_SIZE - 1 > MAX_COORDINATE);
+      section = new BlockSection();
+      for (let byte = 0; byte < raw.length; byte++) {
+        const bits = raw.charCodeAt(byte);
+        if (!bits) continue;
+        for (let bit = 0; bit < 8; bit++) if (bits & (1 << bit)) {
+          const index = byte * 8 + bit;
+          if (edge) point(coordinates(index, origin));
+          section.set(index, 1);
+        }
+      }
+      if (!section.size) invalid();
+    }
+    sections.set(key, section);
+  }
+  return new BlockSelection(undefined, sections);
 }
 
 function validateHistoryEntry(
@@ -867,6 +925,7 @@ function validateHistoryEntry(
   scene: BuildScene,
   designAt: (index: unknown) => SceneDesign,
   metadata: (value: { name?: unknown; dataVersion?: unknown; seed?: unknown }) => { name: string; dataVersion: number; seed: string },
+  compact = false,
 ): HistoryEntry {
   if (!Array.isArray(row.updates)) invalid();
   const updates = new Map<string, Block | null>();
@@ -882,8 +941,8 @@ function validateHistoryEntry(
     afterRevision: integer(row.afterRevision, 1, scene.lastRevision),
     beforeCount: integer(row.beforeCount),
     afterCount: integer(row.afterCount),
-    beforeSelection: selectionOf(row.beforeSelection),
-    afterSelection: selectionOf(row.afterSelection),
+    beforeSelection: selectionOf(row.beforeSelection, compact),
+    afterSelection: selectionOf(row.afterSelection, compact),
   };
   if (row.metadata !== undefined) {
     const meta = row.metadata as { before?: { name?: unknown; dataVersion?: unknown; seed?: unknown }; after?: { name?: unknown; dataVersion?: unknown; seed?: unknown } };
@@ -936,7 +995,7 @@ function validateSnapshot(
 
 function finalizeScene(scene: BuildScene, designAt: (index: unknown) => SceneDesign) {
   scene.design = designAt(0);
-  for (const key of scene.selection) if (!scene.blocks.has(key)) invalid();
+  if (scene.selection.retain(scene.blocks).size !== scene.selection.size) invalid();
   for (const side of ['before', 'after'] as const) {
     let revision = scene.revision;
     let count = scene.blocks.size;
@@ -952,7 +1011,7 @@ function finalizeScene(scene: BuildScene, designAt: (index: unknown) => SceneDes
   return scene;
 }
 
-// --- Binary v5 decoder ---
+// --- Binary decoder ---
 
 class ByteStreamReader {
   #iter: AsyncIterator<Uint8Array>;
@@ -1232,7 +1291,8 @@ async function decodeBinaryNativeProject(
   if (hdr[0] !== BINARY_MAGIC[0] || hdr[1] !== BINARY_MAGIC[1] || hdr[2] !== BINARY_MAGIC[2] || hdr[3] !== BINARY_MAGIC[3] || hdr[4] !== 0) {
     invalid();
   }
-  if (hdr[5] !== BINARY_VERSION) throw new Error('工程文件版本不受支持。');
+  const compactSelection = hdr[5] === COMPACT_SELECTION_VERSION;
+  if (hdr[5] !== BINARY_VERSION && !compactSelection) throw new Error('工程文件版本不受支持。');
   if (hdr[7] !== 0 || (hdr[6] & ~FLAG_VERSIONED) !== 0) invalid();
   const versioned = (hdr[6] & FLAG_VERSIONED) !== 0;
 
@@ -1280,7 +1340,7 @@ async function decodeBinaryNativeProject(
       scene = new BuildScene({ version: 1, ...metadata(row as { name?: unknown; dataVersion?: unknown; seed?: unknown }), blocks: [] }, clipboard, blockLimit);
       scene.lastRevision = integer(row.lastRevision, 1);
       scene.revision = integer(row.revision, 1, scene.lastRevision);
-      scene.selection = selectionOf(row.selection);
+      scene.selection = selectionOf(row.selection, compactSelection);
       if (!Array.isArray(row.palette)) invalid();
       for (const value of row.palette) {
         const state = stateOf(value);
@@ -1360,7 +1420,7 @@ async function decodeBinaryNativeProject(
       if (payload.byteLength < 4 + metaLen) invalid();
       let row: Record<string, unknown>;
       try { row = JSON.parse(textDecoder.decode(payload.subarray(4, 4 + metaLen))); } catch { invalid(); }
-      const entry = validateHistoryEntry(row, scene, designAt, metadata);
+      const entry = validateHistoryEntry(row, scene, designAt, metadata, compactSelection);
       let off = 4 + metaLen;
       if (row.hasSections) {
         if (entry.updates.size || entry.metadata || payload.byteLength < off + 4) invalid();

@@ -1,7 +1,93 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BlockSection } from '../src/core/block-store.ts';
+import { decodeNativeProject, encodeNativeProject } from '../src/core/native-project.ts';
 import { BuildScene, cellKey, DEFAULT_BLOCK_LIMIT, emptyProject, MAX_COORDINATE } from '../src/core/scene.ts';
+
+test('a nine-million-block box shares one summary and edits without expanding blocks', async () => {
+  const scene = new BuildScene(emptyProject());
+  const min = [-150, -32, -150];
+  const max = [149, 67, 149];
+  await scene.fillBox(min, max, 'oak_log[axis=y]');
+  scene.blocks.at = () => assert.fail('expanded a selected block');
+  let inspector, outline;
+  scene.onChange(() => { inspector = scene.selectionSummary; });
+  scene.onChange(() => { outline = scene.selectionSummary; });
+
+  assert.equal(scene.selectBox(max, min), 9_000_000);
+  assert.equal(inspector, outline);
+  assert.deepEqual(inspector.bounds, { min, max, size: [300, 100, 300] });
+  assert.equal(inspector.states.size, 1);
+  assert.equal(scene.selectCell(min, true), 8_999_999);
+  assert.equal(scene.selection.has(cellKey(min)), false);
+  assert.equal(scene.copySelection().count, 8_999_999);
+  assert.equal(await scene.updateSelectionStates(state => ({ ...state, properties: { axis: 'x' } })), 8_999_999);
+  assert.equal(inspector.states.values().next().value.properties.axis, 'x');
+
+  const reopened = await decodeNativeProject(encodeNativeProject(scene));
+  assert.equal(reopened.selectionSummary.count, 8_999_999);
+  assert.deepEqual(reopened.blocks.stateAt(...min).properties, { axis: 'y' });
+  assert.equal(reopened.selection.has(cellKey(min)), false);
+  assert.equal(await reopened.removeSelection(), 8_999_999);
+  assert.equal(reopened.blocks.size, 1);
+  assert.equal(reopened.selectionSummary.bounds, null);
+});
+
+test('a clipped box keeps holes, exact bounds and mixed states through edits and project history', async () => {
+  const scene = new BuildScene(emptyProject());
+  const first = [-19, 0, 1], second = [-18, 0, 2], outside = [-20, 0, 2];
+  await scene.setBlocks([
+    { pos: first, state: 'oak_log[axis=x]' },
+    { pos: second, state: 'oak_log[axis=z]' },
+    { pos: outside, state: 'stone' },
+  ]);
+  scene.selectBox([-19, -1, 0], [-17, 1, 2]);
+  assert.deepEqual(scene.selectionSummary.bounds, { min: first, max: second, size: [2, 1, 2] });
+  assert.deepEqual([...scene.selectionSummary.states].map(state => state.properties.axis), ['x', 'z']);
+  await scene.setBlocks([{ pos: first, state: null }]);
+  await scene.setBlocks([{ pos: first, state: 'dirt' }]);
+  assert.equal(scene.selectionSummary.single?.state.properties.axis, 'z');
+  const reopened = await decodeNativeProject(encodeNativeProject(scene));
+  assert.deepEqual([...reopened.selection], [cellKey(second)]);
+  assert.equal(await reopened.undo(), true);
+  assert.equal(await reopened.undo(), true);
+  assert.deepEqual([...reopened.selection].sort(), [cellKey(first), cellKey(second)].sort());
+  assert.equal(await reopened.redo(), true);
+  assert.deepEqual(reopened.selectionSummary.single?.pos, second);
+});
+
+test('a compact clipboard pastes a snapshot across projects and leaves holes untouched', async () => {
+  const clipboard = { selection: null };
+  const source = new BuildScene(emptyProject(), clipboard);
+  let destination = new BuildScene(emptyProject(), clipboard);
+  await source.fillBox([0, 0, 0], [31, 31, 31], 'oak_log[axis=y]');
+  source.selectAll();
+  source.selectCell([0, 0, 0], true);
+  source.copySelection();
+  await source.paintSelection('glass');
+  await destination.setBlocks([{ pos: [-7, 0, 10], state: 'stone' }]);
+
+  assert.equal(await destination.pasteSelection([-7, 0, 10]), 32_767);
+  assert.equal(destination.selectionSummary.count, 32_767);
+  assert.equal(destination.blocks.stateAt(-7, 0, 10).name, 'minecraft:stone');
+  assert.equal(destination.blocks.stateAt(-6, 0, 10).name, 'minecraft:oak_log');
+  assert.equal(await destination.pasteSelection([-7, 0, 10]), 0);
+  destination = await decodeNativeProject(encodeNativeProject(destination), clipboard);
+  assert.equal(await destination.undo(), true);
+  assert.equal(destination.blocks.size, 1);
+  assert.equal(destination.selection.size, 0);
+  assert.equal(await destination.redo(), true);
+  assert.equal(destination.selection.size, 32_767);
+  const original = destination.selectionSummary.bounds;
+  await assert.rejects(destination.transform({ origin: [-8, 0, 10] }), /与 .*处的方块重叠/);
+  assert.deepEqual(destination.selectionSummary.bounds, original);
+  assert.equal(await destination.transform({ origin: [40, 0, 10] }), 65_534);
+  assert.equal(destination.selectionSummary.count, 32_767);
+  assert.equal(destination.blocks.stateAt(40, 0, 10), undefined);
+  assert.equal(destination.blocks.stateAt(41, 0, 10).name, 'minecraft:oak_log');
+  assert.equal(await destination.undo(), true);
+  assert.deepEqual(destination.selectionSummary.bounds, original);
+});
 
 test('lowering the scene limit allows edits that do not increase the block count', async () => {
   const scene = new BuildScene(emptyProject());

@@ -2,9 +2,6 @@ import { useLayoutEffect, useRef, type RefObject } from 'react';
 import { BlockThumbnail } from './BlockPalette.tsx';
 import { Icon } from './Icon.tsx';
 import { selectionView, type SelectionProperty } from '../editor/editor-view.ts';
-import type { BlockEntry } from '../core/blocks.ts';
-import type { BlockState } from '../core/scene.ts';
-import type { BlockCatalog } from '../packs/resource-pack.ts';
 
 function PropertyField({ property }: { property: SelectionProperty }) {
   const { key, value, options } = property;
@@ -21,24 +18,20 @@ function PropertyField({ property }: { property: SelectionProperty }) {
 }
 
 export function SelectionProperties() {
-  const { selected, properties, catalog, preview } = selectionView.useValue();
-  const first = selected[0];
-  const name = first?.state.name;
-  const sameType = Boolean(name) && selected.every(({ state }) => state.name === name);
-  const multiple = selected.length > 1;
-  const state = (sameType && (multiple ? (catalog as BlockCatalog & { blocks: Map<string, BlockEntry> }).blocks.get(name)?.state ?? first.state : first.state)) as BlockState | null;
-  return <section className="inspector-section" id="selection-state" aria-labelledby="selection-state-title" hidden={!selected.length}>
+  const { count, state, entity, properties, catalog, preview } = selectionView.useValue();
+  const name = state?.name;
+  return <section className="inspector-section" id="selection-state" aria-labelledby="selection-state-title" hidden={!count}>
     <h3 id="selection-state-title" className="st-group-title"><Icon name="box" />选中方块</h3>
-    <div className="selected-block-card" id="selected-block-card" hidden={!sameType}>
+    <div className="selected-block-card" id="selected-block-card" hidden={!state}>
       <span className="selected-block-thumbnail" id="selected-block-thumbnail" aria-hidden="true">
-        {sameType && <BlockThumbnail preview={preview} catalog={catalog} state={state} inventory={multiple} entity={multiple ? undefined : first.blockEntity} />}
+        {state && <BlockThumbnail preview={preview} catalog={catalog} state={state} inventory={count > 1} entity={entity} />}
       </span>
-      <div><strong id="selected-block-name">{sameType ? catalog.label(name) : ''}</strong><code id="selected-block-id" title={sameType ? name : undefined}>{sameType ? name : ''}</code></div>
+      <div><strong id="selected-block-name">{name ? catalog.label(name) : ''}</strong><code id="selected-block-id" title={name}>{name}</code></div>
     </div>
-    <p className="property-empty" id="selected-block-mixed" hidden={!first || sameType}>已选中多种方块</p>
+    <p className="property-empty" id="selected-block-mixed" hidden={!count || Boolean(state)}>已选中多种方块</p>
     <div className="selection-state-fields" id="selection-state-fields">
       {properties.map(property => <PropertyField key={property.key + (property.options ? ':select' : ':input')} property={property} />)}
-      {!properties.length && selected.length > 0 && <p className="property-empty">{selected.length === 1 ? '无可调方块状态' : '选区没有共有的方块状态'}</p>}
+      {!properties.length && count > 0 && <p className="property-empty">{count === 1 ? '无可调方块状态' : '选区没有共有的方块状态'}</p>}
     </div>
   </section>;
 }

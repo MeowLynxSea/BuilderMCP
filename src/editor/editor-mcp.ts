@@ -1,4 +1,4 @@
-import { boundsOf, boxBetween, point, stateOf, validateStateProperties } from '../core/scene.ts';
+import { boxBetween, point, stateOf, validateStateProperties } from '../core/scene.ts';
 import type { BlockState, BuildScene, Project } from '../core/scene.ts';
 import { compareWorkspaces, ProjectVersions, sectionDifferences, workingVersion } from '../core/project-versions.ts';
 import type { ReviewChoice, VersionReview, VersionSnapshot } from '../core/project-versions.ts';
@@ -347,7 +347,7 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
         project: Object.keys(projectAssetsOf(scene)).length,
       },
       ...editor.projectInfo(), blockLimit: scene.blockLimit, language: editor.catalog().locale, bounds: scene.bounds,
-      selection: { count: scene.selection.size, bounds: boundsOf(scene.selected) },
+      selection: { count: scene.selection.size, bounds: scene.selectionSummary.bounds },
       camera: editor.cameraInfo(), resourcePacks: editor.packs(), openProjects: editor.openProjects(),
       access: editor.access(),
     }),
@@ -435,16 +435,16 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
       return { changes: await scene.fillBox(from, to, placementState(editor.catalog(), state, 'fill_box'), hollow, undefined, fillVolume), blockCount: scene.blocks.size };
     },
     remove_box: async ({ from, to }, scene) => ({ changes: await scene.removeBox(from, to), blockCount: scene.blocks.size }),
-    select_box: ({ from, to }, scene) => ({ count: scene.selectBox(from, to), bounds: boundsOf(scene.selected) }),
+    select_box: ({ from, to }, scene) => ({ count: scene.selectBox(from, to), bounds: scene.selectionSummary.bounds }),
     copy_selection: () => editor.copySelection(),
-    paste_selection: async ({ origin }, scene) => ({ changes: await scene.pasteSelection(origin), count: scene.selection.size, bounds: boundsOf(scene.selected) }),
-    transform_selection: async (args, scene) => ({ changes: await scene.transform(args), count: scene.selection.size, bounds: boundsOf(scene.selected) }),
-    mirror_selection: async (args, scene, { setBlocks }) => ({ changes: await scene.mirrorSelection(args, setBlocks), count: scene.selection.size, bounds: boundsOf(scene.selected) }),
-    array_selection: async (args, scene, { setBlocks }) => ({ ...await scene.arraySelection(args, setBlocks), count: scene.selection.size, bounds: boundsOf(scene.selected) }),
+    paste_selection: async ({ origin }, scene) => ({ changes: await scene.pasteSelection(origin), count: scene.selection.size, bounds: scene.selectionSummary.bounds }),
+    transform_selection: async (args, scene) => ({ changes: await scene.transform(args), count: scene.selection.size, bounds: scene.selectionSummary.bounds }),
+    mirror_selection: async (args, scene, { setBlocks }) => ({ changes: await scene.mirrorSelection(args, setBlocks), count: scene.selection.size, bounds: scene.selectionSummary.bounds }),
+    array_selection: async (args, scene, { setBlocks }) => ({ ...await scene.arraySelection(args, setBlocks), count: scene.selection.size, bounds: scene.selectionSummary.bounds }),
     scatter_on_surface: async ({ from, to, density, seed = 0, random_rotation, min_support }, scene, { setBlocks, analyzeCells }) => {
       if (!Number.isSafeInteger(seed)) throw new Error('seed must be a safe integer.');
       const result = await scene.scatterOnSurface({ from, to, density, sample: random(seed), randomRotation: random_rotation, minSupport: min_support }, setBlocks, analyzeCells);
-      return { ...result, count: scene.selection.size, bounds: boundsOf(scene.selected) };
+      return { ...result, count: scene.selection.size, bounds: scene.selectionSummary.bounds };
     },
     undo_redo: async ({ action }, scene) => {
       if (action !== 'undo' && action !== 'redo') throw new Error('action must be undo or redo.');

@@ -27,7 +27,8 @@ import { dataVersionFor, minecraftVersionFor } from '../core/minecraft-versions.
 import { ModelPreview } from '../rendering/model-preview.ts';
 import { BlockCatalog, loadArchive } from '../packs/resource-pack.ts';
 import type { ResourcePack } from '../packs/resource-pack.ts';
-import { BuildScene, boundsOf, cellKey, DEFAULT_BLOCK_LIMIT, emptyProject, exportBaseName, MAX_COORDINATE, samePoint } from '../core/scene.ts';
+import { BuildScene, cellKey, DEFAULT_BLOCK_LIMIT, emptyProject, exportBaseName, MAX_COORDINATE, samePoint } from '../core/scene.ts';
+import type { SelectionSummary } from '../core/block-selection.ts';
 import { sitePlanOf } from '../bim/site-plan.ts';
 import type { SitePlan } from '../bim/site-plan.ts';
 import {
@@ -385,18 +386,22 @@ function positionBrushPopover() {
 }
 
 let inspectedBlock: Block | null | undefined;
-let inspectedSelection: Block[] = [];
+let inspectedSelection: SelectionSummary | undefined;
 
 const selectionStateFields = byId('selection-state-fields');
 
-function renderSelectedBlock(selected: Block[]) {
-  selectionView.set({ selected, properties: catalog.selectionProperties(selected), catalog, preview: modelPreview });
-}
-
-function renderSelectionState(selected: Block[], force = false) {
-  if (!force && selected.length === inspectedSelection.length && selected.every((block, i) => block === inspectedSelection[i])) return;
-  inspectedSelection = selected;
-  renderSelectedBlock(selected);
+function renderSelectionState(summary: SelectionSummary, force = false) {
+  if (!force && summary === inspectedSelection) return;
+  inspectedSelection = summary;
+  const { count, single, states } = summary;
+  const entries = Array.from(states, state => ({ state }));
+  const first = entries[0]?.state;
+  let state = single?.state;
+  if (!state && first && entries.every(item => item.state.name === first.name)) {
+    state = catalog.blocks.get(first.name)?.state ?? first;
+  }
+  const properties = catalog.selectionProperties(entries);
+  selectionView.set({ count, state, entity: single?.blockEntity, properties, catalog, preview: modelPreview });
 }
 
 selectionStateFields.addEventListener('change', async ({ target: field }) => {
@@ -404,23 +409,20 @@ selectionStateFields.addEventListener('change', async ({ target: field }) => {
   const key = input.name;
   const value = input.value.trim();
   if (!value) {
-    renderSelectionState(inspectedSelection, true);
+    renderSelectionState(build.selectionSummary, true);
     return;
   }
   try {
-    const selection = inspectedSelection;
     const resourceCatalog = catalog;
-    const changes = await editScene(scene => scene.setBlocks((function* () {
-      for (const { pos, state } of selection) {
-        const properties = state.properties ?? {};
-        const current = Object.hasOwn(properties, key) ? properties[key] : resourceCatalog.stateProperties(state.name)![key]?.[0];
-        yield current === value ? null : { pos, state: { ...state, properties: { ...properties, [key]: value } } };
-      }
-    })()));
+    const changes = await editScene(scene => scene.updateSelectionStates(state => {
+      const properties = state.properties ?? {};
+      const current = Object.hasOwn(properties, key) ? properties[key] : resourceCatalog.stateProperties(state.name)![key]?.[0];
+      return current === value ? state : { ...state, properties: { ...properties, [key]: value } };
+    }));
     if (changes) status(`已修改 ${changes.toLocaleString()} 个方块的状态`);
     else input.value = value;
   } catch (error) {
-    renderSelectionState(inspectedSelection, true);
+    renderSelectionState(build.selectionSummary, true);
     handleError(error);
   }
 });
@@ -547,10 +549,10 @@ function updateScene(change: SceneChange = {}) {
     renderAssets();
     renderModelTree();
   }
-  const selected = build.selected;
-  sceneView.patch({ selectionCount: build.selection.size, selectionBounds: boundsOf(selected) });
-  renderSelectionState(selected);
-  renderBlockEntity(selected.length === 1 ? selected[0] : null);
+  const summary = build.selectionSummary;
+  sceneView.patch({ selectionCount: summary.count, selectionBounds: summary.bounds });
+  renderSelectionState(summary);
+  renderBlockEntity(summary.single);
 }
 
 function updateSitePlanOverlay(plan: SitePlan | undefined) {
@@ -643,14 +645,8 @@ async function clickScene(hit: ViewportHit | null, event: PointerEvent) {
       return;
     }
     if (tool === 'select') {
-      const keys = event.shiftKey ? new Set(build.selection) : new Set<string>();
-      if (hit?.cell) {
-        const key = cellKey(hit.cell);
-        if (keys.has(key)) keys.delete(key);
-        else keys.add(key);
-      }
-      build.select(keys);
-      status(keys.size ? `已选中 ${keys.size.toLocaleString()} 个方块` : tools[tool]);
+      const count = build.selectCell(hit?.cell ?? undefined, event.shiftKey);
+      status(count ? `已选中 ${count.toLocaleString()} 个方块` : tools[tool]);
       return;
     }
     if (!hit) return;
@@ -1336,7 +1332,7 @@ function updateCatalog() {
   catalog = new BlockCatalog(active, appSettings.locale, officialLanguages);
   modelPreview.setCatalog();
   chooseBrush(brush && catalog.blocks.has(brush.name) ? brush : null, false, brushEntity);
-  renderSelectionState(build.selected, true);
+  renderSelectionState(build.selectionSummary, true);
   updateBlockEntityOptions();
   viewport?.setCatalog(catalog);
   const selectedModId = paletteFiltersView.get().modId;
@@ -1368,7 +1364,7 @@ function renderLanguages() {
 
 function updateNames() {
   catalog.setLocale(appSettings.locale);
-  renderSelectedBlock(inspectedSelection);
+  renderSelectionState(build.selectionSummary, true);
   renderPalette(false);
   renderLanguages();
 }
@@ -1774,7 +1770,7 @@ setAction('replay-edits', togglePlayback);
 setAction('copy-selection', copySelection);
 setAction('frame', () => frame());
 setAction('export-image', saveViewportImage);
-setAction('select-all', () => { toggleTool('select'); build.select(build.blocks.keys()); });
+setAction('select-all', () => { toggleTool('select'); build.selectAll(); });
 setAction('delete-selection', async () => { if (await editScene(scene => scene.removeSelection())) status('已删除选区'); });
 setAction('pack-manager', () => { renderPacks(); openDialog(byId<HTMLDialogElement>('pack-dialog')); });
 setAction('pack-import', type => packAction(async () => {
