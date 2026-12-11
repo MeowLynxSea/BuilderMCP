@@ -12,6 +12,44 @@ function quad() {
   return geometry;
 }
 
+test('mixed sections batch sparse opaque surfaces across regions and detach both batches on edit', () => {
+  const view = Object.assign(Object.create(Viewport.prototype), {
+    views: new Map(), renderRegions: new Map(), dirtyRenderRegions: new Set(), group: new THREE.Group(),
+  });
+  const geometry = quad();
+  const solid = new THREE.MeshBasicMaterial();
+  const glass = new THREE.MeshBasicMaterial({ transparent: true });
+  const source = { layer: { index: 0 }, users: 0 };
+  function attach(x, includeGlass) {
+    const origin = [x, 0, 0];
+    const materials = includeGlass ? [solid, glass] : [solid];
+    const meshes = materials.map(material => buildChunkMeshData([{ geometry, cells: [origin], source }], material, origin));
+    view.attachChunkView(String(x), origin, meshes, null, false);
+  }
+  function flush() {
+    for (const key of view.dirtyRenderRegions) view.updateRenderRegion(key);
+    return view.group.children.flatMap(group => group.children);
+  }
+  attach(-16, true);
+  attach(-80, true);
+  let draws = flush();
+  assert.equal(draws.filter(mesh => mesh.material === solid).length, 1);
+  assert.equal(draws.filter(mesh => mesh.material === glass).length, 2);
+  assert.equal(source.users, 2);
+
+  view.disposeView(view.views.get('-16'));
+  attach(-16, false);
+  draws = flush();
+  assert.equal(draws.length, 2);
+  assert.equal(draws.find(mesh => mesh.material === solid).geometry.index.count, 12);
+  assert.equal(draws.find(mesh => mesh.material === glass).geometry.index.count, 6);
+  assert.equal(source.users, 2);
+  for (const region of view.renderRegions.values()) view.disposeRenderRegionGroup(region.group);
+  geometry.dispose();
+  solid.dispose();
+  glass.dispose();
+});
+
 test('distant solid colors are restricted to opaque layers even in a shared texture page', () => {
   const arrays = new BlockTextureArrays({
     getContext: () => ({ getParameter: () => 256 }),
@@ -132,6 +170,16 @@ test('region meshing merges multiple chunks into one mesh and supports ray inter
   assert.equal(single.geometry.getAttribute('position').array, c2.position);
   assert.deepEqual(single.position.toArray(), c2.origin);
   assert.deepEqual(single.geometry.boundingBox.clone().translate(single.position), c2.bounds);
+  // The bounding box must follow the mesh, including a transformed parent.
+  const group = new THREE.Group();
+  group.position.x = 100;
+  group.add(single);
+  group.updateMatrixWorld(true);
+  const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4());
+  assert.equal(single.intersectsFrustum(frustum), false);
+  group.position.x = -16;
+  group.updateMatrixWorld(true);
+  assert.equal(single.intersectsFrustum(frustum), true);
   single.geometry.dispose();
   const regionMesh = mergeRegionMesh([c1, c2], material, [0, 0, 0]);
   assert.equal(regionMesh.geometry.getAttribute('position').count, 8);

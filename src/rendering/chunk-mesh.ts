@@ -378,6 +378,15 @@ function regionBuffers(chunks: ChunkMeshData[], regionOrigin: [number, number, n
   return { position, color, uv, layers, index, origin: regionOrigin };
 }
 
+const worldBox = new THREE.Box3();
+
+class RegionMesh extends THREE.Mesh {
+  override intersectsFrustum(frustum: THREE.Frustum | THREE.FrustumArray): boolean {
+    // A sphere around a flat region extends far above and below the surface.
+    return frustum.intersectsBox(worldBox.copy(this.geometry.boundingBox!).applyMatrix4(this.matrixWorld));
+  }
+}
+
 export function mergeRegionMesh(chunks: ChunkMeshData[], material: THREE.Material, regionOrigin: [number, number, number]): THREE.Mesh {
   const { position, color, uv, layers, index, origin } = chunks.length === 1 ? chunks[0] : regionBuffers(chunks, regionOrigin);
   const geometry = new THREE.BufferGeometry();
@@ -390,7 +399,7 @@ export function mergeRegionMesh(chunks: ChunkMeshData[], material: THREE.Materia
   for (const chunk of chunks) bounds.union(chunk.bounds);
   geometry.boundingBox = bounds.translate(new THREE.Vector3(...origin).negate());
   geometry.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere());
-  const mesh = new THREE.Mesh(geometry, material);
+  const mesh = new RegionMesh(geometry, material);
   mesh.position.fromArray(origin);
   mesh.userData.ownsGeometry = true;
   return mesh;

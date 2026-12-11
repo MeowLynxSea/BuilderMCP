@@ -44,7 +44,9 @@ const FLIGHT_KEYS = new Set([
 const FLIGHT_SPEED = 0.5;
 const FLIGHT_MIN_VIEW = 8;
 const FPS_SAMPLE_MS = 500;
-const RENDER_REGION_SIZE = CHUNK_SIZE * 4;
+const DETAIL_REGION_SIZE = CHUNK_SIZE * 4;
+const WIDE_REGION_SIZE = CHUNK_SIZE * 16;
+const MAX_WIDE_BATCH_TRIANGLES_PER_SECTION = 256;
 const ALL_FACES = (1 << faceNeighbors.length) - 1;
 const DIR_NAMES: readonly FaceDirection[] = ['down', 'up', 'north', 'south', 'west', 'east'];
 const CARDINAL_OFFSETS: readonly [number, number, number][] = [
@@ -108,17 +110,21 @@ interface StateRenderInfo {
 
 /** One chunk's rendered representation: region-batched CPU meshes and/or direct Three.js meshes. */
 interface ChunkView {
-  regionKey?: string;
-  meshes?: ChunkMeshData[];
+  batches: RegionBatch[];
   direct?: THREE.Group;
-  bounds: THREE.Box3;
   textureSources: Set<TextureSource>;
 }
 
-/** A 128x128x128 spatial region that merges its chunks into minimal GPU draw calls. */
+interface RegionBatch {
+  regionKey: string;
+  meshes: ChunkMeshData[];
+  bounds: THREE.Box3;
+}
+
+/** A spatial batch of chunks sharing a grid size. */
 interface RenderRegion {
   origin: [number, number, number];
-  chunks: Set<ChunkView>;
+  chunks: Set<RegionBatch>;
   group: THREE.Group;
   bounds: THREE.Box3;
 }
@@ -791,11 +797,11 @@ export class Viewport {
       }
       this.group.remove(view.direct);
     }
-    if (view.regionKey !== undefined) {
-      const region = this.renderRegions.get(view.regionKey);
+    for (const batch of view.batches) {
+      const region = this.renderRegions.get(batch.regionKey);
       if (region) {
-        region.chunks.delete(view);
-        this.dirtyRenderRegions.add(view.regionKey);
+        region.chunks.delete(batch);
+        this.dirtyRenderRegions.add(batch.regionKey);
       }
     }
   }
@@ -821,7 +827,6 @@ export class Viewport {
     region.bounds.makeEmpty();
     for (const chunk of region.chunks) {
       region.bounds.union(chunk.bounds);
-      if (!chunk.meshes) continue;
       for (let i = 0; i < chunk.meshes.length; i++) {
         const data = chunk.meshes[i];
         let list = byMaterial.get(data.material);
@@ -1618,10 +1623,16 @@ export class Viewport {
 
   attachChunkView(key: string, origin: [number, number, number], meshes: ChunkMeshData[], direct: THREE.Group | null, hasMarkers: boolean) {
     const textureSources = new Set<TextureSource>();
-    const bounds = new THREE.Box3();
-    for (let i = 0; i < meshes.length; i++) {
-      bounds.union(meshes[i].bounds);
-      for (const source of meshes[i].textureSources) textureSources.add(source as TextureSource);
+    const byWidth = new Map<number, ChunkMeshData[]>();
+    for (const mesh of meshes) {
+      for (const source of mesh.textureSources) textureSources.add(source as TextureSource);
+      // Glass keeps its original sorting bounds. Complex meshes stay local for
+      // culling and edits, while simple opaque surfaces can share wider draws.
+      const width = !mesh.material.transparent && mesh.index.length <= 3 * MAX_WIDE_BATCH_TRIANGLES_PER_SECTION
+        ? WIDE_REGION_SIZE : DETAIL_REGION_SIZE;
+      let list = byWidth.get(width);
+      if (!list) byWidth.set(width, list = []);
+      list.push(mesh);
     }
     if (direct) {
       for (const mesh of direct.children as THREE.InstancedMesh[]) {
@@ -1634,39 +1645,36 @@ export class Viewport {
         directBounds.expandByPoint(new THREE.Vector3(origin[0] + CHUNK_SIZE, origin[1] + CHUNK_SIZE, origin[2] + CHUNK_SIZE));
       }
       direct.userData.bounds = directBounds;
-      bounds.union(directBounds);
       this.group.add(direct);
     }
     for (const source of textureSources) {
       source.users++;
       if (source.player) this.animatedTextures.add(source);
     }
-    const chunkView: ChunkView = {
-      meshes: meshes.length ? meshes : undefined,
-      direct: direct ?? undefined,
-      bounds,
-      textureSources,
-    };
-    if (meshes.length) {
-      const rx = Math.floor(origin[0] / RENDER_REGION_SIZE);
-      const ry = Math.floor(origin[1] / RENDER_REGION_SIZE);
-      const rz = Math.floor(origin[2] / RENDER_REGION_SIZE);
-      const regionKey = `${rx},${ry},${rz}`;
+    const batches: RegionBatch[] = [];
+    for (const [size, list] of byWidth) {
+      const rx = Math.floor(origin[0] / size);
+      const ry = Math.floor(origin[1] / DETAIL_REGION_SIZE);
+      const rz = Math.floor(origin[2] / size);
+      const regionKey = `${size}:${rx},${ry},${rz}`;
       let region = this.renderRegions.get(regionKey);
       if (!region) {
         region = {
-          origin: [rx * RENDER_REGION_SIZE, ry * RENDER_REGION_SIZE, rz * RENDER_REGION_SIZE],
+          origin: [rx * size, ry * DETAIL_REGION_SIZE, rz * size],
           chunks: new Set(),
           group: new THREE.Group(),
           bounds: new THREE.Box3(),
         };
         this.renderRegions.set(regionKey, region);
       }
-      region.chunks.add(chunkView);
-      chunkView.regionKey = regionKey;
+      const bounds = new THREE.Box3();
+      for (const mesh of list) bounds.union(mesh.bounds);
+      const batch = { regionKey, meshes: list, bounds };
+      region.chunks.add(batch);
+      batches.push(batch);
       this.dirtyRenderRegions.add(regionKey);
     }
-    this.views.set(key, chunkView);
+    this.views.set(key, { batches, direct: direct ?? undefined, textureSources });
   }
 
   material(batch: { texture: string | symbol; forceTranslucent?: boolean; doubleSided?: boolean }, source: TextureSource) {
@@ -2113,7 +2121,7 @@ export class Viewport {
     this.raycaster.setFromCamera(cursor, this.camera);
     const { ray } = this.raycaster;
     const point = new THREE.Vector3();
-    const candidates: { group?: THREE.Group; chunk?: ChunkView; distance: number }[] = [];
+    const candidates: { group?: THREE.Group; chunk?: RegionBatch; distance: number }[] = [];
     const collectGroup = (view: THREE.Group) => {
       const bounds = view.userData.bounds as THREE.Box3;
       if (ray.intersectBox(bounds, point)) {
@@ -2130,7 +2138,7 @@ export class Viewport {
       for (const region of this.renderRegions.values()) {
         if (!ray.intersectsBox(region.bounds)) continue;
         for (const chunk of region.chunks) {
-          if (chunk.meshes && ray.intersectBox(chunk.bounds, point)) {
+          if (ray.intersectBox(chunk.bounds, point)) {
             candidates.push({ chunk, distance: chunk.bounds.containsPoint(ray.origin) ? 0 : ray.origin.distanceToSquared(point) });
           }
         }

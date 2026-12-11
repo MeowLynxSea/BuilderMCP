@@ -49,10 +49,25 @@ form.onsubmit = async event => {
     const { camera, controls } = view;
     const eye = camera.position.clone();
     const offset = eye.clone().sub(controls.target);
+    function orbit(angle) {
+      camera.position.copy(offset).applyAxisAngle(camera.up, angle).add(controls.target);
+      camera.lookAt(controls.target);
+    }
+    // Measure presentation cadence independently of the synchronous GPU readback below.
+    const intervals = [];
+    let previous;
+    for (let frame = -12; frame <= 180; frame++) {
+      const now = await new Promise(requestAnimationFrame);
+      if (frame > 0) intervals.push(now - previous);
+      previous = now;
+      orbit(frame * Math.PI / 90);
+      view.render();
+    }
+    const orbitFps = 1000 * intervals.length / intervals.reduce((sum, interval) => sum + interval, 0);
+    intervals.sort((a, b) => a - b);
     const samples = [];
     for (let i = 0; i < 24; i++) {
-      camera.position.copy(offset).applyAxisAngle(camera.up, i * 0.018).add(controls.target);
-      camera.lookAt(controls.target);
+      orbit(i * 0.018);
       const frameStart = performance.now();
       draw();
       if (i >= 4) samples.push(performance.now() - frameStart);
@@ -72,7 +87,9 @@ form.onsubmit = async event => {
       editMs = performance.now() - editStart;
     }
     result.textContent = JSON.stringify({ blocks, firstFrameMs, rebuildMs, triangles,
-      calls, orbitFrameMs: samples.sort((a, b) => a - b)[10], editMs, pick }, null, 2);
+      calls, drawingBuffer: [gl.drawingBufferWidth, gl.drawingBufferHeight], orbitFps,
+      orbitIntervalP95Ms: intervals[Math.ceil(intervals.length * 0.95) - 1],
+      orbitFrameMs: samples.sort((a, b) => a - b)[10], editMs, pick }, null, 2);
   } catch (error) { result.textContent = String(error); }
 };
 </script>
