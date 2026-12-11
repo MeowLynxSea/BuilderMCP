@@ -1,3 +1,5 @@
+import type { Coordinates, PaletteIndices, PartIndex } from './part-index.ts';
+import type { CellMap } from './cell-map.ts';
 // The vocabulary the build step library shares: the geometry it works in, the
 // blocks it writes, and the context every step is planned and applied against.
 
@@ -146,9 +148,9 @@ export interface Part {
   input: unknown;
   variables: Variables;
   palette: (BlockState | null)[];
-  cells: Int32Array;
-  indices: Uint32Array;
-  at: Map<string, number>;
+  cells: Coordinates;
+  indices: PaletteIndices;
+  at: PartIndex;
   refs: Refs;
   box: Box | null;
   anchors: Anchors;
@@ -157,8 +159,8 @@ export interface Part {
 /** The whole ledger of a scene: its parts, the cells they claim, and what stood before them. */
 export interface Model extends DatumModel {
   parts: Map<string, Part>;
-  claims: Map<string, string[]>;
-  baseline: Map<string, BlockState | null>;
+  claims: CellMap<readonly string[]>;
+  baseline: CellMap<BlockState | null>;
 }
 
 /** The block families a material may name. */

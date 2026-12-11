@@ -3,7 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { boxBetween, boundsOf, cellKey, MAX_COORDINATE } from '../core/scene.ts';
 import type { Block, BlockState, Box, BuildScene, SceneChange } from '../core/scene.ts';
 import { BlockSection, BlockStore, CHUNK_SIZE, chunkIndex, chunkOrigin } from '../core/block-store.ts';
-import { applyTexture, buildGeometry, connectedModelFaces, faceNeighbors, materialKey, modelOcclusion, tintFor } from './model-geometry.ts';
+import { applyTexture, buildGeometry, connectedModelFaces, faceMaterial, faceNeighbors, materialKey, modelOcclusion, tintFor } from './model-geometry.ts';
 import type { MaterialSpec } from './model-geometry.ts';
 import { connectFaces } from './connected-textures.ts';
 import type { ConnectedPatch, FaceDirection } from './connected-textures.ts';
@@ -92,6 +92,7 @@ interface TextureSource {
 /** Cached rendering metadata for one BlockState in the active catalog. */
 interface StateRenderInfo {
   static: boolean;
+  pendingCube?: boolean;
   parts: ModelPart[];
   surfaces: (ModelSurfaces | null)[];
   tint: THREE.Color;
@@ -875,6 +876,7 @@ export class Viewport {
           source.texture.generateMipmaps,
           source.player?.pixels,
           false,
+          source.image.opaque,
         );
       }
       layer = source.layer;
@@ -902,6 +904,24 @@ export class Viewport {
     const tintHex = tint.getHexString();
     if (parts === null) {
       info = { static: false, parts: [], surfaces: [], tint, tintHex, opaqueMask: 0, greedyFaces: null, waitingSources: null };
+      const pattern = this.catalog.weightedCube(state);
+      if (pattern) {
+        const source = this.textureSource(pattern.texture);
+        if (!source.image) {
+          source.waitingChunks?.add(chunkKey);
+          info.waitingSources = [source];
+          info.pendingCube = true;
+        } else if (source.opaque) {
+          const layer = this.textureArrayLayer(source, false);
+          if (layer) {
+            const page = this.textureArrays.weightedPage(layer, pattern);
+            this.applySectionMaterial(page.material, this.section.state.enabled && !this.#sectionSuspended);
+            info.static = true;
+            info.opaqueMask = ALL_FACES;
+            info.greedyFaces = CARDINAL_SHADE.map((shade, dir) => this.greedyMesher.getSpec(page, dir, shade, shade, shade, source));
+          }
+        }
+      }
       this.stateInfoCache.set(state, info);
       return info;
     }
@@ -932,6 +952,7 @@ export class Viewport {
       }
     }
 
+    let pendingCube = false;
     let greedyFaces: (GreedyFaceSpec | null)[] | null = null;
     if (parts.length === 1) {
       const part = parts[0];
@@ -946,21 +967,22 @@ export class Viewport {
       ) {
         const specs: (GreedyFaceSpec | null)[] = new Array(6).fill(null);
         let eligible = true;
+        let pendingFaces = 0;
         const emission = Number.isFinite(element.light_emission) ? Math.min(element.light_emission!, 15) / 15 : 0;
         const unshaded = element.shade === false;
         for (let d = 0; d < 6; d++) {
           const dir = DIR_NAMES[d];
           const face = element.faces?.[dir];
-          if (!face || face.cullface !== dir) { eligible = false; break; }
+          if (!face || (!part.placeholder && face.cullface !== dir)) { eligible = false; break; }
           if (face.rotation && face.rotation % 360 !== 0) { eligible = false; break; }
           if (face.uv !== undefined && (face.uv[0] !== 0 || face.uv[1] !== 0 || face.uv[2] !== 16 || face.uv[3] !== 16)) {
             eligible = false; break;
           }
-          const resolved = this.catalog.textureMaterial(part.model!, face.texture);
-          if (!resolved || !this.catalog.textures.has(resolved.texture)) { eligible = false; break; }
+          const resolved = faceMaterial(this.catalog, part.model!, face);
           const source = this.textureSource(resolved.texture);
           if (!source.image) {
             addWaiting(source);
+            pendingFaces++;
             eligible = false;
             continue;
           }
@@ -968,17 +990,18 @@ export class Viewport {
           const layer = this.textureArrayLayer(source, translucent);
           if (!layer) { eligible = false; break; }
           const light = unshaded ? 1 : Math.max(CARDINAL_SHADE[d], emission);
-          const tinted = Number.isInteger(face.tintindex) && face.tintindex! >= 0;
+          const tinted = typeof resolved.texture === 'string' && Number.isInteger(face.tintindex) && face.tintindex! >= 0;
           const r = (tinted ? tint.r : 1) * light;
           const g = (tinted ? tint.g : 1) * light;
           const b = (tinted ? tint.b : 1) * light;
           specs[d] = this.greedyMesher.getSpec(layer.page, layer.index, r, g, b, source);
         }
+        pendingCube = pendingFaces === 6;
         if (eligible) greedyFaces = specs;
       }
     }
 
-    info = { static: true, parts, surfaces, tint, tintHex, opaqueMask, greedyFaces, waitingSources };
+    info = { static: true, pendingCube, parts, surfaces, tint, tintHex, opaqueMask, greedyFaces, waitingSources };
     this.stateInfoCache.set(state, info);
     return info;
   }
@@ -1155,6 +1178,7 @@ export class Viewport {
     const cuboid = this.chunks.cuboid(key, origin, section);
     if (cuboid) {
       const info = this.getStateInfo(cuboid.state, key);
+      if (info.pendingCube) return;
       const uniformMeshes = this.tryUniformCuboid(key, origin, cx, cy, cz, cuboid, info, neighborSecs);
       if (uniformMeshes !== undefined) {
         if (uniformMeshes && uniformMeshes.length) this.attachChunkView(key, origin, uniformMeshes, null, false);
@@ -1263,6 +1287,7 @@ export class Viewport {
       const lz = (idx >> 4) & 15;
       const entity = hasEntities ? entities!.get(idx) : undefined;
       const info = this.getStateInfoById(id, key);
+      if (!entity && info.pendingCube) return;
 
       // Fast path: full-cube greedy-meshed block without block entity.
       if (!entity && info.greedyFaces) {
@@ -1641,15 +1666,28 @@ export class Viewport {
   }
 
   async finishChunkUpdates() {
-    while (true) {
-      const loading = [...this.textures.values()].filter(source => source.waitingChunks?.size);
-      if (!loading.length && !this.pendingEdits.length && !this.chunkUpdates.size && !this.dirtyRenderRegions.size) return;
-      if (loading.length) await Promise.all(loading.map(source => source.ready));
-      if (this.pendingEdits.length || this.chunkUpdates.size || this.dirtyRenderRegions.size) {
-        await new Promise(resolve => setTimeout(resolve, 0));
+    let channel: MessageChannel | undefined;
+    const hasWork = () => this.pendingEdits.length || this.chunkUpdates.size || this.dirtyRenderRegions.size;
+    try {
+      while (true) {
+        const loading = [...this.textures.values()].filter(source => source.waitingChunks?.size);
+        if (loading.length) await Promise.all(loading.map(source => source.ready));
+        if (!hasWork()) return;
         this.processChunkUpdates();
         this.invalidate();
+        // Small edits finish in the first slice. For large captures, yield a
+        // task between slices even when background tabs throttle their timers.
+        if (hasWork()) {
+          const { port1, port2 } = channel ??= new MessageChannel();
+          await new Promise<void>(resolve => {
+            port1.onmessage = () => resolve();
+            port2.postMessage(null);
+          });
+        }
       }
+    } finally {
+      channel?.port1.close();
+      channel?.port2.close();
     }
   }
 

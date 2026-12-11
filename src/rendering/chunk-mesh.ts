@@ -1,3 +1,4 @@
+import type { CubePattern } from './weighted-cube.ts';
 import * as THREE from 'three';
 
 import { CHUNK_SIZE } from '../core/block-store.ts';
@@ -12,6 +13,9 @@ export interface TexturePage {
   material: THREE.MeshBasicMaterial;
   tiledMaterial: THREE.MeshBasicMaterial;
   translucent: boolean;
+  // One eligibility bit per array layer; cutouts can share draws with opaque cubes.
+  opaqueLayers: Uint32Array;
+  flatMip: number | null;
   used: number;
 }
 
@@ -61,6 +65,7 @@ export class BlockTextureArrays {
   layers: number;
   anisotropy: number;
   #pages = new Map<string, TexturePage[]>();
+  #weighted = new Map<string, TexturePage>();
 
   constructor(renderer: THREE.WebGLRenderer) {
     const gl = renderer.getContext();
@@ -68,7 +73,7 @@ export class BlockTextureArrays {
     this.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 4);
   }
 
-  add(image: HTMLCanvasElement, mipmaps: boolean, animatedPixels?: Uint8ClampedArray, translucent = false): TextureLayer | null {
+  add(image: HTMLCanvasElement, mipmaps: boolean, animatedPixels?: Uint8ClampedArray, translucent = false, opaque = false): TextureLayer | null {
     const { width, height } = image;
     if (width < 1 || height < 1 || Math.max(width, height) > 128) return null;
     const pixels = animatedPixels ?? image.getContext?.('2d')?.getImageData(0, 0, width, height).data;
@@ -92,14 +97,32 @@ export class BlockTextureArrays {
       material.onBeforeCompile = useTextureArray;
       material.customProgramCacheKey = () => 'texture-array';
       const tiledMaterial = new THREE.MeshBasicMaterial(baseProps);
-      tiledMaterial.onBeforeCompile = useTiledTextureArray;
-      tiledMaterial.customProgramCacheKey = () => 'texture-array-tiled';
-      page = { capacity, stride, texture, material, tiledMaterial, translucent, used: 0 };
+      const opaqueLayers = new Uint32Array(8);
+      const flatMip = mipmaps && !translucent && !animatedPixels ? Math.floor(Math.log2(Math.max(width, height))) : null;
+      tiledMaterial.onBeforeCompile = shader => useTiledTextureArray(shader, flatMip, opaqueLayers);
+      tiledMaterial.customProgramCacheKey = () => `texture-array-tiled:${flatMip}`;
+      page = { capacity, stride, texture, material, tiledMaterial, translucent, opaqueLayers, flatMip, used: 0 };
       pages.push(page);
     }
     const layer = { page, index: page.used++ };
+    if (opaque) page.opaqueLayers[layer.index >>> 5] |= 1 << (layer.index & 31);
     this.update(layer, pixels);
     return layer;
+  }
+
+  // The face attribute of this material holds the direction (0..5). All six
+  // faces sample the same layer, with the pack's coordinate-dependent UV flips.
+  weightedPage(layer: TextureLayer, pattern: CubePattern): TexturePage {
+    const key = `${layer.page.material.id}:${layer.index}:${JSON.stringify(pattern.variants)}`;
+    let page = this.#weighted.get(key);
+    if (page) return page;
+    const material = layer.page.tiledMaterial.clone();
+    const opaque = layer.page.opaqueLayers[layer.index >>> 5] & (1 << (layer.index & 31));
+    material.onBeforeCompile = shader => useWeightedCube(shader, layer.index, pattern, opaque ? layer.page.flatMip : null);
+    material.customProgramCacheKey = () => `weighted-cube:${key}`;
+    page = { ...layer.page, material, tiledMaterial: material };
+    this.#weighted.set(key, page);
+    return page;
   }
 
   update({ page, index }: TextureLayer, pixels: Uint8ClampedArray) {
@@ -110,6 +133,8 @@ export class BlockTextureArrays {
   }
 
   dispose() {
+    for (const page of this.#weighted.values()) page.material.dispose();
+    this.#weighted.clear();
     for (const pages of this.#pages.values()) {
       for (const page of pages) {
         page.material.dispose();
@@ -126,29 +151,93 @@ export class BlockTextureArrays {
     for (const pages of this.#pages.values()) {
       for (const page of pages) list.push(page.material, page.tiledMaterial);
     }
+    for (const page of this.#weighted.values()) list.push(page.material);
     return list;
   }
 }
 
-function useTextureArray(shader: THREE.WebGLProgramParametersWithUniforms) {
+function arrayMap(shader: THREE.WebGLProgramParametersWithUniforms, sample: string) {
   shader.vertexShader = shader.vertexShader
     .replace('#include <uv_pars_vertex>', '#include <uv_pars_vertex>\nattribute float textureLayer;\nflat varying float vTextureLayer;')
     .replace('#include <uv_vertex>', '#include <uv_vertex>\nvTextureLayer = textureLayer;');
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <map_pars_fragment>', 'uniform highp sampler2DArray map;\nflat varying float vTextureLayer;')
-    .replace('#include <map_fragment>', 'diffuseColor *= texture(map, vec3(vMapUv.x, 1.0 - vMapUv.y, vTextureLayer));');
+    .replace('#include <map_fragment>', sample);
 }
 
-function useTiledTextureArray(shader: THREE.WebGLProgramParametersWithUniforms) {
-  shader.vertexShader = shader.vertexShader
-    .replace('#include <uv_pars_vertex>', '#include <uv_pars_vertex>\nattribute float textureLayer;\nflat varying float vTextureLayer;')
-    .replace('#include <uv_vertex>', '#include <uv_vertex>\nvTextureLayer = textureLayer;');
-  shader.fragmentShader = shader.fragmentShader
-    .replace('#include <map_pars_fragment>', 'uniform highp sampler2DArray map;\nflat varying float vTextureLayer;')
-    .replace(
-      '#include <map_fragment>',
-      'vec2 tiledUv = vec2(vMapUv.x, -vMapUv.y);\ndiffuseColor *= textureGrad(map, vec3(fract(tiledUv), vTextureLayer), dFdx(tiledUv), dFdy(tiledUv));',
-    );
+function useTextureArray(shader: THREE.WebGLProgramParametersWithUniforms) {
+  arrayMap(shader, 'diffuseColor *= texture(map, vec3(vMapUv.x, 1.0 - vMapUv.y, vTextureLayer));');
+}
+
+// One unwrapped UV unit spans one complete block face. Inverting the local UV
+// Jacobian gives its longest projected edge, including at grazing angles.
+// Keep normal filtering above 12 framebuffer pixels and use the single-texel
+// mip at 4 pixels. At that level rotating or flipping a sprite has no effect.
+function sampleBlockFace(flatMip: number | null, layer: string, orientUV = '', checkLayer = false) {
+  const sample = `uv = fract(uv);\n${orientUV}\n    diffuseColor *= textureGrad(map, vec3(uv, ${layer}), dx, dy);`;
+  const gradients = `vec2 uv = vec2(vMapUv.x, -vMapUv.y);
+    vec2 dx = dFdx(uv), dy = dFdy(uv);`;
+  if (flatMip === null) return `${gradients}\n${sample}`;
+  return `${gradients}
+    vec2 axes = dx * dx + dy * dy;
+    float det = dx.x * dy.y - dx.y * dy.x;
+    float footprint2 = det * det / max(max(axes.x, axes.y), 1e-20);
+    ${checkLayer ? 'if (vOpaqueLayer == 0u) footprint2 = 0.0;' : ''}
+    if (footprint2 >= 1.0 / 16.0) {
+      diffuseColor *= texelFetch(map, ivec3(0, 0, int(${layer})), ${flatMip});
+    } else {
+      float biasScale = 1.0 + 5.0 * smoothstep(1.0 / 144.0, 1.0 / 16.0, footprint2);
+      dx *= biasScale;
+      dy *= biasScale;
+      ${sample}
+    }`;
+}
+
+function useTiledTextureArray(shader: THREE.WebGLProgramParametersWithUniforms, flatMip: number | null, opaqueLayers: Uint32Array) {
+  arrayMap(shader, sampleBlockFace(flatMip, 'vTextureLayer', '', true));
+  if (flatMip === null) return;
+  shader.uniforms.opaqueLayers = { value: opaqueLayers };
+  shader.vertexShader = `uniform highp uint opaqueLayers[8]; flat varying highp uint vOpaqueLayer;\n` + shader.vertexShader;
+  shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+    uint layer = uint(textureLayer);
+    vOpaqueLayer = (opaqueLayers[layer >> 5u] >> (layer & 31u)) & 1u;`);
+  shader.fragmentShader = `flat varying highp uint vOpaqueLayer;\n` + shader.fragmentShader;
+}
+
+// Same unsigned 32-bit coordinate hash and cumulative weights as chooseWeighted
+// (single variant selector, salt 0). Interpolate region-local coordinates so
+// texture selection stays precise far from the world origin.
+function useWeightedCube(shader: THREE.WebGLProgramParametersWithUniforms, layer: number, pattern: CubePattern, flatMip: number | null) {
+  shader.vertexShader = `varying vec3 cubeLocal; flat varying highp ivec3 cubeOrigin;\n` + shader.vertexShader;
+  shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+    cubeLocal = position;
+    cubeOrigin = ivec3(modelMatrix[3].xyz);`);
+  let total = 0;
+  const cases = pattern.variants.map(({ weight, flips }) => {
+    total += weight;
+    return `if (bucket < ${total}u) return ${flips}u;`;
+  });
+  shader.fragmentShader = `varying vec3 cubeLocal; flat varying highp ivec3 cubeOrigin;
+    highp uint cubeFlips(highp ivec3 pos) {
+      highp uvec3 p = uvec3(pos);
+      highp uint seed = (p.x * 73428767u) ^ (p.y * 912931u) ^ (p.z * 438289u);
+      seed = (seed ^ (seed >> 16u)) * 0x45d9f3bu;
+      highp uint bucket = (seed ^ (seed >> 16u)) % ${total}u;
+      ${cases.join('\n')}
+      return 0u;
+    }\n` + shader.fragmentShader;
+  arrayMap(shader, sampleBlockFace(flatMip, `${layer}.0`, `
+    int dir = int(vTextureLayer);
+    vec3 pos = cubeLocal;
+    int axis = dir < 2 ? 1 : dir < 4 ? 2 : 0;
+    pos[axis] += (dir % 2 == 0) ? 0.5 : -0.5;
+    uint flags = cubeFlips(cubeOrigin + ivec3(floor(pos))) >> uint(dir * 3);
+    if ((flags & 4u) != 0u) { uv = uv.yx; dx = dx.yx; dy = dy.yx; }
+    vec2 flip = vec2(float(flags & 1u), float((flags >> 1u) & 1u));
+    vec2 signUV = 1.0 - 2.0 * flip;
+    uv = flip + signUV * uv;
+    dx *= signUV;
+    dy *= signUV;`));
 }
 
 export function buildChunkMeshData(entries: ChunkMergeEntry[], material: THREE.Material, origin: [number, number, number]): ChunkMeshData {

@@ -365,3 +365,77 @@ test('cuboid baking supports Euler element rotations and rotates cropped UV coor
   const rotatedZ = bake(patch, { z: 90 });
   assert.deepEqual([...rotatedZ.getAttribute('position').array.slice(0, 3)], [0.75, 0.625, 0.5]);
 });
+
+test('weighted cube batching accepts verified face flips and falls back for other geometry', async () => {
+  const faces = Object.fromEntries(['down', 'up', 'north', 'south', 'west', 'east'].map(dir => [dir, { texture: '#all', cullface: dir }]));
+  const cube = { textures: { all: 'example:block/pattern' }, elements: [{ from: [0, 0, 0], to: [16, 16, 16], faces }] };
+  const variants = [{ model: 'example:block/pattern', weight: 3 }, { model: 'example:block/pattern', y: 180 }];
+  const state = { name: 'example:pattern' };
+  async function pattern(model, choices = variants) {
+    const pack = await loadArchive(archive({
+      'assets/example/blockstates/pattern.json': { variants: { '': choices } },
+      'assets/example/models/block/pattern.json': model,
+      'assets/example/textures/block/pattern.png': '',
+    }));
+    return new BlockCatalog([pack]).weightedCube(state);
+  }
+  assert.deepEqual(await pattern(cube), { texture: 'example:block/pattern', variants: [{ weight: 3, flips: 0 }, { weight: 1, flips: 27 }] });
+  assert.equal((await pattern(cube, [variants[0], { ...variants[1], y: 90 }])).variants[1].flips, 5 | (6 << 3));
+  assert.equal(await pattern(cube, [variants[0], { ...variants[1], y: 45 }]), null);
+  for (const edit of [
+    m => m.elements[0].to[1] = 8,
+    m => m.elements[0].faces.north.tintindex = 0,
+    m => m.elements[0].faces.east.uv = [0, 0, 8, 16],
+    m => delete m.elements[0].faces.down,
+    m => m.elements[0].shade = false,
+  ]) {
+    const changed = structuredClone(cube);
+    edit(changed);
+    assert.equal(await pattern(changed), null);
+  }
+});
+
+test('weighted face orientations match the ordinary model geometry on all six sides', async () => {
+  const directions = ['down', 'up', 'north', 'south', 'west', 'east'];
+  const variant = { model: 'test:block/tile' };
+  const choices = [0, 90, 180, 270].map(y => ({ ...variant, y }));
+  const faces = Object.fromEntries(directions.map((dir, i) => [dir, {
+    texture: '#tile', cullface: dir, uv: [i & 1 ? 16 : 0, i & 2 ? 16 : 0, i & 1 ? 0 : 16, i & 2 ? 0 : 16],
+  }]));
+  const cube = { textures: { tile: 'test:block/tile' }, elements: [{ from: [0, 0, 0], to: [16, 16, 16], faces }] };
+  const catalog = new BlockCatalog([await loadArchive(archive({
+    'assets/test/blockstates/tile.json': { variants: { '': choices } },
+    'assets/test/models/block/tile.json': cube,
+    'assets/test/textures/block/tile.png': '',
+  }))]);
+  const pattern = catalog.weightedCube({ name: 'test:tile' });
+  const model = catalog.model('test:block/tile');
+  const canonical = structuredClone(model);
+  for (const face of Object.values(canonical.elements[0].faces)) delete face.uv;
+  // Identify corners by world position and outward face, independent of the
+  // order in which the rotated variant emits its vertices.
+  function corners(model, y) {
+    const [{ geometry }] = buildGeometry(catalog, { model, y });
+    const pos = geometry.getAttribute('position');
+    const uv = geometry.getAttribute('uv');
+    const result = new Map();
+    for (let start = 0; start < pos.count; start += 4) {
+      const points = Array.from({ length: 4 }, (_, i) => [pos.getX(start+i), pos.getY(start+i), pos.getZ(start+i)].map(Math.round));
+      const axis = [0, 1, 2].find(a => points.every(p => p[a] === points[0][a]));
+      const dir = [4, 0, 2][axis] + points[0][axis];
+      for (const [i, p] of points.entries()) result.set(`${dir}:${p}`, [uv.getX(start+i), 1 - uv.getY(start+i)]);
+    }
+    geometry.dispose();
+    return result;
+  }
+  const unit = corners(canonical, 0);
+  for (const [index, { y }] of choices.entries()) {
+    const transformed = corners(model, y);
+    for (const [key, uv] of unit) {
+      const flags = pattern.variants[index].flips >> (3 * Number(key[0]));
+      let [u, v] = uv;
+      if (flags & 4) [u, v] = [v, u];
+      assert.deepEqual([flags & 1 ? 1-u : u, flags & 2 ? 1-v : v], transformed.get(key));
+    }
+  }
+});

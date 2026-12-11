@@ -176,3 +176,27 @@ test('scenes in separate project tabs share the clipboard and keep independent h
   assert.equal(second.blocks.size, 0);
   assert.deepEqual(first.clipboardSize, [1, 1, 1]);
 });
+
+test('streamed section edits preserve block entities and roll back invalid batches', async () => {
+  const scene = new BuildScene(emptyProject());
+  const chest = { name: 'minecraft:chest' };
+  const stone = { name: 'minecraft:stone' };
+  const entity = { lootTable: 'minecraft:chests/simple_dungeon', lootTableSeed: '-987654321012345678' };
+  const entries = { length: 2048, *[Symbol.iterator]() {
+    for (let i = 0; i < this.length; i++) yield [i, -1, 0, i === 2047 ? chest : stone];
+  } };
+  const key = '2047,-1,0';
+  const revision = scene.revision;
+  await assert.rejects(scene.setBlockTuples(entries, undefined, undefined, new Map([[key, { invalid: true }]])), /未知字段/);
+  assert.equal(scene.revision, revision);
+  assert.equal(scene.blocks.size, 0);
+  await scene.setBlockTuples(entries, undefined, undefined, new Map([[key, entity]]));
+  assert.deepEqual(scene.blocks.get(key).blockEntity, entity);
+  await scene.setBlockTuples(entries);
+  assert.deepEqual(scene.blocks.get(key).blockEntity, entity);
+  await scene.undo();
+  assert.equal(scene.blocks.size, 0);
+  await scene.redo();
+  assert.equal(scene.blocks.size, 2048);
+  assert.deepEqual(scene.blocks.get(key).blockEntity, entity);
+});

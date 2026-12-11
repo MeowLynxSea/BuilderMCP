@@ -7,6 +7,7 @@
 // building model, so later calls can count from them, rebuild or re-parameterize
 // them in place, or remove whole subtrees cleanly.
 
+import { CellMap, CellSet, cellPosition as parseTriple } from './cell-map.ts';
 import limitSettings from '../mcp-limits.json' with { type: 'json' };
 import { bindAssetParams, createAssetRegistry, parseAsset, projectAssetsOf } from './assets.ts';
 import { evaluate, evaluateCondition } from './expression.ts';
@@ -58,6 +59,20 @@ import type {
   Variables,
   View,
 } from './types.ts';
+
+class PointBounds {
+  min = [Infinity, Infinity, Infinity];
+  max = [-Infinity, -Infinity, -Infinity];
+  include(point: number[]) {
+    for (let axis = 0; axis < 3; axis++) {
+      this.min[axis] = Math.min(this.min[axis], point[axis]);
+      this.max[axis] = Math.max(this.max[axis], point[axis]);
+    }
+  }
+  box(): Box | null {
+    return Number.isFinite(this.min[0]) ? boxBetween(this.min, this.max) : null;
+  }
+}
 
 const CONTROL = ['op', 'id', 'repeat', 'use', 'args', 'when'];
 const ASSET_CONTROL = ['component', 'assembly', 'id', 'at', 'facing', 'rotation', 'mirror', 'params', 'args', 'material_map', 'repeat', 'when'];
@@ -114,7 +129,7 @@ interface PlannedPart {
   definition?: ArchitecturalAsset;
   input: Record<string, unknown>;
   variables: Variables;
-  cells: Map<string, BlockState | null>;
+  cells: CellMap<BlockState | null>;
   box: Box | null;
   anchors: Anchors;
   refs: Refs;
@@ -292,14 +307,8 @@ const SUPPORT_SCAN_DEPTH = 32;
 const TERRAIN_EXAMPLE_LIMIT = 5;
 const STEP_DELTAS = Object.values(STEP);
 
-function parseTriple(key: string): [number, number, number] {
-  const first = key.indexOf(',');
-  const second = key.indexOf(',', first + 1);
-  return [Number(key.slice(0, first)), Number(key.slice(first + 1, second)), Number(key.slice(second + 1))];
-}
-
 function terrainReport(
-  construction: Set<string>, overlay: Map<string, BlockState | null>,
+  construction: CellSet, overlay: CellMap<BlockState | null>,
   before: (key: string) => BlockState | null, supportPoints?: number[][],
 ) {
   const footprint = new Map<string, number[]>();
@@ -465,16 +474,16 @@ export function planProcedure(procedure: unknown, {
   // Levels and axes named in this run count at once; the model takes them over at commit.
   const working: DatumModel = { levels: new Map(model.levels), axes: new Map(model.axes) };
   const planned = new Map<string, { anchors: Anchors; box: Box | null }>();
-  const overlay = new Map<string, BlockState | null>();
+  let overlay = new CellMap<BlockState | null>();
   const blockEntities = new Map<string, BlockEntity>();
   const space = sitePlan && spaceCheck(sitePlan, scene);
-  let gradingBase = new Map<string, BlockState | null>();
-  const gradeWrites = new Set<string>();
-  const terrainWrites = dryRun ? new Map<string, BlockState | null>() : undefined;
-  const construction = dryRun ? new Set<string>() : undefined;
+  let gradingBase = new CellMap<BlockState | null>();
+  const gradeWrites = new CellSet();
+  const terrainWrites = dryRun ? new CellMap<BlockState | null>() : undefined;
+  const construction = dryRun ? new CellSet() : undefined;
   const sceneBounds = scene.bounds;
   const blocks = scene.blocks;
-  const preRestores = only?.length ? model.restoresFor(only.filter(id => model.parts.has(id))) : new Map<string, BlockState | null>();
+  const preRestores = only?.length ? model.restoresFor(only.filter(id => model.parts.has(id))) : new CellMap<BlockState | null>();
   // The columns a step leaves alone, kept for as long as the run lasts: the
   // blocks in them are not settled by the connections of their neighbours.
   // The columns are asked about one at a time, in the space of the step that
@@ -558,9 +567,16 @@ export function planProcedure(procedure: unknown, {
   // part that holds it.
   const partsById = new Map<string, PlannedPart>();
   const ids = new Set<string>();
-  const fresh = new Map<string, BlockState | null>();
+  const priorStates = new CellMap<BlockState>();
   // The part that wrote a cell last, for as long as it stands: its settled state is the one to remember.
-  const last = new Map<string, string | undefined>();
+  let writers: CellMap<string | undefined> | undefined;
+  let firstWriter: string | undefined;
+  let hasWrites = false;
+  function markWriter(x: number, y: number, z: number, owner: string | undefined) {
+    if (!hasWrites) { firstWriter = owner; hasWrites = true; }
+    else if (!writers && firstWriter !== owner) writers = overlay.withValue(firstWriter);
+    writers?.setAt(x, y, z, owner);
+  }
   // The leaves of doors, which must still stand once every step has run.
   const guards: { tag: string; guard: [number, number, number, BlockState] }[] = [];
 
@@ -678,9 +694,9 @@ export function planProcedure(procedure: unknown, {
     activeOnly: string[] | undefined,
     recordStepReports: boolean,
     containerCollector?: {
-      cells: Map<string, BlockState | null>;
-      worldPoints: [number, number, number][];
-      localPoints: [number, number, number][];
+      cells: CellMap<BlockState | null>;
+      worldBounds: PointBounds;
+      localBounds: PointBounds;
       children: string[];
     },
   ) {
@@ -731,9 +747,9 @@ export function planProcedure(procedure: unknown, {
               if (effectiveId !== undefined) ids.add(effectiveId);
               const claimOwner = effectiveId ?? frame.parentWorldId;
               const mine = effectiveId !== undefined
-                ? new Map<string, BlockState | null>()
+                ? new CellMap<BlockState | null>()
                 : containerCollector?.cells;
-              const touched = new Set<string>();
+              const touched = recordStepReports && !effectiveId ? new CellSet() : undefined;
               const grade = one.op === 'grade_site';
               if (grade && effectiveId !== undefined) gradingBase = model.restoresFor([effectiveId]);
               const plan = planStep(one.op, argumentsOf(one), ctx, variables);
@@ -753,7 +769,7 @@ export function planProcedure(procedure: unknown, {
                 space?.check(x, y, z, key, state, `${tag} grading restore`, activeOwners);
                 overlay.set(key, state);
                 if (!hasRelationalInOverlay && isRelational(state)) hasRelationalInOverlay = true;
-                last.set(key, claimOwner);
+                markWriter(x, y, z, claimOwner);
                 gradeWrites.add(key);
                 terrainWrites?.set(key, state);
               }
@@ -765,6 +781,10 @@ export function planProcedure(procedure: unknown, {
               const worldMins = [Infinity, Infinity, Infinity];
               const worldMaxs = [-Infinity, -Infinity, -Infinity];
 
+              // A first named primitive supplies the overlay itself. Detach it
+              // before later steps can overwrite cells belonging to this part.
+              const shareOverlay = effectiveId !== undefined && !overlay.size;
+              if (shareOverlay) overlay = mine!;
               plan.emit({
                 put(lx, ly, lz, localState) {
                   if (++puts > blockLimit) throw new Error(`the procedure writes more than ${blockLimit.toLocaleString('en-US')} blocks. Split it into several calls.`);
@@ -772,9 +792,9 @@ export function planProcedure(procedure: unknown, {
                   const state = frame.toWorldState(localState);
                   const key = `${wx},${wy},${wz}`;
                   if (space) space.check(wx, wy, wz, key, state, tag, activeOwners);
-                  if (mine) mine.set(key, state);
-                  touched.add(key);
-                  overlay.set(key, state);
+                  if (mine && !shareOverlay) mine.setAt(wx, wy, wz, state);
+                  touched?.add(key);
+                  overlay.setAt(wx, wy, wz, state);
                   blockEntities.delete(key);
                   if (!hasRelationalInOverlay && isRelational(state)) hasRelationalInOverlay = true;
                   if (grade) gradeWrites.add(key);
@@ -783,7 +803,7 @@ export function planProcedure(procedure: unknown, {
                     terrainWrites?.set(key, state);
                     construction?.delete(key);
                   } else construction?.add(key);
-                  if (claimOwner !== undefined || last.size) last.set(key, claimOwner);
+                  markWriter(wx, wy, wz, claimOwner);
                   if (lx < localMins[0]) localMins[0] = lx;
                   if (ly < localMins[1]) localMins[1] = ly;
                   if (lz < localMins[2]) localMins[2] = lz;
@@ -798,6 +818,8 @@ export function planProcedure(procedure: unknown, {
                   if (wz > worldMaxs[2]) worldMaxs[2] = wz;
                 },
               });
+
+              if (shareOverlay) overlay = mine!.copy();
 
               for (const [gx, gy, gz, gState] of plan.guards ?? []) {
                 const [wx, wy, wz] = frame.toWorldPoint([gx, gy, gz]);
@@ -828,8 +850,10 @@ export function planProcedure(procedure: unknown, {
               }
 
               if (containerCollector && Number.isFinite(worldMins[0])) {
-                containerCollector.worldPoints.push(worldMins as [number, number, number], worldMaxs as [number, number, number]);
-                containerCollector.localPoints.push(localMins as [number, number, number], localMaxs as [number, number, number]);
+                containerCollector.worldBounds.include(worldMins);
+                containerCollector.worldBounds.include(worldMaxs);
+                containerCollector.localBounds.include(localMins);
+                containerCollector.localBounds.include(localMaxs);
               }
 
               const localAnchorsObj = localBox ? { ...anchorsOf(localBox), ...localRefs } : { ...localRefs };
@@ -859,7 +883,7 @@ export function planProcedure(procedure: unknown, {
                 steps.push({
                   ...(effectiveId === undefined ? {} : { id: effectiveId }),
                   op: one.op,
-                  blocks: touched.size,
+                  blocks: touched?.size ?? mine!.size,
                   ...(plan.metrics && { metrics: plan.metrics }),
                 });
               }
@@ -919,11 +943,11 @@ export function planProcedure(procedure: unknown, {
                 nextOwners,
               );
 
-              const ownCells = new Map<string, BlockState | null>();
+              const ownCells = new CellMap<BlockState | null>();
               const collector = {
                 cells: ownCells,
-                worldPoints: [] as [number, number, number][],
-                localPoints: [] as [number, number, number][],
+                worldBounds: new PointBounds(),
+                localBounds: new PointBounds(),
                 children: [] as string[],
               };
 
@@ -963,17 +987,17 @@ export function planProcedure(procedure: unknown, {
                   }
                   const key = `${wx},${wy},${wz}`;
                   if (space) space.check(wx, wy, wz, key, state, tag, nextOwners);
-                  ownCells.set(key, state);
-                  overlay.set(key, state);
+                  ownCells.setAt(wx, wy, wz, state);
+                  overlay.setAt(wx, wy, wz, state);
                   const entity = entityByVoxel.get(i);
                   if (entity) blockEntities.set(key, structuredClone(entity));
                   else blockEntities.delete(key);
                   if (!hasRelationalInOverlay && isRelational(state)) hasRelationalInOverlay = true;
                   if (gradeWrites.size) gradeWrites.delete(key);
                   construction?.add(key);
-                  if (claimOwner !== undefined || last.size) last.set(key, claimOwner);
-                  collector.worldPoints.push([wx, wy, wz]);
-                  collector.localPoints.push([lx, ly, lz]);
+                  markWriter(wx, wy, wz, claimOwner);
+                  collector.worldBounds.include([wx, wy, wz]);
+                  collector.localBounds.include([lx, ly, lz]);
                   voxelBlocksWritten++;
                 }
               }
@@ -988,48 +1012,17 @@ export function planProcedure(procedure: unknown, {
                   depth + 1,
                   childOnly,
                   false,
-                  registerChildren ? collector : {
-                    cells: ownCells,
-                    worldPoints: collector.worldPoints,
-                    localPoints: collector.localPoints,
-                    children: collector.children,
-                  },
+                  collector,
                 );
               }
 
               // Compute tight world & local boxes for this instance.
-              let worldBox: Box | null = null;
-              if (collector.worldPoints.length) {
-                const wMin = [Infinity, Infinity, Infinity];
-                const wMax = [-Infinity, -Infinity, -Infinity];
-                for (const [x, y, z] of collector.worldPoints) {
-                  if (x < wMin[0]) wMin[0] = x;
-                  if (y < wMin[1]) wMin[1] = y;
-                  if (z < wMin[2]) wMin[2] = z;
-                  if (x > wMax[0]) wMax[0] = x;
-                  if (y > wMax[1]) wMax[1] = y;
-                  if (z > wMax[2]) wMax[2] = z;
-                }
-                worldBox = { min: wMin, max: wMax, size: wMin.map((v, i) => wMax[i] - v + 1) };
-              }
+              let worldBox = collector.worldBounds.box();
               for (const childId of collector.children) {
                 worldBox = unionBox(worldBox, planned.get(childId)?.box);
               }
 
-              let localBox: Box | null = null;
-              if (collector.localPoints.length) {
-                const lMin = [Infinity, Infinity, Infinity];
-                const lMax = [-Infinity, -Infinity, -Infinity];
-                for (const [x, y, z] of collector.localPoints) {
-                  if (x < lMin[0]) lMin[0] = x;
-                  if (y < lMin[1]) lMin[1] = y;
-                  if (z < lMin[2]) lMin[2] = z;
-                  if (x > lMax[0]) lMax[0] = x;
-                  if (y > lMax[1]) lMax[1] = y;
-                  if (z > lMax[2]) lMax[2] = z;
-                }
-                localBox = { min: lMin, max: lMax, size: lMin.map((v, i) => lMax[i] - v + 1) };
-              }
+              const localBox = collector.localBounds.box();
 
               // Evaluate custom asset anchors in childFrame's local space, then transform into parent & world space.
               const childCtx = makeCtx(childFrame);
@@ -1061,9 +1054,11 @@ export function planProcedure(procedure: unknown, {
                 const pMax = [0, 1, 2].map(i => Math.max(c1[i], c2[i]));
                 parentLocalBox = { min: pMin, max: pMax, size: pMin.map((v, i) => pMax[i] - v + 1) };
                 if (containerCollector) {
-                  containerCollector.localPoints.push(pMin as [number, number, number], pMax as [number, number, number]);
+                  containerCollector.localBounds.include(pMin);
+                  containerCollector.localBounds.include(pMax);
                   if (worldBox) {
-                    containerCollector.worldPoints.push(worldBox.min as [number, number, number], worldBox.max as [number, number, number]);
+                    containerCollector.worldBounds.include(worldBox.min);
+                    containerCollector.worldBounds.include(worldBox.max);
                   }
                 }
               }
@@ -1110,7 +1105,7 @@ export function planProcedure(procedure: unknown, {
 
               // Count unique blocks placed by this component/assembly for step reporting.
               if (recordStepReports) {
-                const unique = new Set<string>(ownCells.keys());
+                const unique = new CellSet(ownCells.keys());
                 const visitSubtree = (childIds: string[]) => {
                   for (const cid of childIds) {
                     const p = partsById.get(cid);
@@ -1149,6 +1144,7 @@ export function planProcedure(procedure: unknown, {
   }
 
   runSteps(document.steps, initialVariables ?? {}, rootFrame, 'steps', 0, only, true);
+  const last = writers ?? (firstWriter !== undefined ? overlay.withValue(firstWriter) : undefined);
 
   // The blocks the catalog does not have are named all at once, so a long
   // procedure is put right in one round instead of one block per round.
@@ -1184,18 +1180,18 @@ export function planProcedure(procedure: unknown, {
   for (const id of replacedRoots) {
     if (model.parts.has(id)) for (const desc of model.descendantIds(id)) leaving.add(desc);
   }
-  const shadowedCells = new Set<string>();
+  const shadowedCells = new CellSet();
   if (leaving.size) {
     const positions = new Map<string, number>();
     for (const id of model.parts.keys()) positions.set(id, positions.size);
     for (const part of parts) if (!positions.has(part.id)) positions.set(part.id, positions.size);
-    const runTop = new Map<string, number>();
+    const runTop = new CellMap<number>();
     for (const part of parts) for (const key of part.cells.keys()) {
       if (!model.claims.has(key)) continue;
       runTop.set(key, Math.max(runTop.get(key) ?? -1, positions.get(part.id)!));
     }
     for (const key of overlay.keys()) {
-      const writer = last.get(key);
+      const writer = last?.get(key);
       if (!writer || !leaving.has(writer)) continue;
       const top = model.claims.get(key)?.findLast(id => !leaving.has(id));
       if (!top || positions.get(top)! <= (runTop.get(key) ?? -1)) continue;
@@ -1209,7 +1205,7 @@ export function planProcedure(procedure: unknown, {
   // The blocks in a column a part left alone are not put back: they stay as
   // they are when the part is built again. Only the blocks of that part are
   // left alone; another part that stands over them still gives way.
-  for (const key of [...restores.keys()]) {
+  for (const key of restores.keys()) {
     const stack = model.claims.get(key) ?? [];
     let owner: string | undefined;
     for (let index = stack.length - 1; index >= 0; index--) {
@@ -1238,7 +1234,7 @@ export function planProcedure(procedure: unknown, {
 
   if (hasRelationalInOverlay || sceneHasRelational) {
     // The blocks the run wrote itself: their connections are settled as well.
-    const explicitWrites = new Set(overlay.keys());
+    const explicitWrites = preserveChecks.length ? overlay.copy() : undefined;
     const seeds: number[][] = [];
     for (const [key, state] of overlay) {
       if (gradeWrites.size && gradeWrites.has(key)) continue;
@@ -1257,9 +1253,9 @@ export function planProcedure(procedure: unknown, {
         // A block that is only written to settle a connection is left alone in
         // a column a step left alone; a block the run wrote itself still has
         // its connections settled.
-        if (shadowedCells.has(key) || (!explicitWrites.has(key) && leavesAloneColumn(x, z))) continue;
+        if (shadowedCells.has(key) || (explicitWrites && !explicitWrites.has(key) && leavesAloneColumn(x, z))) continue;
         if (space && !sameState(state, postRestoreView.get(x, y, z))) {
-          const owner = last.get(key) ?? model.claims.get(key)?.at(-1);
+          const owner = last?.get(key) ?? model.claims.get(key)?.at(-1);
           space.check(x, y, z, key, state, 'block connections', ownerChainFor(owner));
         }
         overlay.set(key, state);
@@ -1270,39 +1266,49 @@ export function planProcedure(procedure: unknown, {
   // Keep excavation claims and the earlier blocks a named grading step cut through.
   for (const part of parts) {
     const isGradePart = part.op === 'grade_site';
-    for (const [key, state] of part.cells) {
+    for (const [x, y, z, state] of part.cells.tuples()) {
       // A cell a part above stands on is still held by this part.
-      if (shadowedCells.has(key)) continue;
-      if (state === null ? !isGradePart : !overlay.get(key) && !(gradeWrites.size && gradeWrites.has(key))) {
+      if (shadowedCells.size && shadowedCells.hasAt(x, y, z)) continue;
+      if (state === null ? !isGradePart : !overlay.getAt(x, y, z) && !gradeWrites.hasAt(x, y, z)) {
         // A part that took blocks away keeps the box of the place it took them from.
         if (state === null) part.keepBox = true;
-        part.cells.delete(key);
+        part.cells.delete(`${x},${y},${z}`);
       }
     }
   }
-  // What the cells of the new parts held before any part claimed them, as they are now, before anything is written.
-  if (blocks.size) {
-    for (const part of parts) for (const key of part.cells.keys()) {
-      if (!model.claims.has(key)) {
-        const [x, y, z] = parseTriple(key);
-        fresh.set(key, blocks.stateAt(x, y, z) ?? null);
-      }
-    }
-  } else {
-    for (const part of parts) for (const key of part.cells.keys()) {
-      if (!model.claims.has(key)) fresh.set(key, null);
-    }
+  // Part coordinates already identify where baseline entries may be needed.
+  // New construction normally covers air, so only retain non-air originals.
+  const priorClaims = model.claims.copy();
+  if (blocks.size) for (const part of parts) for (const [x, y, z] of part.cells.tuples()) {
+    const state = blocks.stateAt(x, y, z);
+    if (state && !priorClaims.hasAt(x, y, z)) priorStates.setAt(x, y, z, state);
   }
   // Cells that end as they began are left out, and parts being rebuilt first give back what they covered.
-  const entries: [number, number, number, BlockState | null][] = [];
-  const finalCells = restores.size ? new Map([...restores, ...overlay]) : overlay;
-  for (const [key, state] of finalCells) {
-    const [x, y, z] = parseTriple(key);
+  const finalCells = restores.size ? restores.copy() : overlay;
+  if (restores.size) for (const [x, y, z, state] of overlay.tuples()) finalCells.setAt(x, y, z, state);
+  // Most large fills change every cell. Keep their existing pages. When a
+  // no-op occurs, collect only actual writes (including entity-only edits).
+  let filtered: CellMap<BlockState | null> | undefined;
+  let visited = 0;
+  for (const [x, y, z, state] of finalCells.tuples()) {
+    const key = `${x},${y},${z}`;
     const current = blocks.size ? (blocks.stateAt(x, y, z) ?? null) : null;
-    if (sameState(current, state) && !blockEntities.has(key)) continue;
-    if (space && !overlay.has(key)) space.check(x, y, z, key, state, 'part restore', ownerChainFor(model.claims.get(key)?.at(-1)));
-    entries.push([x, y, z, state]);
+    if (sameState(current, state) && !blockEntities.has(key)) {
+      if (!filtered) {
+        filtered = new CellMap();
+        let prefix = 0;
+        for (const entry of finalCells.tuples()) {
+          if (prefix++ === visited) break;
+          filtered.setAt(...entry);
+        }
+      }
+    } else {
+      if (space && !overlay.has(key)) space.check(x, y, z, key, state, 'part restore', ownerChainFor(model.claims.get(key)?.at(-1)));
+      filtered?.setAt(x, y, z, state);
+    }
+    visited++;
   }
+  const writes = filtered ?? finalCells;
   const spaceReport = space?.report();
   if (spaceReport && !spaceReport.ok) {
     const first = spaceReport.examples[0];
@@ -1317,7 +1323,7 @@ export function planProcedure(procedure: unknown, {
 
   const subtreeBlockCount = (part: PlannedPart): number => {
     if (!part.children?.length) return part.cells.size;
-    const keys = new Set<string>(part.cells.keys());
+    const keys = new CellSet(part.cells.keys());
     const walk = (idsList: string[]) => {
       for (const cid of idsList) {
         const child = partsById.get(cid);
@@ -1388,7 +1394,8 @@ export function planProcedure(procedure: unknown, {
   };
 
   return {
-    entries,
+    get entries() { return Array.from(writes.tuples()); },
+    writes: writes.asTuples(),
     blockEntities,
     parts,
     /** What the call reports: each step with the blocks it wrote, and each part with the box and anchors later steps can count from. */
@@ -1411,7 +1418,7 @@ export function planProcedure(procedure: unknown, {
             ...(Object.keys(part.refs).length ? { refs: part.refs } : {}),
           };
         }),
-        changes: entries.length,
+        changes: writes.size,
       };
     },
     /** Takes the plan into the ledger once the scene holds it. */
@@ -1425,12 +1432,17 @@ export function planProcedure(procedure: unknown, {
         // The state a part holds is the one it wrote. A cell a part above
         // stands on is not written this time, so the part keeps what it wrote
         // there before.
-        resolveState: (key, own) => {
-          if (last.get(key) !== id) return own;
-          return overlay.has(key) ? overlay.get(key)! : own;
+        resolveState: (x, y, z, own) => {
+          if (last?.getAt(x, y, z) !== id) return own;
+          const finalState = overlay.getAt(x, y, z);
+          return finalState === undefined ? own : finalState;
         },
       }));
-      for (const [key, state] of fresh) if (!model.claims.has(key) && !model.baseline.has(key)) model.baseline.set(key, state);
+      for (const part of parts) for (const [x, y, z] of part.cells.tuples()) {
+        if (!priorClaims.hasAt(x, y, z) && !model.claims.hasAt(x, y, z) && !model.baseline.hasAt(x, y, z)) {
+          model.baseline.setAt(x, y, z, priorStates.getAt(x, y, z) ?? null);
+        }
+      }
       model.levels = working.levels;
       model.axes = working.axes;
       model.rebuildBatch(replacedRoots, rebuilt);

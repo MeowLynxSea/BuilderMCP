@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three';
-import { CHUNK_SIZE, buildChunkMeshData, intersectChunkMeshData, mergeChunkMesh, mergeRegionMesh } from '../src/rendering/chunk-mesh.ts';
+import { BlockTextureArrays, CHUNK_SIZE, buildChunkMeshData, intersectChunkMeshData, mergeChunkMesh, mergeRegionMesh } from '../src/rendering/chunk-mesh.ts';
 import { GreedyMesher } from '../src/rendering/greedy-mesher.ts';
 import { BlockCatalog } from '../src/packs/resource-pack.ts';
 import { Viewport } from '../src/rendering/viewport.ts';
@@ -11,6 +11,26 @@ function quad() {
   geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(12).fill(1), 3));
   return geometry;
 }
+
+test('distant solid colors are restricted to opaque layers even in a shared texture page', () => {
+  const arrays = new BlockTextureArrays({
+    getContext: () => ({ getParameter: () => 256 }),
+    capabilities: { getMaxAnisotropy: () => 1 },
+  });
+  const pixels = new Uint8ClampedArray(24 * 8 * 4);
+  const image = { width: 24, height: 8, getContext: () => ({ getImageData: () => ({ data: pixels }) }) };
+  const { page } = arrays.add(image, true);
+  for (let i = 1; i <= 32; i++) {
+    const layer = arrays.add(image, true, undefined, false, i === 31 || i === 32);
+    assert.equal(layer.page, page);
+  }
+  assert.deepEqual([...page.opaqueLayers], [0x80000000, 1, 0, 0, 0, 0, 0, 0]);
+  assert.equal(page.flatMip, 4);
+  assert.equal(arrays.add(image, false, undefined, false, true).page.flatMip, null);
+  assert.equal(arrays.add(image, true, pixels, false, true).page.flatMip, null);
+  assert.equal(arrays.add(image, true, undefined, true).page.flatMip, null);
+  arrays.dispose();
+});
 
 test('merged chunk meshes keep texture layers and local cell coordinates for picking', () => {
   const geometry = quad();

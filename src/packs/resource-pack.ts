@@ -1,3 +1,5 @@
+import { cubePattern } from '../rendering/weighted-cube.ts';
+import type { CubeVariant } from '../rendering/weighted-cube.ts';
 import { strFromU8, unzip } from 'fflate';
 import { DEFAULT_LOCALE, ENGLISH_LOCALE, normalizeLocale } from './locales.ts';
 import { isAir, stateOf } from '../core/scene.ts';
@@ -323,16 +325,17 @@ function categoryOf(name: string): string {
   return 'decor';
 }
 
+const variantWeight = (entry: JsonObject) => Number.isSafeInteger(entry.weight) && entry.weight > 0 ? Math.min(entry.weight, 100_000) : 1;
+
 function chooseWeighted(value: unknown, pos: [number, number, number], salt: number): JsonObject | undefined {
   if (!Array.isArray(value)) return value as JsonObject;
   const candidates = value.filter(entry => typeof (entry as JsonObject)?.model === 'string') as JsonObject[];
-  const weight = (entry: JsonObject) => Number.isSafeInteger(entry.weight) && entry.weight > 0 ? Math.min(entry.weight, 100_000) : 1;
-  const total = candidates.reduce((sum, entry) => sum + weight(entry), 0);
+  const total = candidates.reduce((sum, entry) => sum + variantWeight(entry), 0);
   const [x, y, z] = pos;
   let seed = Math.imul(x, 73428767) ^ Math.imul(y, 912931) ^ Math.imul(z, 438289) ^ salt;
   seed = Math.imul(seed ^ (seed >>> 16), 0x45d9f3b);
   let bucket = ((seed ^ (seed >>> 16)) >>> 0) % total;
-  return candidates.find(entry => (bucket -= weight(entry)) < 0);
+  return candidates.find(entry => (bucket -= variantWeight(entry)) < 0);
 }
 
 export class BlockCatalog {
@@ -704,6 +707,24 @@ export class BlockCatalog {
       }
     }
     return this.#modelParts(state, [0, 0, 0]);
+  }
+
+  weightedCube(state: BlockState) {
+    const def = this.states.get(state.name);
+    if (!def || partsOf(def).length || (this.hasFluidTextures && this.#fluidOf(state))) return null;
+    const choices = variantsOf(def);
+    const props = { ...this.blocks.get(state.name)?.state.properties, ...state.properties };
+    const choice = choices.find(([key]) => key && accepts(variantCondition(key), props)) ?? choices.find(([key]) => !key) ?? choices[0];
+    const candidates = choice?.[1];
+    if (!Array.isArray(candidates) || candidates.length < 2 || candidates.length > 16) return null;
+    const variants: CubeVariant[] = [];
+    for (const candidate of candidates) {
+      if (typeof candidate?.model !== 'string' || candidate.x || candidate.z || candidate.uvlock || ![0, 90, 180, 270].includes(candidate.y ?? 0)) return null;
+      const model = this.modelRef(candidate.model, namespaceOf(state.name));
+      if (!model) return null;
+      variants.push({ model, turns: (candidate.y ?? 0) / 90, weight: variantWeight(candidate) });
+    }
+    return cubePattern(this, variants);
   }
 
   uniformPart(state: BlockState) {

@@ -5,6 +5,9 @@
 // is remembered, so re-running or removing a part puts back exactly what it
 // covered and leaves everything else, manual edits included, alone.
 
+import { coordinateArray, PartIndex } from './part-index.ts';
+import type { Coordinates, PaletteIndices } from './part-index.ts';
+import { CellMap, CellSet, cellPosition, isCellKey } from './cell-map.ts';
 import { sameState, stateKey } from '../core/scene.ts';
 import type { BuildScene } from '../core/scene.ts';
 import type { Anchors, AnchorValue, ArchitecturalAsset, AssetTier, AssetTransform, Axis, BlockState, Box, Level, Model, Part, Refs, Variables } from './types.ts';
@@ -61,67 +64,33 @@ export function anchorValue(anchors: Anchors | undefined, name: string): AnchorV
  * A part from what one step planned. `entries` are [x, y, z, state] for every
  * cell it wrote; `refs` are further anchors the step has for later steps.
  */
-export function partOf({ id, op, tier, assetId, parent, children, transform, params, materialMap, seed, worldSeed, definition, input, variables, box, entries, refs = {}, keepBox }: PartInput): Part {
-  const palette: (BlockState | null)[] = [];
-  const codes = new Map<string, number>();
-  const stateCodes = new Map<BlockState | null, number>();
-  const cells = new Int32Array(entries.length * 3);
-  const indices = new Uint32Array(entries.length);
-  const at = new Map<string, number>();
-  for (let index = 0; index < entries.length; index++) {
-    const entry = entries[index];
-    const x = entry[0], y = entry[1], z = entry[2], state = entry[3];
-    let code = stateCodes.get(state);
-    if (code === undefined) {
-      const key = state ? stateKey(state) : '__air__';
-      code = codes.get(key);
-      if (code === undefined) {
-        code = palette.push(state) - 1;
-        codes.set(key, code);
-      }
-      stateCodes.set(state, code);
-    }
-    const offset = index * 3;
-    cells[offset] = x;
-    cells[offset + 1] = y;
-    cells[offset + 2] = z;
-    indices[index] = code;
-    at.set(`${x},${y},${z}`, index);
-  }
-  const hasContent = entries.length > 0 || Boolean(children?.length);
-  const effectiveBox = hasContent || keepBox ? box : null;
-  return {
-    id, op,
-    ...(tier ? { tier } : {}),
-    ...(assetId ? { assetId } : {}),
-    ...(parent ? { parent } : {}),
-    ...(children?.length ? { children: [...children] } : {}),
-    ...(transform ? { transform } : {}),
-    ...(params ? { params } : {}),
-    ...(materialMap ? { materialMap } : {}),
-    ...(seed !== undefined ? { seed } : {}),
-    ...(worldSeed !== undefined ? { worldSeed } : {}),
-    ...(definition ? { definition } : {}),
-    input, variables, palette, cells, indices, at, refs,
-    box: effectiveBox,
-    anchors: effectiveBox ? { ...anchorsOf(effectiveBox), ...refs } : { ...refs },
-  };
+export function partOf({ entries, ...part }: PartInput): Part {
+  return packPart(part, entries, entries.length);
 }
 
-export function partFromCells({ id, op, tier, assetId, parent, children, transform, params, materialMap, seed, worldSeed, definition, input, variables, box, cellMap, resolveState, refs = {}, keepBox }: Omit<PartInput, 'entries'> & {
-  cellMap: Map<string, BlockState | null>;
-  resolveState: (key: string, own: BlockState | null) => BlockState | null;
+type PartMetadata = Omit<PartInput, 'entries'>;
+type CellTuple = [number, number, number, BlockState | null];
+type ResolveCell = (x: number, y: number, z: number, own: BlockState | null) => BlockState | null;
+
+export function partFromCells({ cellMap, resolveState, ...part }: PartMetadata & {
+  cellMap: CellMap<BlockState | null>;
+  resolveState: ResolveCell;
 }): Part {
-  const count = cellMap.size;
+  return packPart(part, cellMap.tuples(), cellMap.size, resolveState);
+}
+
+function packPart({ id, op, tier, assetId, parent, children, transform, params, materialMap, seed, worldSeed, definition, input, variables, box, refs = {}, keepBox }: PartMetadata,
+  entries: Iterable<CellTuple>, count: number, resolveState?: ResolveCell): Part {
   const palette: (BlockState | null)[] = [];
   const codes = new Map<string, number>();
   const stateCodes = new Map<BlockState | null, number>();
-  const cells = new Int32Array(count * 3);
-  const indices = new Uint32Array(count);
-  const at = new Map<string, number>();
+  // The box is a capacity hint. An excavated or restored cell can lie outside it.
+  const InitialArray = coordinateArray(Math.min(...box?.min ?? [0]), Math.max(...box?.max ?? [0]));
+  let cells: Coordinates = new InitialArray(count * 3);
+  let indices: PaletteIndices = new Uint8Array(count);
   let index = 0;
-  for (const [key, own] of cellMap) {
-    const state = resolveState(key, own);
+  for (const [x, y, z, own] of entries) {
+    const state = resolveState ? resolveState(x, y, z, own) : own;
     let code = stateCodes.get(state);
     if (code === undefined) {
       const sKey = state ? stateKey(state) : '__air__';
@@ -132,14 +101,16 @@ export function partFromCells({ id, op, tier, assetId, parent, children, transfo
       }
       stateCodes.set(state, code);
     }
-    const first = key.indexOf(',');
-    const second = key.indexOf(',', first + 1);
+    const width = coordinateArray(Math.min(x, y, z), Math.max(x, y, z));
+    if (width.BYTES_PER_ELEMENT > cells.BYTES_PER_ELEMENT) cells = new width(cells);
+    if (code >= 256 && indices instanceof Uint8Array) indices = new Uint16Array(indices);
+    if (code >= 65536 && indices instanceof Uint16Array) indices = new Uint32Array(indices);
     const offset = index * 3;
-    cells[offset] = Number(key.slice(0, first));
-    cells[offset + 1] = Number(key.slice(first + 1, second));
-    cells[offset + 2] = Number(key.slice(second + 1));
-    indices[index] = code;
-    at.set(key, index);
+    cells[offset] = x;
+    cells[offset + 1] = y;
+    cells[offset + 2] = z;
+    // Typed arrays are zero-initialized. Uniform fills keep their zero pages lazy.
+    if (code) indices[index] = code;
     index++;
   }
   const hasContent = count > 0 || Boolean(children?.length);
@@ -156,7 +127,7 @@ export function partFromCells({ id, op, tier, assetId, parent, children, transfo
     ...(seed !== undefined ? { seed } : {}),
     ...(worldSeed !== undefined ? { worldSeed } : {}),
     ...(definition ? { definition } : {}),
-    input, variables, palette, cells, indices, at, refs,
+    input, variables, palette, cells, indices, at: new PartIndex(cells), refs,
     box: effectiveBox,
     anchors: effectiveBox ? { ...anchorsOf(effectiveBox), ...refs } : { ...refs },
   };
@@ -248,32 +219,38 @@ export interface Standing {
   covered: number;
 }
 
+function appendClaims(claims: CellMap<readonly string[]>, part: Part) {
+  const single = [part.id];
+  const transitions = new Map<readonly string[], readonly string[]>();
+  const cells = part.cells;
+  for (let i = 0; i < cells.length; i += 3) {
+    const x = cells[i], y = cells[i + 1], z = cells[i + 2];
+    const stack = claims.getAt(x, y, z);
+    if (stack?.at(-1) === part.id) continue;
+    let next = single as readonly string[];
+    if (stack) {
+      next = transitions.get(stack) ?? [...stack.filter(owner => owner !== part.id), part.id];
+      transitions.set(stack, next);
+    }
+    claims.setAt(x, y, z, next);
+  }
+}
+
 export class BimModel implements Model {
   levels = new Map<string, Level>();
   axes = new Map<string, Axis>();
   parts = new Map<string, Part>();
-  claims = new Map<string, string[]>();
-  baseline = new Map<string, BlockState | null>();
-  #sharedClaims = false;
+  claims = new CellMap<readonly string[]>();
+  baseline = new CellMap<BlockState | null>();
 
   copy() {
     const model = new BimModel();
     model.levels = new Map(this.levels);
     model.axes = new Map(this.axes);
     model.parts = new Map(this.parts);
-    model.claims = new Map(this.claims);
-    model.baseline = new Map(this.baseline);
-    this.#sharedClaims = true;
-    model.#sharedClaims = true;
+    model.claims = this.claims.copy();
+    model.baseline = this.baseline.copy();
     return model;
-  }
-
-  #mutableStack(key: string): string[] | undefined {
-    const stack = this.claims.get(key);
-    if (!stack || !this.#sharedClaims) return stack;
-    const cloned = stack.slice();
-    this.claims.set(key, cloned);
-    return cloned;
   }
 
   /** Returns id followed by all recursive child part IDs in this model. */
@@ -297,7 +274,7 @@ export class BimModel implements Model {
   /** Total unique cells owned by a part and all of its descendants. */
   totalBlocks(part: Part): number {
     if (!part.children?.length) return part.at.size;
-    const keys = new Set<string>();
+    const keys = new CellSet();
     for (const id of this.descendantIds(part.id)) {
       const node = this.parts.get(id);
       if (node) for (const key of node.at.keys()) keys.add(key);
@@ -310,7 +287,7 @@ export class BimModel implements Model {
    * those parts are gone, worked out without touching the ledger: the part beneath,
    * or the original block. Cells that another part keeps covered are left out.
    */
-  restoresFor(ids: Iterable<string>): Map<string, BlockState | null> {
+  restoresFor(ids: Iterable<string>, scene?: BuildScene): CellMap<BlockState | null> {
     const leaving = new Set<string>();
     for (const id of ids) {
       if (this.parts.has(id)) {
@@ -319,18 +296,17 @@ export class BimModel implements Model {
         leaving.add(id);
       }
     }
-    const restore = new Map<string, BlockState | null>();
+    const restore = new CellMap<BlockState | null>();
     for (const id of leaving) {
       for (const key of this.parts.get(id)?.at.keys() ?? []) {
         const stack = this.claims.get(key) ?? [];
         // A cell another part keeps covered does not change yet.
         if (!leaving.has(stack.at(-1)!)) continue;
         const under = stack.filter(part => !leaving.has(part)).at(-1);
-        if (under === undefined) restore.set(key, this.baseline.get(key) ?? null);
-        else {
-          const part = this.parts.get(under)!;
-          restore.set(key, part.palette[part.indices[part.at.get(key)!]]);
-        }
+        const part = under === undefined ? undefined : this.parts.get(under)!;
+        const state = part ? part.palette[part.indices[part.at.get(key)!]] : this.baseline.get(key) ?? null;
+        const [x, y, z] = cellPosition(key);
+        if (!scene || !sameState(scene.blocks.stateAt(x, y, z) ?? null, state)) restore.setAt(x, y, z, state);
       }
     }
     return restore;
@@ -344,21 +320,26 @@ export class BimModel implements Model {
   }
 
   /** Forgets a part and any nested children, and tells what their cells should hold once gone. */
-  release(id: string): Map<string, BlockState | null> {
+  release(id: string): CellMap<BlockState | null> {
     const root = this.parts.get(id);
-    const restore = new Map<string, BlockState | null>();
+    const restore = new CellMap<BlockState | null>();
     if (!root) return restore;
     const leaving = new Set(this.descendantIds(id));
-    const keys = new Set<string>();
+    const keys = new CellSet();
     for (const partId of leaving) {
       const node = this.parts.get(partId);
       if (node) for (const key of node.at.keys()) keys.add(key);
     }
+    const survivors = new Map<readonly string[], readonly string[]>();
     for (const key of keys) {
       const raw = this.claims.get(key);
       if (!raw) continue;
       const topLeaving = leaving.has(raw.at(-1)!);
-      const remaining = raw.filter(owner => !leaving.has(owner));
+      let remaining = survivors.get(raw);
+      if (!remaining) {
+        remaining = raw.filter(owner => !leaving.has(owner));
+        survivors.set(raw, remaining);
+      }
       if (!remaining.length) {
         this.claims.delete(key);
         if (topLeaving) restore.set(key, this.baseline.get(key) ?? null);
@@ -378,6 +359,8 @@ export class BimModel implements Model {
       }
     }
     for (const partId of leaving) this.parts.delete(partId);
+    this.claims.compact();
+    this.baseline.compact();
     return restore;
   }
 
@@ -399,7 +382,7 @@ export class BimModel implements Model {
    * order of the claims survives a save and a reopen as well.
    */
   rebuildBatch(replacedRoots: Iterable<string>, nextParts: Part[]) {
-    const oldKeys = new Set<string>();
+    const oldKeys = new CellSet();
     const removing = new Set<string>();
     for (const id of replacedRoots) {
       if (this.parts.has(id)) {
@@ -418,12 +401,8 @@ export class BimModel implements Model {
     for (const id of removing) {
       for (const key of this.parts.get(id)?.at.keys() ?? []) oldKeys.add(key);
     }
-    const nextOwners = new Map<string, string[]>();
-    for (const part of nextParts) for (const key of part.at.keys()) {
-      const owners = nextOwners.get(key);
-      if (owners) owners.push(part.id);
-      else nextOwners.set(key, [part.id]);
-    }
+    const nextOwners = new CellMap<readonly string[]>();
+    for (const part of nextParts) appendClaims(nextOwners, part);
     // The parts that are built again keep their place in the ledger; the parts
     // that are gone leave it.
     const replaced = new Set(nextParts.map(part => part.id));
@@ -436,29 +415,35 @@ export class BimModel implements Model {
     const positions = new Map<string, number>();
     let position = 0;
     for (const id of this.parts.keys()) positions.set(id, position++);
-    const affected = new Set(oldKeys);
+    const affected = oldKeys;
     for (const key of nextOwners.keys()) affected.add(key);
+    const empty: readonly string[] = [];
+    const merged = new Map<readonly string[], Map<readonly string[], readonly string[]>>();
     for (const key of affected) {
-      const stack = (this.claims.get(key) ?? []).filter(id => !removing.has(id));
-      stack.push(...nextOwners.get(key) ?? []);
-      if (!stack.length) { this.claims.delete(key); continue; }
-      this.claims.set(key, stack.sort((a, b) => positions.get(a)! - positions.get(b)!));
+      const before = this.claims.get(key) ?? empty;
+      const added = nextOwners.get(key) ?? empty;
+      let byAdded = merged.get(before);
+      if (!byAdded) merged.set(before, byAdded = new Map());
+      let stack = byAdded.get(added);
+      if (!stack) {
+        stack = [...before.filter(id => !removing.has(id)), ...added].sort((a, b) => positions.get(a)! - positions.get(b)!);
+        byAdded.set(added, stack);
+      }
+      if (stack.length) this.claims.set(key, stack);
+      else {
+        this.claims.delete(key);
+        this.baseline.delete(key);
+      }
     }
-    // A cell the new run no longer covers is back where it began, and need not be remembered.
-    for (const key of oldKeys) if (!this.claims.has(key)) this.baseline.delete(key);
+    this.claims.compact();
+    this.baseline.compact();
   }
 
   /** Stores a part as the last writer of its cells. Cells it takes over stay listed under the part beneath. */
   record(part: Part) {
     this.parts.delete(part.id);
     this.parts.set(part.id, part);
-    for (const key of part.at.keys()) {
-      const stack = this.#mutableStack(key);
-      if (!stack) { this.claims.set(key, [part.id]); continue; }
-      const at = stack.indexOf(part.id);
-      if (at >= 0) stack.splice(at, 1);
-      stack.push(part.id);
-    }
+    appendClaims(this.claims, part);
   }
 
   /**
@@ -479,13 +464,13 @@ export class BimModel implements Model {
         const current = blocks.stateAt(x, y, z);
         const expected = palette[indices[index]];
         if (expected ? current !== undefined && sameState(current, expected) : current === undefined) { intact++; continue; }
-        const stack = this.claims.get(`${x},${y},${z}`);
+        const stack = this.claims.getAt(x, y, z);
         if (stack && stack.at(-1) !== part.id && this.parts.has(stack.at(-1)!)) covered++;
       }
       return { intact, covered };
     }
     const subtree = new Set(this.descendantIds(part.id));
-    const uniqueCells = new Map<string, [number, number, number]>();
+    const uniqueCells = new CellSet();
     for (const id of subtree) {
       const node = this.parts.get(id);
       if (!node) continue;
@@ -494,12 +479,13 @@ export class BimModel implements Model {
         const offset = index * 3;
         const x = cells[offset], y = cells[offset + 1], z = cells[offset + 2];
         const key = `${x},${y},${z}`;
-        if (!uniqueCells.has(key)) uniqueCells.set(key, [x, y, z]);
+        uniqueCells.add(key);
       }
     }
     let intact = 0;
     let covered = 0;
-    for (const [key, [x, y, z]] of uniqueCells) {
+    for (const key of uniqueCells) {
+      const [x, y, z] = cellPosition(key);
       const stack = this.claims.get(key) ?? [];
       let expectedOwner: string | undefined;
       for (let i = stack.length - 1; i >= 0; i--) {
@@ -554,9 +540,13 @@ export function restoreModel<T extends Model>(model: T, data: unknown) {
     (document.baseline !== undefined && !Array.isArray(document.baseline)) || (document.parts !== undefined && !Array.isArray(document.parts))) fail();
   model.levels = new Map(list(document.levels).map((level: any) => [String(level?.name), level] as [string, Level]));
   model.axes = new Map(list(document.axes).map((axis: any) => [String(axis?.label), axis] as [string, Axis]));
-  model.baseline = new Map(list(document.baseline).map(([key, state]: [string, BlockState | null]) => [key, state ?? null]));
+  model.baseline = new CellMap();
+  for (const [key, state] of list(document.baseline)) {
+    if (!isCellKey(key)) fail();
+    model.baseline.set(key, state ?? null);
+  }
   model.parts = new Map();
-  model.claims = new Map();
+  model.claims = new CellMap();
   for (const saved of list(document.parts)) {
     if (typeof saved?.id !== 'string' || !Array.isArray(saved.palette) || !Array.isArray(saved.cells) || !Array.isArray(saved.indices) || saved.cells.length % 3 || saved.indices.length * 3 !== saved.cells.length) fail();
     if (model.parts.has(saved.id) || saved.cells.some((n: number) => !Number.isInteger(n) || n < -2147483648 || n > 2147483647) ||
@@ -570,17 +560,23 @@ export function restoreModel<T extends Model>(model: T, data: unknown) {
     if (saved.definition !== undefined && (!saved.definition || typeof saved.definition !== 'object' || Array.isArray(saved.definition))) fail();
     const palette: (BlockState | null)[] = [];
     const codes = new Map<string, number>();
-    const cells = Int32Array.from(saved.cells);
-    const indices = Uint32Array.from(saved.indices);
-    const at = new Map<string, number>();
-    for (let index = 0; index * 3 < cells.length; index++) at.set(`${cells[index * 3]},${cells[index * 3 + 1]},${cells[index * 3 + 2]}`, index);
-    indices.forEach((code, index) => {
-      const state = saved.palette[code];
+    let min = 0, max = 0;
+    for (const n of saved.cells) {
+      if (n < min) min = n;
+      if (n > max) max = n;
+    }
+    const CoordArray = coordinateArray(min, max);
+    const cells = CoordArray.from(saved.cells);
+    const IndexArray = saved.palette.length <= 256 ? Uint8Array : saved.palette.length <= 65536 ? Uint16Array : Uint32Array;
+    const indices = new IndexArray(saved.indices.length);
+    const at = new PartIndex(cells);
+    for (let i = 0; i < indices.length; i++) {
+      const state = saved.palette[saved.indices[i]];
       if (state !== null && typeof state?.name !== 'string') fail();
       const key = state ? stateKey(state) : '__air__';
       if (!codes.has(key)) codes.set(key, palette.push(state) - 1);
-      indices[index] = codes.get(key)!;
-    });
+      indices[i] = codes.get(key)!;
+    }
     const refs: Refs = saved.refs ?? {};
     const box = saved.box;
     const part: Part = {
@@ -600,11 +596,7 @@ export function restoreModel<T extends Model>(model: T, data: unknown) {
       anchors: box ? { ...anchorsOf(box), ...refs } : { ...refs },
     };
     model.parts.set(part.id, part);
-    for (const key of at.keys()) {
-      const stack = model.claims.get(key);
-      if (stack) stack.push(part.id);
-      else model.claims.set(key, [part.id]);
-    }
+    appendClaims(model.claims, part);
   }
   return model;
 }

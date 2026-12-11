@@ -27,7 +27,7 @@ import { dataVersionFor, minecraftVersionFor } from '../core/minecraft-versions.
 import { ModelPreview } from '../rendering/model-preview.ts';
 import { BlockCatalog, loadArchive } from '../packs/resource-pack.ts';
 import type { ResourcePack } from '../packs/resource-pack.ts';
-import { BuildScene, boundsOf, cellKey, DEFAULT_BLOCK_LIMIT, emptyProject, exportBaseName, MAX_COORDINATE, samePoint, sameState } from '../core/scene.ts';
+import { BuildScene, boundsOf, cellKey, DEFAULT_BLOCK_LIMIT, emptyProject, exportBaseName, MAX_COORDINATE, samePoint } from '../core/scene.ts';
 import { sitePlanOf } from '../bim/site-plan.ts';
 import type { SitePlan } from '../bim/site-plan.ts';
 import {
@@ -1945,17 +1945,7 @@ function uniquePartId(model: BimModel, base: string | undefined): string | undef
 }
 
 async function applyBimPlan(scene: BuildScene, plan: ReturnType<typeof planProcedure>, nextDesign: BuildScene['design']) {
-  if (plan.blockEntities.size > 0) {
-    return scene.setBlocks(
-      plan.entries.map(([x, y, z, state]) => {
-        const entity = plan.blockEntities.get(`${x},${y},${z}`);
-        return entity !== undefined ? { pos: [x, y, z], state, blockEntity: entity } : { pos: [x, y, z], state };
-      }),
-      state => catalog.state(state as BlockState),
-      nextDesign,
-    );
-  }
-  return scene.setBlockTuples(plan.entries, state => catalog.state(state), nextDesign);
+  return scene.setBlockTuples(plan.writes, state => catalog.state(state), nextDesign, plan.blockEntities);
 }
 
 setAction('asset-place', async (payload: {
@@ -2161,14 +2151,7 @@ setAction('model-remove-part', async (partId: string) => {
       const model = modelOf(scene);
       if (!model.parts.has(partId)) return;
       const expanded = new Set(model.descendantIds(partId));
-      const entries: [number, number, number, BlockState | null][] = [];
-      for (const [key, state] of model.restoresFor([partId])) {
-        const first = key.indexOf(',');
-        const second = key.indexOf(',', first + 1);
-        const x = Number(key.slice(0, first)), y = Number(key.slice(first + 1, second)), z = Number(key.slice(second + 1));
-        const current = scene.blocks.stateAt(x, y, z) ?? null;
-        if (!sameState(current, state)) entries.push([x, y, z, state]);
-      }
+      const entries = model.restoresFor([partId], scene).asTuples();
       let updated: BimModel;
       if (expanded.size === model.parts.size) {
         updated = new BimModel();

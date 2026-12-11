@@ -54,7 +54,7 @@ test('only closed opaque candidates spanning a whole cell boundary can hide a ne
   assert.deepEqual(modelOcclusion(catalog, glass).occluders, []);
 });
 
-test('removing a block at a chunk boundary rebuilds both sides after updating the cell', () => {
+test('removing a block at a chunk boundary rebuilds both sides after updating the cell', async () => {
   const block = { pos: [-1, 5, 5], state: { name: 'test:panel' } };
   const key = cellKey(block.pos);
   const build = new BuildScene({ ...emptyProject(), blocks: [block, { ...block, pos: [0, 5, 5] }] });
@@ -62,7 +62,7 @@ test('removing a block at a chunk boundary rebuilds both sides after updating th
   const view = Object.create(Viewport.prototype);
   Object.assign(view, {
     build, catalog, chunks: build.blocks, views: new Map([['-1,0,0', {}]]), pendingEdits: [], chunkUpdates: new Set(), dirtyTileRegions: new Set(),
-    updateSelection() {},
+    textures: new Map(), dirtyRenderRegions: new Set(), invalidate() {}, updateSelection() {},
     rebuildChunk(chunk) {
       assert.equal(this.chunks.has(key), false);
       rebuilt.push(chunk);
@@ -72,7 +72,7 @@ test('removing a block at a chunk boundary rebuilds both sides after updating th
   build.onChange(change => view.sceneChanged(change));
   build.setBlock({ pos: block.pos, state: null });
   assert.deepEqual(rebuilt, []);
-  view.processChunkUpdates();
+  await view.finishChunkUpdates();
   assert.deepEqual(rebuilt, ['-1,0,0', '0,0,0']);
 });
 

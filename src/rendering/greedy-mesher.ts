@@ -174,6 +174,8 @@ export class GreedyMesher {
   clearSpecs() {
     this.#specs.length = 1;
     this.#specByKey.clear();
+    this.#builders.clear();
+    this.#activePages.length = 0;
   }
 
   getSpec(page: TexturePage, layerIndex: number, r: number, g: number, b: number, source: unknown): GreedyFaceSpec {

@@ -1,4 +1,4 @@
-import { boundsOf, boxBetween, point, sameState, stateOf, validateStateProperties } from '../core/scene.ts';
+import { boundsOf, boxBetween, point, stateOf, validateStateProperties } from '../core/scene.ts';
 import type { BlockState, BuildScene, Project } from '../core/scene.ts';
 import { compareWorkspaces, ProjectVersions, sectionDifferences, workingVersion } from '../core/project-versions.ts';
 import type { ReviewChoice, VersionReview, VersionSnapshot } from '../core/project-versions.ts';
@@ -318,18 +318,7 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
     catalog: BlockCatalog,
     nextDesign: BuildScene['design'],
   ) => {
-    if (plan.blockEntities.size > 0) {
-      return scene.setBlocks(
-        plan.entries.map(([x, y, z, state]) => {
-          const key = `${x},${y},${z}`;
-          const entity = plan.blockEntities.get(key);
-          return entity !== undefined ? { pos: [x, y, z], state, blockEntity: entity } : { pos: [x, y, z], state };
-        }),
-        state => catalog.state(state as BlockState),
-        nextDesign,
-      );
-    }
-    return scene.setBlockTuples(plan.entries, state => catalog.state(state), nextDesign);
+    return scene.setBlockTuples(plan.writes, state => catalog.state(state), nextDesign, plan.blockEntities);
   };
 
   const summarizePart = (model: BimModel, one: Part, scene: BuildScene) => {
@@ -832,14 +821,7 @@ export function editorMcp(activeScene: () => BuildScene, editor: EditorApi) {
         if (unknown.length) throw new Error(`There is no part ${nameParts(unknown)}. Parts: ${partIds(model).join(', ') || 'none'}.`);
         const expanded = new Set<string>();
         for (const id of parts) for (const desc of model.descendantIds(id)) expanded.add(desc);
-        const entries: [number, number, number, BlockState | null][] = [];
-        for (const [key, state] of model.restoresFor(parts)) {
-          const first = key.indexOf(',');
-          const second = key.indexOf(',', first + 1);
-          const x = Number(key.slice(0, first)), y = Number(key.slice(first + 1, second)), z = Number(key.slice(second + 1));
-          const current = scene.blocks.stateAt(x, y, z) ?? null;
-          if (!sameState(current, state)) entries.push([x, y, z, state]);
-        }
+        const entries = model.restoresFor(parts, scene).asTuples();
         const catalog = editor.catalog();
         let updated: BimModel;
         if (expanded.size === model.parts.size) {

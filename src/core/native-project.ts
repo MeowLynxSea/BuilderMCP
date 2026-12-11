@@ -1,3 +1,5 @@
+import { coordinateArray, PartIndex } from '../bim/part-index.ts';
+import { isCellKey } from '../bim/cell-map.ts';
 import { deflateSync, inflateSync } from 'fflate';
 import { parseAsset } from '../bim/assets.ts';
 import { anchorsOf, BimModel, restoreModel } from '../bim/model.ts';
@@ -361,7 +363,7 @@ function encodeBinaryPart(part: Part): Uint8Array {
   raw[off + 4] = idxWidth;
   off += 5;
   if (cellCount) {
-    if (LITTLE_ENDIAN) {
+    if (LITTLE_ENDIAN && part.cells instanceof Int32Array) {
       raw.set(new Uint8Array(part.cells.buffer, part.cells.byteOffset, cellsBytes), off);
     } else {
       for (let i = 0; i < cellCount * 3; i++) view.setInt32(off + i * 4, part.cells[i], true);
@@ -372,7 +374,7 @@ function encodeBinaryPart(part: Part): Uint8Array {
       for (let i = 0; i < cellCount; i++) raw[off + i] = indices[i];
     } else if (idxWidth === 2) {
       for (let i = 0; i < cellCount; i++) view.setUint16(off + i * 2, indices[i], true);
-    } else if (LITTLE_ENDIAN) {
+    } else if (LITTLE_ENDIAN && indices instanceof Uint32Array) {
       raw.set(new Uint8Array(indices.buffer, indices.byteOffset, indicesBytes), off);
     } else {
       for (let i = 0; i < cellCount; i++) view.setUint32(off + i * 4, indices[i], true);
@@ -381,9 +383,21 @@ function encodeBinaryPart(part: Part): Uint8Array {
   return deflateSync(raw, { level: 1 });
 }
 
-function decodeBinaryPart(payload: Uint8Array): Part {
-  let raw: Uint8Array;
-  try { raw = inflateSync(payload); } catch { invalid(); }
+// A v5 part does not have an uncompressed length prefix. Reuse a bounded
+// output buffer across parts. fflate truncates when `out` is full, so retry
+// with its growing decoder on an exact fit or overflow before validating.
+function inflatePart(payload: Uint8Array, scratch: Uint8Array): Uint8Array {
+  try {
+    const raw = inflateSync(payload, { out: scratch });
+    if (raw.length < scratch.length) return raw;
+  } catch (error) {
+    // Uncompressed DEFLATE blocks can overrun `out` via TypedArray.set.
+    if (!(error instanceof RangeError)) invalid();
+  }
+  try { return inflateSync(payload); } catch { invalid(); }
+}
+
+function decodeBinaryPart(raw: Uint8Array): Part {
   if (raw.byteLength < 9) invalid();
   const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
   const metaLen = view.getUint32(0, true);
@@ -404,16 +418,17 @@ function decodeBinaryPart(payload: Uint8Array): Part {
   const cellsBytes = cellCount * 12;
   const indicesBytes = cellCount * idxWidth;
   if (raw.byteLength !== off + cellsBytes + indicesBytes) invalid();
-  const cells = new Int32Array(cellCount * 3);
-  if (cellCount) {
-    if (LITTLE_ENDIAN) {
-      new Uint8Array(cells.buffer).set(raw.subarray(off, off + cellsBytes));
-    } else {
-      for (let i = 0; i < cellCount * 3; i++) cells[i] = view.getInt32(off + i * 4, true);
-    }
+  let min = 0, max = 0;
+  for (let i = off; i < off + cellsBytes; i += 4) {
+    const coord = view.getInt32(i, true);
+    if (coord < min) min = coord;
+    if (coord > max) max = coord;
   }
+  const CoordArray = coordinateArray(min, max);
+  const cells = new CoordArray(cellCount * 3);
+  for (let i = 0; i < cells.length; i++) cells[i] = view.getInt32(off + i * 4, true);
   off += cellsBytes;
-  const indices = new Uint32Array(cellCount);
+  const indices = idxWidth === 1 ? new Uint8Array(cellCount) : idxWidth === 2 ? new Uint16Array(cellCount) : new Uint32Array(cellCount);
   const paletteLen = palette.length;
   if (idxWidth === 1) {
     for (let i = 0; i < cellCount; i++) {
@@ -435,11 +450,7 @@ function decodeBinaryPart(payload: Uint8Array): Part {
     }
     for (let i = 0; i < cellCount; i++) if (indices[i] >= paletteLen) invalid();
   }
-  const at = new Map<string, number>();
-  for (let i = 0; i < cellCount; i++) {
-    const base = i * 3;
-    at.set(`${cells[base]},${cells[base + 1]},${cells[base + 2]}`, i);
-  }
+  const at = new PartIndex(cells);
   const refs = (meta.refs ?? {}) as Refs;
   const box = (meta.box ?? null) as Part['box'];
   if (meta.tier !== undefined && !['primitive', 'component', 'assembly'].includes(meta.tier as string)) invalid();
@@ -491,17 +502,17 @@ function encodeBinaryModel(model: BimModel, partIndices: number[]): Uint8Array {
     stateCache.set(state, idx);
     return idx;
   };
-  const nonNullCoords: number[] = [];
+  let nonNullCount = 0;
   const extraNullBaseline: string[] = [];
   let inClaimsCount = 0;
-  for (const [key, state] of model.baseline) {
-    const inClaims = model.claims.has(key);
+  for (const [x, y, z, state] of model.baseline.tuples()) {
+    const inClaims = model.claims.hasAt(x, y, z);
     if (inClaims) inClaimsCount++;
     if (state === null) {
-      if (!inClaims) extraNullBaseline.push(key);
+      if (!inClaims) extraNullBaseline.push(`${x},${y},${z}`);
     } else {
-      const [x, y, z] = parseChunkCoords(key);
-      nonNullCoords.push(x, y, z, idOf(state));
+      nonNullCount++;
+      idOf(state);
     }
   }
   const missingBaseline: string[] = [];
@@ -518,7 +529,6 @@ function encodeBinaryModel(model: BimModel, partIndices: number[]): Uint8Array {
     ...(extraNullBaseline.length ? { extraNullBaseline } : {}),
     ...(missingBaseline.length ? { missingBaseline } : {}),
   }));
-  const nonNullCount = nonNullCoords.length / 4;
   const raw = new Uint8Array(4 + metaBytes.byteLength + 4 + nonNullCount * 16);
   const view = new DataView(raw.buffer);
   view.setUint32(0, metaBytes.byteLength, true);
@@ -526,28 +536,49 @@ function encodeBinaryModel(model: BimModel, partIndices: number[]): Uint8Array {
   let off = 4 + metaBytes.byteLength;
   view.setUint32(off, nonNullCount, true);
   off += 4;
-  for (let i = 0; i < nonNullCoords.length; i += 4) {
-    view.setInt32(off, nonNullCoords[i], true);
-    view.setInt32(off + 4, nonNullCoords[i + 1], true);
-    view.setInt32(off + 8, nonNullCoords[i + 2], true);
-    view.setUint32(off + 12, nonNullCoords[i + 3], true);
+  if (nonNullCount) for (const [x, y, z, state] of model.baseline.tuples()) {
+    if (state === null) continue;
+    view.setInt32(off, x, true);
+    view.setInt32(off + 4, y, true);
+    view.setInt32(off + 8, z, true);
+    view.setUint32(off + 12, idOf(state), true);
     off += 16;
   }
   return deflateSync(raw, { level: 1 });
 }
 
-interface DecodedBinaryModelMeta {
-  model: BimModel;
-  partIds: number[];
-  nonNullKeys: string[];
-  hasExtraOrMissing: boolean;
+interface ModelPrefix {
+  children: Map<Part, ModelPrefix>;
+  models: { model: BimModel; restoreBaseline(): void }[];
+}
+const modelPrefix = (): ModelPrefix => ({ children: new Map(), models: [] });
+
+// The current model is usually written before its history. Share common runs
+// of parts independently of file order, including across diverging branches.
+async function restoreLedgers(root: ModelPrefix) {
+  let lastYield = performance.now();
+  const pending = [{ node: root, ledger: new BimModel() }];
+  while (pending.length) {
+    const { node, ledger } = pending.pop()!;
+    for (const { model, restoreBaseline } of node.models) {
+      model.claims = ledger.claims.copy();
+      model.baseline = ledger.claims.withValue<BlockState | null>(null);
+      restoreBaseline();
+    }
+    let remaining = node.children.size;
+    for (const [part, child] of node.children) {
+      const branch = --remaining ? ledger.copy() : ledger;
+      branch.record(part);
+      pending.push({ node: child, ledger: branch });
+      if (performance.now() - lastYield > 32) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        lastYield = performance.now();
+      }
+    }
+  }
 }
 
-function decodeBinaryModel(
-  payload: Uint8Array,
-  partsList: Part[],
-  decodedModels: DecodedBinaryModelMeta[],
-): BimModel {
+function decodeBinaryModel(payload: Uint8Array, partsList: Part[], root: ModelPrefix): BimModel {
   let raw: Uint8Array;
   try { raw = inflateSync(payload); } catch { invalid(); }
   if (raw.byteLength < 8) invalid();
@@ -568,77 +599,31 @@ function decodeBinaryModel(
   }
   const partIds = meta.parts.map(idx => integer(idx, 0, partsList.length - 1));
 
-  // Reuse claims/baseline from the longest prefix model already decoded.
-  let bestPrefix: DecodedBinaryModelMeta | undefined;
-  for (const prev of decodedModels) {
-    if (prev.hasExtraOrMissing || prev.partIds.length > partIds.length) continue;
-    if (bestPrefix && prev.partIds.length <= bestPrefix.partIds.length) continue;
-    let match = true;
-    for (let i = 0; i < prev.partIds.length; i++) {
-      if (prev.partIds[i] !== partIds[i]) { match = false; break; }
-    }
-    if (match) bestPrefix = prev;
-  }
-
-  let model: BimModel;
-  let startPart = 0;
-  if (bestPrefix) {
-    model = bestPrefix.model.copy();
-    for (const key of bestPrefix.nonNullKeys) {
-      if (model.claims.has(key)) model.baseline.set(key, null);
-      else model.baseline.delete(key);
-    }
-    startPart = bestPrefix.partIds.length;
-  } else {
-    model = new BimModel();
-  }
+  const model = new BimModel();
   model.levels = new Map((meta.levels as Level[]).map(level => [String(level?.name), level]));
   model.axes = new Map((meta.axes as Axis[]).map(axis => [String(axis?.label), axis]));
-  for (let i = startPart; i < partIds.length; i++) {
-    const part = partsList[partIds[i]];
+  let node = root;
+  for (const idx of partIds) {
+    const part = partsList[idx];
     if (model.parts.has(part.id)) invalid();
     model.parts.set(part.id, part);
-    for (const key of part.at.keys()) {
-      const stack = model.claims.get(key);
-      if (stack) {
-        model.claims.set(key, [...stack, part.id]);
-      } else {
-        model.claims.set(key, [part.id]);
-        model.baseline.set(key, null);
-      }
+    let child = node.children.get(part);
+    if (!child) node.children.set(part, child = modelPrefix());
+    node = child;
+  }
+  const { extraNullBaseline: extra = [], missingBaseline: missing = [] } = meta;
+  if (!Array.isArray(extra) || !Array.isArray(missing) ||
+      extra.some(key => !isCellKey(key)) || missing.some(key => !isCellKey(key))) invalid();
+  node.models.push({ model, restoreBaseline() {
+    for (let i = 0; i < nonNullCount; i++) {
+      const pos = off + i * 16;
+      const state = baselinePalette[view.getUint32(pos + 12, true)];
+      if (!state) invalid();
+      model.baseline.setAt(view.getInt32(pos, true), view.getInt32(pos + 4, true), view.getInt32(pos + 8, true), state);
     }
-  }
-  const paletteLen = baselinePalette.length;
-  const nonNullKeys: string[] = [];
-  for (let i = 0; i < nonNullCount; i++) {
-    const x = view.getInt32(off, true);
-    const y = view.getInt32(off + 4, true);
-    const z = view.getInt32(off + 8, true);
-    const pIdx = view.getUint32(off + 12, true);
-    off += 16;
-    if (pIdx >= paletteLen) invalid();
-    const key = `${x},${y},${z}`;
-    nonNullKeys.push(key);
-    model.baseline.set(key, baselinePalette[pIdx]);
-  }
-  let hasExtraOrMissing = false;
-  if (meta.extraNullBaseline !== undefined) {
-    if (!Array.isArray(meta.extraNullBaseline)) invalid();
-    hasExtraOrMissing = meta.extraNullBaseline.length > 0;
-    for (const key of meta.extraNullBaseline) {
-      if (typeof key !== 'string') invalid();
-      model.baseline.set(key, null);
-    }
-  }
-  if (meta.missingBaseline !== undefined) {
-    if (!Array.isArray(meta.missingBaseline)) invalid();
-    hasExtraOrMissing = hasExtraOrMissing || meta.missingBaseline.length > 0;
-    for (const key of meta.missingBaseline) {
-      if (typeof key !== 'string') invalid();
-      model.baseline.delete(key);
-    }
-  }
-  decodedModels.push({ model, partIds, nonNullKeys, hasExtraOrMissing });
+    for (const key of extra) model.baseline.set(key, null);
+    for (const key of missing) model.baseline.delete(key);
+  } });
   return model;
 }
 
@@ -1228,7 +1213,8 @@ async function decodeBinaryNativeProject(
   const loadedSections = new Map<string, BlockSection>();
   const designs: SceneDesign[] = [];
   const models: BimModel[] = [];
-  const decodedBinaryModels: DecodedBinaryModelMeta[] = [];
+  const decodedBinaryModels = modelPrefix();
+  let partScratch = new Uint8Array(0);
   const parts: Part[] = [];
   const proceduresList: NonNullable<SceneDesign['procedures']>[number][] = [];
   const assetsList: ArchitecturalAsset[] = [];
@@ -1279,7 +1265,9 @@ async function decodeBinaryNativeProject(
       loadedSections.set(key, section);
     } else if (recType === REC_PART) {
       flushLoadedSections();
-      parts.push(decodeBinaryPart(payload));
+      const capacity = Math.max(128 * 1024, Math.min(32 * 1024 * 1024, payload.length * 8));
+      if (partScratch.length < capacity) partScratch = new Uint8Array(2 ** Math.ceil(Math.log2(capacity)));
+      parts.push(decodeBinaryPart(inflatePart(payload, partScratch)));
     } else if (recType === REC_MODEL_BIN) {
       flushLoadedSections();
       models.push(decodeBinaryModel(payload, parts, decodedBinaryModels));
@@ -1409,6 +1397,8 @@ async function decodeBinaryNativeProject(
 
   if (!scene || !ended) invalid();
   flushLoadedSections();
+  partScratch = new Uint8Array(0);
+  await restoreLedgers(decodedBinaryModels);
   return finalizeScene(scene, designAt);
 }
 
@@ -1542,9 +1532,6 @@ async function decodeLegacyNdjsonProject(
   let lastYield = performance.now();
   const designs: SceneDesign[] = [];
   const models: BimModel[] = [];
-  const decodedBinaryModels: DecodedBinaryModelMeta[] = [];
-  const parts: Part[] = [];
-  const proceduresList: NonNullable<SceneDesign['procedures']>[number][] = [];
   const snapshots: VersionSnapshot[] = [];
   let snapshotSections = new Set<string>();
   let versioned = false;

@@ -15,6 +15,8 @@ export type BlockEntity =
 
 export type Position = number[];
 export interface BlockState { name: string; properties?: Record<string, string> }
+type BlockTuple = [number, number, number, BlockState | null];
+type BlockTuples = Iterable<BlockTuple> & { readonly length: number };
 export interface Block { pos: Position; state: BlockState; blockEntity?: BlockEntity }
 export interface ProjectMetadata { name: string; dataVersion: number; seed: string }
 export interface Project extends ProjectMetadata { version: 1; blocks: Block[] }
@@ -428,11 +430,16 @@ export class BuildScene {
 
   setBlocks<T>(entries: Iterable<BlockInput<T> | null>, resolveState?: (state: T) => unknown, design?: SceneDesign) { return this.#edit(this.#setBlocks(entries, resolveState, design)); }
 
-  setBlockTuples(entries: readonly [number, number, number, BlockState | null][], resolveState?: (state: BlockState) => BlockState, design?: SceneDesign) {
+  setBlockTuples(entries: BlockTuples, resolveState?: (state: BlockState) => BlockState, design?: SceneDesign, entities?: ReadonlyMap<string, BlockEntity>) {
     if (entries.length < 2048) {
-      return this.setBlocks(entries.map(([x, y, z, state]) => ({ pos: [x, y, z] as Position, state })), resolveState as ((state: BlockState | null) => unknown) | undefined, design);
+      const inputs = Array.from(entries, ([x, y, z, state]) => {
+        const pos = [x, y, z];
+        const entity = entities?.get(`${x},${y},${z}`);
+        return entity === undefined ? { pos, state } : { pos, state, blockEntity: entity };
+      });
+      return this.setBlocks(inputs, resolveState as ((state: BlockState | null) => unknown) | undefined, design);
     }
-    return this.#edit(this.#setBlockTuplesSectioned(entries, resolveState, design));
+    return this.#edit(this.#setBlockTuplesSectioned(entries, resolveState, design, entities));
   }
 
   *#setBlocks<T>(entries: Iterable<BlockInput<T> | null>, resolveState?: (state: T) => unknown, design?: SceneDesign): Generator<void | 'bulk', number, unknown> {
@@ -533,12 +540,12 @@ export class BuildScene {
     return this.#commitStagedSections(stager.finish(sameBlockEntity), design);
   }
 
-  *#setBlockTuplesSectioned(entries: readonly [number, number, number, BlockState | null][], resolveState?: (state: BlockState) => BlockState, design?: SceneDesign): Generator<void | 'bulk', number, unknown> {
+  *#setBlockTuplesSectioned(entries: BlockTuples, resolveState?: (state: BlockState) => BlockState, design?: SceneDesign, entities?: ReadonlyMap<string, BlockEntity>): Generator<void | 'bulk', number, unknown> {
     const objectCache = new WeakMap<BlockState, { state: BlockState; id: number }>();
     const stager = this.blocks.stageSections();
-    for (let i = 0; i < entries.length; i++) {
-      if ((i & 4095) === 0) yield;
-      const entry = entries[i];
+    let count = 0;
+    for (const entry of entries) {
+      if ((count++ & 4095) === 0) yield;
       const x = entry[0], y = entry[1], z = entry[2], raw = entry[3];
       if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z) ||
         Math.abs(x) > MAX_COORDINATE || Math.abs(y) > MAX_COORDINATE || Math.abs(z) > MAX_COORDINATE) {
@@ -550,14 +557,16 @@ export class BuildScene {
       }
       let cached = objectCache.get(raw);
       if (!cached) {
-        const state = resolveState ? resolveState(raw) : stateOf(raw);
+        const resolved = resolveState ? resolveState(raw) : raw;
+        const state = entities?.size || !resolveState ? stateOf(resolved) : resolved;
         cached = { state, id: isAir(state.name) ? 0 : this.blocks.paletteId(state) };
         objectCache.set(raw, cached);
       }
       if (!cached.id) {
         stager.write(x, y, z, 0, undefined, false, undefined, sameBlockEntity);
       } else {
-        stager.write(x, y, z, cached.id, undefined, true, cached.state.name, sameBlockEntity);
+        const entity = entities?.size ? entities.get(`${x},${y},${z}`) : undefined;
+        stager.write(x, y, z, cached.id, entity && blockEntityOf(cached.state, entity), entity === undefined, cached.state.name, sameBlockEntity);
       }
     }
     if (entries.length >= STAGED_EDIT_SIZE) yield 'bulk';

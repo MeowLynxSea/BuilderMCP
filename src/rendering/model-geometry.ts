@@ -194,7 +194,7 @@ export function tintFor(name: string): THREE.Color {
   return white;
 }
 
-function faceMaterial(catalog: TextureCatalog, model: CatalogModel, face: ModelFace, sheet?: ConnectedTexture): MaterialSpec {
+export function faceMaterial(catalog: TextureCatalog, model: CatalogModel, face: ModelFace, sheet?: ConnectedTexture): MaterialSpec {
   const resolved = catalog.textureMaterial(model, face.texture);
   if (sheet) return { ...resolved, texture: sheet.texture };
   return resolved && catalog.textures.has(resolved.texture) ? resolved : missingMaterial;
