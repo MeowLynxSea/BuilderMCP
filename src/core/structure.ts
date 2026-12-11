@@ -8,10 +8,11 @@ import type { Block, BlockState, Clipboard, Position, Project } from './scene.ts
 import { DEFAULT_PROJECT_SEED } from './world-seed.ts';
 
 const MAX_LITEMATIC_PACKED_BYTES = 128 * 1024 * 1024;
+const MAX_SCHEM_BYTES = 128 * 1024 * 1024;
 
 // Tag names that map to an NbtWriter method used for dynamic dispatch in tag/list.
-type NbtTagName = 'byte' | 'short' | 'int' | 'long' | 'string' | 'list' | 'compound' | 'longs';
-type NbtPayload = string | number | bigint | Uint32Array | ((writer: NbtWriter) => void) | NbtList;
+type NbtTagName = 'byte' | 'short' | 'int' | 'long' | 'string' | 'list' | 'compound' | 'bytes' | 'ints' | 'longs';
+type NbtPayload = string | number | bigint | Position | Uint32Array | ((writer: NbtWriter) => void) | NbtList;
 type NbtItemWriter = (value: NbtPayload) => void;
 interface NbtList { type: NbtTagName; items: NbtPayload[] }
 // A block entity tag as written into a structure file; values may be absent for optional fields.
@@ -34,18 +35,22 @@ type StructureRoot = NbtCompound & {
 class NbtWriter {
   buffer: ArrayBuffer;
   view: DataView;
+  readonly maxBytes: number;
   offset = 0;
 
-  constructor(capacity = 4096) {
+  constructor(capacity = 4096, maxBytes = Infinity) {
     this.buffer = new ArrayBuffer(capacity);
     this.view = new DataView(this.buffer);
+    this.maxBytes = maxBytes;
   }
 
   reserve(size: number): number {
     const offset = this.offset;
     this.offset += size;
     if (this.offset > this.buffer.byteLength) {
-      const buffer = new ArrayBuffer(Math.max(this.offset, this.buffer.byteLength * 2));
+      if (this.offset > this.maxBytes) throw new Error('结构的编码数据超出可导出大小。');
+      const capacity = Math.min(this.maxBytes, Math.max(this.offset, this.buffer.byteLength * 2));
+      const buffer = new ArrayBuffer(capacity);
       new Uint8Array(buffer).set(new Uint8Array(this.buffer));
       this.buffer = buffer;
       this.view = new DataView(buffer);
@@ -88,6 +93,25 @@ class NbtWriter {
     this.byte(TAG[type]);
     this.int(items.length);
     for (const item of items) (this[type] as NbtItemWriter)(item);
+  }
+
+  bytes(write: (writer: NbtWriter) => void): void {
+    const lengthOffset = this.reserve(4);
+    write(this);
+    this.view.setInt32(lengthOffset, this.offset - lengthOffset - 4);
+  }
+
+  ints(values: Position): void {
+    this.int(values.length);
+    for (const value of values) this.int(value);
+  }
+
+  varInt(value: number): void {
+    while (value >= 128) {
+      this.byte((value & 127) | 128);
+      value >>>= 7;
+    }
+    this.byte(value);
   }
 
   longs(words: Uint32Array): void {
@@ -390,7 +414,84 @@ export function encodeLitematic(project: Omit<Project, 'blocks'> & { blocks: Blo
   return gzipSync(encodeLitematicRaw(project, options), { level: 1 });
 }
 
+export function encodeSchemRaw(project: Omit<Project, 'blocks'> & { blocks: BlockStore | Block[] },
+  { preserveOrigin = false, softwareVersion }: EncodeStructureOptions = {}): Uint8Array {
+  const { name, dataVersion } = project;
+  const blocks = project.blocks instanceof BlockStore ? project.blocks : new BuildScene({ ...project, blocks: project.blocks }).blocks;
+  const { min, size } = blocks.bounds ?? { min: [0, 0, 0], size: [1, 1, 1] };
+  const [width, height, length] = size;
+  if (size.some(n => n > 0xffff)) throw new Error('.schem 的宽、高、长均不能超过 65,535 格。');
+  const volume = width * height * length;
+  if (volume >= MAX_SCHEM_BYTES) throw new Error('.schem 区域的编码数据超出可导出大小。');
+
+  const palette = new Map([['minecraft:air', 0]]);
+  const paletteStates: BlockState[] = [];
+  const stateIds = new WeakMap<BlockState, number>();
+  const indexOf = (state: BlockState) => {
+    const cached = stateIds.get(state);
+    if (cached !== undefined) return cached;
+    const key = stateKey(state);
+    let index = palette.get(key);
+    if (index === undefined) {
+      index = palette.size;
+      palette.set(key, index);
+      paletteStates.push(state);
+    }
+    stateIds.set(state, index);
+    return index;
+  };
+
+  const writer = new NbtWriter(Math.min(volume + 4096, MAX_SCHEM_BYTES), MAX_SCHEM_BYTES);
+  writer.tag('compound', '', (root: NbtWriter) => {
+    root.tag('compound', 'Schematic', (schem: NbtWriter) => {
+      schem.tag('int', 'Version', 3);
+      schem.tag('int', 'DataVersion', dataVersion);
+      schem.tag('short', 'Width', width);
+      schem.tag('short', 'Height', height);
+      schem.tag('short', 'Length', length);
+      schem.tag('ints', 'Offset', preserveOrigin ? min : [0, 0, 0]);
+      schem.tag('compound', 'Metadata', (meta: NbtWriter) => {
+        meta.tag('string', 'Name', name);
+        meta.tag('string', 'Author', 'Builder MCP');
+      });
+      schem.tag('compound', 'Blocks', (container: NbtWriter) => {
+        const entities: NbtPayload[] = [];
+        container.tag('bytes', 'Data', (data: NbtWriter) => {
+          let nextCell = 0;
+          for (const { pos, state, blockEntity } of blocks.orderedValues(0)) {
+            const x = pos[0] - min[0], y = pos[1] - min[1], z = pos[2] - min[2];
+            const cell = (y * length + z) * width + x;
+            // Freshly reserved bytes are zeroes, the VarInt palette index for air.
+            data.reserve(cell - nextCell);
+            data.varInt(indexOf(state));
+            nextCell = cell + 1;
+            if (blockEntity || state.name === 'minecraft:jigsaw') {
+              const tag = writeBlockEntity(state, blockEntity, dataVersion);
+              if (tag) {
+                const { id, ...fields } = tag;
+                entities.push((entity: NbtWriter) => {
+                  entity.tag('string', 'Id', id);
+                  entity.tag('ints', 'Pos', [x, y, z]);
+                  entity.tag('compound', 'Data', (contents: NbtWriter) => writeEntity(contents, fields));
+                });
+              }
+            }
+          }
+          data.reserve(volume - nextCell);
+        });
+        container.tag('compound', 'Palette', (entries: NbtWriter) => {
+          for (const [key, index] of palette) entries.tag('int', key, index);
+        });
+        container.tag('list', 'BlockEntities', { type: 'compound', items: entities });
+      });
+    });
+    writeMetadata(root, paletteStates, softwareVersion);
+  });
+  return writer.finishRaw();
+}
+
 export function encodeStructure(project: Omit<Project, 'blocks'> & { blocks: BlockStore | Block[] }, format: string, options: EncodeStructureOptions = {}): Uint8Array {
+  if (format === 'schem') return gzipSync(encodeSchemRaw(project, options), { level: 1 });
   if (!(JAVA_STRUCTURE_FORMATS as readonly string[]).includes(format)) throw new Error('未知结构格式。');
   if (format === 'litematic') return encodeLitematic(project, options);
   const { preserveOrigin = false, softwareVersion } = options;

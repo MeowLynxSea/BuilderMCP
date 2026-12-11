@@ -73,6 +73,7 @@ export function EditorHeader() {
           <button className="btn btn-primary btn-sm" id="export-menu-button" aria-haspopup="menu" aria-controls="export-menu" aria-expanded="false" aria-label="导出" aria-keyshortcuts="Control+Shift+E Control+Shift+S Meta+Shift+E Meta+Shift+S"><Icon name="download" /><span>导出</span><Icon name="chevron-down" className="chevron" /></button>
           <div className="menu ctx-menu" id="export-menu" role="menu" aria-labelledby="export-menu-button" hidden>
             <button onClick={() => actions.export?.('nbt')} className="ctx-item"><span className="ctx-icon"><Icon name="file-box" /></span><span className="ctx-label">Java 版结构</span><span className="ctx-detail">.nbt</span></button>
+            <button onClick={() => actions.export?.('schem')} className="ctx-item"><span className="ctx-icon"><Icon name="file-box" /></span><span className="ctx-label">WorldEdit 原理图</span><span className="ctx-detail">.schem</span></button>
             <button onClick={() => actions.export?.('litematic')} className="ctx-item"><span className="ctx-icon"><Icon name="layers" /></span><span className="ctx-label">投影文件</span><span className="ctx-detail">.litematic</span></button>
             <button onClick={() => actions.export?.('mcstructure')} className="ctx-item" hidden={!desktop} disabled={!desktop}><span className="ctx-icon"><Icon name="box" /></span><span className="ctx-label">基岩版结构</span><span className="ctx-detail">.mcstructure</span></button>
             <div className="ctx-sep" role="separator"></div>

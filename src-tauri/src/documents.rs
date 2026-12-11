@@ -98,8 +98,9 @@ fn structure_format(path: &Path) -> Result<StructureFormat, String> {
     {
         Some("nbt") => Ok(StructureFormat::Nbt),
         Some("litematic") => Ok(StructureFormat::Litematic),
+        Some("schem") => Ok(StructureFormat::Schem),
         Some("mcstructure") => Ok(StructureFormat::Mcstructure),
-        _ => Err("Choose a .nbt, .litematic, or .mcstructure file.".into()),
+        _ => Err("Unrecognized structure file extension.".into()),
     }
 }
 
@@ -143,6 +144,9 @@ pub async fn save_document(app: AppHandle, path: PathBuf, data: String) -> Resul
 #[tauri::command]
 pub async fn read_structure_file(path: PathBuf) -> Result<Response, String> {
     let format = structure_format(&path)?;
+    if format == StructureFormat::Schem {
+        return Err(".schem is supported for export only.".into());
+    }
     file_io(move || {
         let mut file = File::open(&path).map_err(|error| error.to_string())?;
         if !file.metadata().map_err(|error| error.to_string())?.is_file() {
@@ -381,8 +385,10 @@ pub async fn save_structure_file(
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         if raw_nbt {
-            if format != StructureFormat::Litematic || payload.first() != Some(&10) {
-                return Err("Invalid raw Litematica NBT payload.".into());
+            if !matches!(format, StructureFormat::Litematic | StructureFormat::Schem)
+                || payload.first() != Some(&10)
+            {
+                return Err("Invalid raw structure NBT payload.".into());
             }
             let staged = NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
             let mut encoder = GzEncoder::new(

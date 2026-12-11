@@ -16,7 +16,7 @@ import { blockEntityKind, defaultJigsaw } from '../core/block-entities.ts';
 import {
   assetsOnDisk, chooseStructureFiles, chooseStructureSavePath, chooseProjectSavePath, configureMcp, connectMcp, decodeBase64, desktop, fileInfo,
   minecraftTranslations, mcpSkillDir, PACK_ARCHIVE_FORMATS, packsOnDisk, readBrowserProjectFile, readProjectFile, safeFilename,
-  saveFile, saveNativeProject, saveReplayFile, saveStructureFile, projectFileInfo, PROJECT_FORMATS,
+  saveFile, saveNativeProject, saveReplayFile, saveStructureFile, projectFileInfo, PROJECT_FORMATS, PROJECT_SAVE_FORMATS,
 } from './desktop.ts';
 import type { McpStatus } from './desktop.ts';
 import { editorMcp } from './editor-mcp.ts';
@@ -1308,8 +1308,8 @@ function exportCurrentStructure(format: string) {
 function saveMcpProject({ path, format, overwrite }: { path?: string; format?: string; overwrite?: unknown }) {
   return projectAction(async () => {
     const { file } = activeProject;
-    const explicitFile = path === undefined ? null : projectFileInfo(path);
-    if (format !== undefined && !PROJECT_FORMATS.includes(format)) throw new Error(`Choose a format from ${PROJECT_FORMATS.join(', ')}.`);
+    const explicitFile = path === undefined ? null : projectFileInfo(path, PROJECT_SAVE_FORMATS);
+    if (format !== undefined && !PROJECT_SAVE_FORMATS.includes(format)) throw new Error(`Choose a format from ${PROJECT_SAVE_FORMATS.join(', ')}.`);
     if (overwrite !== undefined && typeof overwrite !== 'boolean') throw new Error('overwrite must be a boolean.');
     const selectedFormat = format ?? explicitFile?.format ?? 'builder';
     if (explicitFile && explicitFile.format !== selectedFormat) {

@@ -1,6 +1,6 @@
 ---
 name: builder-mcp
-description: 用方块工坊的 Builder MCP 搭建、编辑、检查或导出 Minecraft 建筑。用于在编辑器里选材、按 Mod ID 查方块、用 build 程序化搭出整座建筑、整平地形、撒件、复检围合与连通性、截图出图，并交付 .nbt、.litematic、基岩版 .mcstructure 或建造过程视频。只要用户提到 Minecraft 建筑、方块搭建、模组方块、结构导出、litematic、建筑截图或建造录像，就使用本技能。
+description: 用方块工坊的 Builder MCP 搭建、编辑、检查或导出 Minecraft 建筑。用于在编辑器里选材、按 Mod ID 查方块、用 build 程序化搭出整座建筑、整平地形、撒件、复检围合与连通性、截图出图，并交付 .nbt、.schem、.litematic、基岩版 .mcstructure 或建造过程视频。只要用户提到 Minecraft 建筑、方块搭建、模组方块、结构导出、litematic、建筑截图或建造录像，就使用本技能。
 ---
 
 # Builder MCP

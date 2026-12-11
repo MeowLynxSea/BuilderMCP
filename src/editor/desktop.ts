@@ -12,6 +12,7 @@ export const desktop = isTauri();
 export const PACK_ARCHIVE_FORMATS = ['zip', 'jar'];
 export const STRUCTURE_FORMATS: string[] = desktop ? [...JAVA_STRUCTURE_FORMATS, 'mcstructure'] : JAVA_STRUCTURE_FORMATS as unknown as string[];
 export const PROJECT_FORMATS = [...STRUCTURE_FORMATS, NATIVE_PROJECT_FORMAT];
+export const PROJECT_SAVE_FORMATS = [...PROJECT_FORMATS, 'schem'];
 
 /** A resource pack the editor finds on disk. */
 export interface DiskPack {
@@ -67,6 +68,7 @@ export interface Translations {
 const types: Record<string, string> = {
   nbt: 'Minecraft Java 原版结构',
   litematic: 'Litematica 投影',
+  schem: 'WorldEdit 原理图',
   mcstructure: 'Minecraft 基岩版结构',
   png: 'PNG 图片',
   builder: 'Builder 原生工程',
@@ -92,11 +94,11 @@ export function structureFileInfo(path: string) {
   return { name, format: extension };
 }
 
-export function projectFileInfo(path: string) {
+export function projectFileInfo(path: string, formats = PROJECT_FORMATS) {
   if (typeof path !== 'string') throw new Error('请提供工程文件路径。');
   const { name, extension } = fileInfo(path);
-  if (!PROJECT_FORMATS.includes(extension)) {
-    throw new Error(`请选择 ${PROJECT_FORMATS.map(format => '.' + format).join('、')} 文件。`);
+  if (!formats.includes(extension)) {
+    throw new Error(`请选择 ${formats.map(format => '.' + format).join('、')} 文件。`);
   }
   return { name, format: extension };
 }
@@ -147,7 +149,7 @@ function chooseSavePath(name: string, extension: string) {
 
 export async function chooseStructureSavePath(name: string, format: string) {
   const path = await chooseSavePath(safeFilename(name), format);
-  if (path && structureFileInfo(path).format !== format) throw new Error('文件扩展名需要与保存格式一致。');
+  if (path && fileInfo(path).extension !== format) throw new Error('文件扩展名需要与保存格式一致。');
   return path;
 }
 
@@ -248,19 +250,16 @@ export async function readProjectFile(path: string, clipboard?: Clipboard, block
 
 export async function saveStructureFile(scene: BuildScene, path: string | null, format: string, overwrite: boolean, { preserveOrigin = true, fileName }: { preserveOrigin?: boolean; fileName?: string } = {}) {
   const project = { version: 1 as const, name: scene.name, dataVersion: scene.dataVersion, seed: scene.seed, blocks: scene.blocks };
-  if (desktop && format !== 'litematic') {
+  if (desktop && format !== 'litematic' && format !== 'schem') {
     return saveBinary<SavedStructure>('save_structure_file', packStructure(project), { path, format, overwrite, preserveOrigin });
   }
-  const { encodeLitematic, encodeLitematicRaw, encodeStructure } = await import('../core/structure.ts');
+  const { encodeLitematicRaw, encodeSchemRaw, encodeStructure } = await import('../core/structure.ts');
   const options = { preserveOrigin, softwareVersion: __BUILDER_MCP_VERSION__ };
-  if (desktop && format === 'litematic') {
-    const raw = encodeLitematicRaw(project, options);
+  if (desktop) {
+    const raw = format === 'schem' ? encodeSchemRaw(project, options) : encodeLitematicRaw(project, options);
     return saveBinary<SavedStructure>('save_structure_file', raw, { path, format, overwrite, preserveOrigin, rawNbt: true });
   }
-  const bytes = format === 'litematic'
-    ? encodeLitematic(project, options)
-    : encodeStructure(project, format, options);
-  if (desktop) return saveBinary<SavedStructure>('save_structure_file', bytes, { path, format, overwrite, preserveOrigin, encoded: true });
+  const bytes = encodeStructure(project, format, options);
   const name = safeFilename(fileName ?? scene.name);
   return { path: downloadFile(bytes, name, format), format, bytes: bytes.length };
 }

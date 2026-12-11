@@ -35,6 +35,7 @@ const NBT_LIMITS: NbtReadLimits = NbtReadLimits {
 pub enum StructureFormat {
     Nbt,
     Litematic,
+    Schem,
     Mcstructure,
 }
 
@@ -43,6 +44,7 @@ impl StructureFormat {
         match self {
             Self::Nbt => "nbt",
             Self::Litematic => "litematic",
+            Self::Schem => "schem",
             Self::Mcstructure => "mcstructure",
         }
     }
@@ -504,6 +506,7 @@ pub fn decode(data: &[u8], format: StructureFormat, filename: &str) -> Result<St
     let (label, data_version) = match format {
         StructureFormat::Nbt => (None, decode_java(data, &mut blocks)?),
         StructureFormat::Litematic => decode_litematic(data, &mut blocks)?,
+        StructureFormat::Schem => return Err(".schem is supported for export only.".into()),
         StructureFormat::Mcstructure => bedrock::decode(data, &mut blocks)?,
     };
     let mut blocks: Vec<_> = blocks.into_values().collect();
@@ -784,6 +787,7 @@ pub fn encode(
             let size = std::array::from_fn(|axis| max[axis] - min[axis] + 1);
             encode_litematic(project, &blocks, min, origin, size)
         }
+        StructureFormat::Schem => Err(".schem export requires raw NBT.".into()),
         StructureFormat::Mcstructure => {
             let origin = if preserve_origin { min } else { [0; 3] };
             let size = std::array::from_fn(|axis| max[axis] - min[axis] + 1);

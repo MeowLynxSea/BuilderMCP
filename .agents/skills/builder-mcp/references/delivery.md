@@ -7,24 +7,23 @@
 | 参数 | 说明 |
 |---|---|
 | `path` | 运行 Builder MCP 的机器上的**绝对路径**。默认使用 `.builder`。省略时：回写当前 `.builder` 工程，否则在应用的 `exports` 目录新建 |
-| `format` | 省略时按路径扩展名；无路径时为 `builder`。显式指定 `.nbt` / `.litematic` / `.mcstructure` 仅写结构副本，不标记工程已保存 |
+| `format` | 省略时按路径扩展名；无路径时为 `builder`。显式指定 `nbt` / `schem` / `litematic` / `mcstructure` 仅写结构副本，不标记工程已保存 |
 | `overwrite` | 替换已存在的目标文件。省略 `path` 回写活动文件时默认 `true`；显式给 `path` 时默认 `false` |
 
 返回里有 `path`、`format`、`bytes` 和方块数。**把实际输出的绝对路径交给用户**，不要只说"已保存"。
 
 ## 导出独立副本
 
-`export_structure {"format":"litematic"}` —— 复制一份当前项目，写进应用的 `exports` 目录，**包围盒最小角平移到 `[0,0,0]`**。适合只要一份独立文件、不影响活动项目的场合。
+`export_structure {"format":"schem"}` 将当前项目导出为 WorldEdit 使用的 Sponge v3 原理图。`export_structure` 的各格式都将文件写入应用的 `exports` 目录，并将**包围盒最小角平移到 `[0,0,0]`**。
 
-## 格式的差别
+## `save_project` 写入结构副本时的坐标
 
 | 格式 | 坐标 |
 |---|---|
 | `.litematic` | 保留场景坐标 |
+| `.schem` | 将场景包围盒的最小角写入 `Offset`，方块和方块实体使用包围盒内的局部坐标 |
 | `.mcstructure`（基岩版） | 保留场景坐标 |
 | `.nbt` | **把有负坐标的轴平移到从 0 开始** |
-
-交付前想清楚对方要哪种：需要和原址对齐选 litematic/mcstructure，需要从原点开始摆的独立副本选 nbt。
 
 ## 建造过程录像
 

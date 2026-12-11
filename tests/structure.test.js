@@ -84,6 +84,63 @@ test('direct saves retain the Litematica origin and only translate negative axes
   }
 });
 
+test('Sponge v3 exports sparse states and block entities in local YZX order', async () => {
+  const scene = new BuildScene({
+    version: 1, name: '原理图 🧱', dataVersion: 3955,
+    blocks: [
+      { pos: [-15, 2, 17], state: { name: 'minecraft:trapped_chest' }, blockEntity: { lootTable: 'example:chests/test', lootTableSeed: '9223372036854775807' } },
+      { pos: [-17, 1, 17], state: { name: 'example:stairs', properties: { half: 'top', facing: 'east' } } },
+      { pos: [-15, 1, 16], state: { name: 'minecraft:stone' } },
+    ],
+  });
+  const project = { ...scene.snapshot(), blocks: scene.blocks };
+  const bytes = encodeStructure(project, 'schem', { preserveOrigin: true, softwareVersion: '1.2.3' });
+  assert.deepEqual([...bytes.subarray(0, 2)], [0x1f, 0x8b]);
+  const root = await readNbt(bytes);
+  const schem = root.Schematic;
+  const ints = bytes => {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return Array.from({ length: bytes.byteLength / 4 }, (_, i) => view.getInt32(i * 4));
+  };
+  assert.equal(schem.Version, 3);
+  assert.equal(schem.DataVersion, 3955);
+  assert.equal(schem.Metadata.Name, scene.name);
+  assert.deepEqual([schem.Width, schem.Height, schem.Length], [3, 2, 2]);
+  assert.deepEqual(ints(schem.Offset), [-17, 1, 16]);
+  assert.deepEqual({ ...schem.Blocks.Palette }, {
+    'minecraft:air': 0, 'minecraft:stone': 1, 'example:stairs[facing=east,half=top]': 2, 'minecraft:trapped_chest': 3,
+  });
+  assert.deepEqual([...schem.Blocks.Data], [0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 3]);
+  assert.equal(schem.Blocks.BlockEntities.length, 1);
+  const [entity] = schem.Blocks.BlockEntities;
+  assert.equal(entity.Id, 'minecraft:trapped_chest');
+  assert.deepEqual(ints(entity.Pos), [2, 1, 1]);
+  assert.deepEqual({ ...entity.Data }, { LootTable: 'example:chests/test', LootTableSeed: 9223372036854775807n });
+  assert.equal(root.BuilderMCP.SoftwareVersion, '1.2.3');
+  assert.deepEqual(root.BuilderMCP.BlockNamespaces, ['example', 'minecraft']);
+
+  const rebased = (await readNbt(encodeStructure(project, 'schem'))).Schematic;
+  assert.deepEqual(ints(rebased.Offset), [0, 0, 0]);
+  assert.deepEqual(rebased.Blocks, schem.Blocks);
+});
+
+test('Sponge schematics encode multibyte palette IDs and reject oversized regions', async () => {
+  const project = {
+    version: 1, name: 'Fixture', dataVersion: 3955,
+    blocks: Array.from({ length: 128 }, (_, x) => ({ pos: [x, 0, 0], state: { name: `example:block_${x}` } })),
+  };
+  const { Schematic: { Blocks } } = await readNbt(encodeStructure(project, 'schem'));
+  assert.equal(Blocks.Palette['example:block_127'], 128);
+  assert.deepEqual([...Blocks.Data], [...Array.from({ length: 128 }, (_, i) => i + 1), 1]);
+  const empty = { ...project, blocks: [] };
+  const { Schematic: emptySchem } = await readNbt(encodeStructure(empty, 'schem'));
+  assert.deepEqual([emptySchem.Width, emptySchem.Height, emptySchem.Length], [1, 1, 1]);
+  assert.deepEqual([...emptySchem.Blocks.Data], [0]);
+  const distant = pos => ({ ...project, blocks: [project.blocks[0], { ...project.blocks[1], pos }] });
+  assert.throws(() => encodeStructure(distant([65535, 0, 0]), 'schem'), /65,535/);
+  assert.throws(() => encodeStructure(distant([511, 511, 511]), 'schem'), /大小/);
+});
+
 test('browser exports use the selected release for the palette and schematic version', async () => {
   const blocks = [{ pos: [0, 0, 0], state: { name: 'minecraft:furnace', properties: { facing: 'east' } } }];
   const project = { version: 1, name: 'Fixture', dataVersion: dataVersionFor('26.3'), blocks };
