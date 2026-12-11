@@ -9,6 +9,7 @@ import { connectFaces } from './connected-textures.ts';
 import type { ConnectedPatch, FaceDirection } from './connected-textures.ts';
 import { BlockTextureArrays, buildChunkMeshData, intersectChunkMeshData, mergeRegionMesh } from './chunk-mesh.ts';
 import type { ChunkMergeEntry, ChunkMeshData, ChunkRayHit, TextureLayer, TexturePage } from './chunk-mesh.ts';
+import { cubePattern, type CubePattern } from './weighted-cube.ts';
 import { CARDINAL_SHADE, GreedyMesher } from './greedy-mesher.ts';
 import type { GreedyFaceSpec } from './greedy-mesher.ts';
 import { createTexturePlayer } from './texture-animation.ts';
@@ -91,8 +92,11 @@ interface TextureSource {
 
 /** Cached rendering metadata for one BlockState in the active catalog. */
 interface StateRenderInfo {
+  // Whether the occlusion mask is valid at every position. Layered variants can
+  // have a static mask while still resolving their visible edge model per cell.
   static: boolean;
   pendingCube?: boolean;
+  layeredMask?: number;
   parts: ModelPart[];
   surfaces: (ModelSurfaces | null)[];
   tint: THREE.Color;
@@ -889,6 +893,44 @@ export class Viewport {
     return layer;
   }
 
+  private resolveCubePattern(pattern: CubePattern, info: StateRenderInfo, key: string) {
+    const sources = pattern.faces.map(face => this.textureSource(face.texture));
+    const pending = sources.filter(source => !source.image);
+    if (pending.length) {
+      for (const source of pending) source.waitingChunks?.add(key);
+      info.waitingSources = [...new Set([...(info.waitingSources ?? []), ...pending])];
+      info.pendingCube = true;
+      return;
+    }
+    if (sources.some(source => !source.opaque)) return;
+    const layers = sources.map(source => this.textureArrayLayer(source, false));
+    if (layers.some(layer => !layer)) return;
+    info.opaqueMask = ALL_FACES;
+    info.layeredMask = pattern.layeredMask;
+    info.static = true;
+    // Keep faces on one material when they share a sprite with a rotated face.
+    const rotatedTextures = new Set<string>();
+    for (const [dir, face] of pattern.faces.entries()) {
+      if (pattern.layeredMask & (1 << dir)) continue;
+      if (pattern.variants.some(v => (v.flips >> (3 * dir)) & 7)) rotatedTextures.add(face.texture);
+    }
+    // Keep a complete cube in one draw when its different textures occupy the same page.
+    const first = layers[0]!;
+    const batchFaces = !pattern.layeredMask && rotatedTextures.size > 0 && layers.every(layer => layer!.page === first.page);
+    const byFace = batchFaces ? layers.map(layer => layer!.index) : undefined;
+    const cubePage = byFace ? this.textureArrays.weightedPage(first, pattern, byFace) : null;
+    info.greedyFaces = pattern.faces.map(({ texture, tinted }, dir) => {
+      if (pattern.layeredMask & (1 << dir)) return null;
+      const layer = layers[dir]!;
+      const oriented = Boolean(cubePage) || rotatedTextures.has(texture);
+      const page = cubePage ?? (oriented ? this.textureArrays.weightedPage(layer, pattern) : layer.page);
+      if (oriented) this.applySectionMaterial(page.material, this.section.state.enabled && !this.#sectionSuspended);
+      const light = CARDINAL_SHADE[dir];
+      return this.greedyMesher.getSpec(page, oriented ? dir : layer.index,
+        light * (tinted ? info.tint.r : 1), light * (tinted ? info.tint.g : 1), light * (tinted ? info.tint.b : 1), sources[dir]);
+    });
+  }
+
   private getStateInfo(state: BlockState, chunkKey: string): StateRenderInfo {
     let info = this.stateInfoCache.get(state);
     if (info) {
@@ -905,23 +947,7 @@ export class Viewport {
     if (parts === null) {
       info = { static: false, parts: [], surfaces: [], tint, tintHex, opaqueMask: 0, greedyFaces: null, waitingSources: null };
       const pattern = this.catalog.weightedCube(state);
-      if (pattern) {
-        const source = this.textureSource(pattern.texture);
-        if (!source.image) {
-          source.waitingChunks?.add(chunkKey);
-          info.waitingSources = [source];
-          info.pendingCube = true;
-        } else if (source.opaque) {
-          const layer = this.textureArrayLayer(source, false);
-          if (layer) {
-            const page = this.textureArrays.weightedPage(layer, pattern);
-            this.applySectionMaterial(page.material, this.section.state.enabled && !this.#sectionSuspended);
-            info.static = true;
-            info.opaqueMask = ALL_FACES;
-            info.greedyFaces = CARDINAL_SHADE.map((shade, dir) => this.greedyMesher.getSpec(page, dir, shade, shade, shade, source));
-          }
-        }
-      }
+      if (pattern) this.resolveCubePattern(pattern, info, chunkKey);
       this.stateInfoCache.set(state, info);
       return info;
     }
@@ -1002,6 +1028,13 @@ export class Viewport {
     }
 
     info = { static: true, pendingCube, parts, surfaces, tint, tintHex, opaqueMask, greedyFaces, waitingSources };
+    if (!greedyFaces && parts.length === 1 && !pendingCube) {
+      const [part] = parts;
+      if (part.model && part.model.elements.length > 1 && !part.fluid && !part.marker && !part.x && !part.y && !part.z && !part.uvlock) {
+        const pattern = cubePattern(this.catalog, [{ model: part.model, turns: 0, weight: 1 }]);
+        if (pattern) this.resolveCubePattern(pattern, info, chunkKey);
+      }
+    }
     this.stateInfoCache.set(state, info);
     return info;
   }
@@ -1038,7 +1071,7 @@ export class Viewport {
     }
     this.opaqueById[id] = info.static ? info.opaqueMask : 0x80;
     const gBase = id * 6;
-    if (info.greedyFaces) {
+    if (info.greedyFaces && !info.layeredMask) {
       for (let d = 0; d < 6; d++) this.greedyFaceIds[gBase + d] = info.greedyFaces[d]!.id;
     } else {
       this.greedyFaceIds[gBase] = 0;
@@ -1149,6 +1182,7 @@ export class Viewport {
       else if (opaqueCount > 0) return undefined;
     }
     if (hidden === ALL_FACES) return null;
+    if (info.layeredMask && (info.layeredMask & ~hidden)) return undefined;
     return this.greedyMesher.emitCuboid(origin, lx0, ly0, lz0, lx1, ly1, lz1, hidden, greedyFaces);
   }
 
@@ -1290,7 +1324,21 @@ export class Viewport {
       if (!entity && info.pendingCube) return;
 
       // Fast path: full-cube greedy-meshed block without block entity.
-      if (!entity && info.greedyFaces) {
+      let checked = 0;
+      let hidden = 0;
+      if (!entity && info.greedyFaces && info.layeredMask) {
+        let visible = 0;
+        for (let d = 0; d < 6; d++) {
+          if (neighborOpaque(lx, ly, lz, idx, d) & (1 << (d ^ 1))) continue;
+          const face = info.greedyFaces[d];
+          if (face) mesher.addFace(d, lx, ly, lz, face.id);
+          else visible |= 1 << d;
+        }
+        if (!visible) return;
+        // Draw the remaining visible layers together, in their original model order.
+        checked = ALL_FACES;
+        hidden = ALL_FACES ^ visible;
+      } else if (!entity && info.greedyFaces) {
         const faces = info.greedyFaces;
         if ((neighborOpaque(lx, ly, lz, idx, 0) & 2) === 0) mesher.addFace(0, lx, ly, lz, faces[0]!.id);
         if ((neighborOpaque(lx, ly, lz, idx, 1) & 1) === 0) mesher.addFace(1, lx, ly, lz, faces[1]!.id);
@@ -1305,15 +1353,13 @@ export class Viewport {
       const state = this.chunks.stateById(id);
       let parts: ModelPart[];
       let surfacesList: (ModelSurfaces | null)[] | null = null;
-      if (!entity && info.static) {
+      if (!entity && info.parts.length) {
         parts = info.parts;
         surfacesList = info.surfaces;
       } else {
         const block: Block = entity ? { pos: [x, y, z], state, blockEntity: entity } : { pos: [x, y, z], state };
         parts = partsFor(block);
       }
-      let checked = 0;
-      let hidden = 0;
       let pos: number[] | null = null;
       for (let pi = 0; pi < parts.length; pi++) {
         const part = parts[pi];
@@ -1343,6 +1389,7 @@ export class Viewport {
     };
 
     if (denseCells) {
+      const occupiedLayers = section.occupiedLayers;
       if (this.stateInfoStore !== this.chunks) {
         this.stateInfoById.length = 0;
         this.opaqueById.fill(0xff);
@@ -1369,6 +1416,7 @@ export class Viewport {
         };
         // Fast interior loop: lx, ly, lz in 1..14 (2744 cells) with zero boundary checks.
         for (let ly = 1; ly < 15; ly++) {
+          if (!(occupiedLayers & (1 << ly))) continue;
           const yOff = ly << 8;
           const yBit = 1 << ly;
           for (let lz = 1; lz < 15; lz++) {
@@ -1434,6 +1482,7 @@ export class Viewport {
         }
         // Boundary cells (ly in {0,15} or lz in {0,15} or lx in {0,15}): 1352 cells.
         for (let ly = 0; ly < 16; ly++) {
+          if (!(occupiedLayers & (1 << ly))) continue;
           const yEdge = ly === 0 || ly === 15;
           const yOff = ly << 8;
           for (let lz = 0; lz < 16; lz++) {
@@ -1453,10 +1502,7 @@ export class Viewport {
           }
         }
       } else {
-        for (let idx = 0; idx < 4096; idx++) {
-          const id = denseCells[idx];
-          if (id !== 0) emitCell(idx, id);
-        }
+        for (const idx of section.indices()) emitCell(idx, denseCells[idx]);
       }
     } else if (mapCells) {
       for (const [idx, id] of mapCells) emitCell(idx, id);

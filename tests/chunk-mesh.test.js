@@ -128,6 +128,11 @@ test('region meshing merges multiple chunks into one mesh and supports ray inter
   const material = new THREE.MeshBasicMaterial();
   const c1 = buildChunkMeshData([{ geometry, cells: [[0, 0, 0]], source: { layer: { index: 1 } } }], material, [0, 0, 0]);
   const c2 = buildChunkMeshData([{ geometry, cells: [[16, 0, 0]], source: { layer: { index: 2 } } }], material, [16, 0, 0]);
+  const single = mergeRegionMesh([c2], material, [0, 0, 0]);
+  assert.equal(single.geometry.getAttribute('position').array, c2.position);
+  assert.deepEqual(single.position.toArray(), c2.origin);
+  assert.deepEqual(single.geometry.boundingBox.clone().translate(single.position), c2.bounds);
+  single.geometry.dispose();
   const regionMesh = mergeRegionMesh([c1, c2], material, [0, 0, 0]);
   assert.equal(regionMesh.geometry.getAttribute('position').count, 8);
   assert.equal(regionMesh.geometry.index.count, 12);

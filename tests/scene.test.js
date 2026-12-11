@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { BlockSection } from '../src/core/block-store.ts';
 import { BuildScene, cellKey, DEFAULT_BLOCK_LIMIT, emptyProject, MAX_COORDINATE } from '../src/core/scene.ts';
 
 test('lowering the scene limit allows edits that do not increase the block count', async () => {
@@ -199,4 +200,18 @@ test('streamed section edits preserve block entities and roll back invalid batch
   await scene.redo();
   assert.equal(scene.blocks.size, 2048);
   assert.deepEqual(scene.blocks.get(key).blockEntity, entity);
+});
+
+test('occupied layers follow insertions, removals and independent section copies', () => {
+  const section = new BlockSection();
+  for (let i = 0; i < 256; i++) section.set(i, 1);
+  section.set(15 << 8, 2);
+  assert.equal(section.occupiedLayers, 0x8001);
+  const copy = section.clone();
+  copy.set(15 << 8, 0);
+  copy.set(8 << 8, 257);
+  assert.equal(copy.occupiedLayers, 0x0101);
+  assert.equal([...copy.indices()].length, 257);
+  assert.equal(section.occupiedLayers, 0x8001);
+  assert.equal(BlockSection.box(1, [-16, -15, -16], [0, -12, 0]).occupiedLayers, 0b1110);
 });

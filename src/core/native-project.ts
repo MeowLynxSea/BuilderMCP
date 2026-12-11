@@ -1007,11 +1007,40 @@ class ByteStreamReader {
   }
 }
 
+// Decoded sections are installed as copy-on-write snapshots. Share their dense
+// cell arrays, but keep the section objects and block entities independent so
+// version ancestry, edit invalidation and serialization retain their semantics.
+class SectionCellPool {
+  private slots: (Uint8Array | Uint16Array | Uint32Array | undefined)[] = new Array(1024);
+
+  intern(section: BlockSection) {
+    const cells = section.cells;
+    if (!cells || cells instanceof Map) return;
+    const words = new Uint32Array(cells.buffer, cells.byteOffset, cells.byteLength / 4);
+    let hash = section.size;
+    for (let i = 0; i < words.length; i++) hash = Math.imul(hash ^ words[i], 16777619);
+    const slot = (hash ^ (hash >>> 16)) & (this.slots.length - 1);
+    const candidate = this.slots[slot];
+    if (candidate && candidate.byteLength === cells.byteLength) {
+      const prior = new Uint32Array(candidate.buffer, candidate.byteOffset, words.length);
+      let i = 0;
+      while (i < words.length && prior[i] === words[i]) i++;
+      if (i === words.length) {
+        section.usePooledCells(candidate);
+        return;
+      }
+    }
+    section.usePooledCells(cells);
+    this.slots[slot] = cells;
+  }
+}
+
 function decodeBinarySection(
   buf: Uint8Array,
   store: BlockStore,
   paletteLen: number,
   allowNull: boolean,
+  pool: SectionCellPool,
 ): { key: string; section: BlockSection | undefined } {
   if (buf.byteLength < 13) invalid();
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -1187,6 +1216,7 @@ function decodeBinarySection(
     invalid();
   }
 
+  pool.intern(section);
   return { key, section };
 }
 
@@ -1211,6 +1241,7 @@ async function decodeBinaryNativeProject(
   let ended = false;
   let sectionsFlushed = false;
   const loadedSections = new Map<string, BlockSection>();
+  const pool = new SectionCellPool();
   const designs: SceneDesign[] = [];
   const models: BimModel[] = [];
   const decodedBinaryModels = modelPrefix();
@@ -1260,7 +1291,7 @@ async function decodeBinaryNativeProject(
       if (paletteLen !== row.palette.length) invalid();
     } else if (recType === REC_SECTION) {
       if (sectionsFlushed) invalid();
-      const { key, section } = decodeBinarySection(payload, scene.blocks, paletteLen, false);
+      const { key, section } = decodeBinarySection(payload, scene.blocks, paletteLen, false, pool);
       if (!section || loadedSections.has(key)) invalid();
       loadedSections.set(key, section);
     } else if (recType === REC_PART) {
@@ -1341,7 +1372,7 @@ async function decodeBinaryNativeProject(
           const secLen = view.getUint32(off, true);
           off += 4;
           if (payload.byteLength < off + secLen) invalid();
-          const { key, section } = decodeBinarySection(payload.subarray(off, off + secLen), scene.blocks, paletteLen, true);
+          const { key, section } = decodeBinarySection(payload.subarray(off, off + secLen), scene.blocks, paletteLen, true, pool);
           off += secLen;
           if (sections.has(key)) invalid();
           sections.set(key, section);
@@ -1360,7 +1391,7 @@ async function decodeBinaryNativeProject(
     } else if (versioned && !scene.versions && recType === REC_SNAPSHOT_SECTION) {
       const snapshot = snapshots.at(-1);
       if (!snapshot) invalid();
-      const { key, section } = decodeBinarySection(payload, snapshot.blocks, paletteLen, true);
+      const { key, section } = decodeBinarySection(payload, snapshot.blocks, paletteLen, true, pool);
       if (snapshotSections.has(key)) invalid();
       snapshotSections.add(key);
       if (!section && !snapshot.blocks.hasSection(key)) invalid();
@@ -1404,7 +1435,7 @@ async function decodeBinaryNativeProject(
 
 // --- Legacy NDJSON v1-v4 decoder (backward compatibility) ---
 
-function readPackedSection(store: BlockStore, key: string, data: Record<string, unknown>) {
+function readPackedSection(store: BlockStore, key: string, data: Record<string, unknown>, pool: SectionCellPool) {
   if (!Array.isArray(data.palette) || !data.palette.length || data.palette.length > SECTION_CELLS) invalid();
   const states = data.palette.map(value => {
     const state = stateOf(value);
@@ -1469,10 +1500,12 @@ function readPackedSection(store: BlockStore, key: string, data: Record<string, 
       section.set(index, id, entity);
     }
   }
-  store.replaceSections(new Map([[key, section.tryCompactUniform()]]));
+  const packed = section.tryCompactUniform();
+  pool.intern(packed);
+  store.replaceSections(new Map([[key, packed]]));
 }
 
-function readSection(store: BlockStore, key: string, data: unknown) {
+function readSection(store: BlockStore, key: string, data: unknown, pool: SectionCellPool) {
   keyPoint(key, CHUNK_SIZE);
   if (store.hasSection(key)) invalid();
   if (data === null) invalid();
@@ -1484,7 +1517,7 @@ function readSection(store: BlockStore, key: string, data: unknown) {
       store.write(block.pos, block);
     }
   } else if (data && typeof data === 'object' && 'palette' in data) {
-    readPackedSection(store, key, data as Record<string, unknown>);
+    readPackedSection(store, key, data as Record<string, unknown>, pool);
   } else {
     const box = data as { min: unknown; max: unknown; state: unknown };
     const min = point(box?.min);
@@ -1530,6 +1563,7 @@ async function decodeLegacyNdjsonProject(
   let scene: BuildScene | undefined;
   let ended = false;
   let lastYield = performance.now();
+  const pool = new SectionCellPool();
   const designs: SceneDesign[] = [];
   const models: BimModel[] = [];
   const snapshots: VersionSnapshot[] = [];
@@ -1549,7 +1583,7 @@ async function decodeLegacyNdjsonProject(
       scene.revision = integer(row.revision, 1, scene.lastRevision);
       scene.selection = selectionOf(row.selection);
     } else if (row?.type === 'section') {
-      readSection(scene.blocks, row.key, row.data);
+      readSection(scene.blocks, row.key, row.data, pool);
     } else if (row?.type === 'model') {
       models.push(restoreModel(new BimModel(), row.value));
     } else if (row?.type === 'design') {
@@ -1565,7 +1599,7 @@ async function decodeLegacyNdjsonProject(
         for (const [key, data] of row.sections) {
           keyPoint(key, CHUNK_SIZE);
           if (sections.has(key)) invalid();
-          if (data !== null) readSection(store, key, data);
+          if (data !== null) readSection(store, key, data, pool);
           sections.set(key, store.section(key));
         }
         entry.sections = sections;
@@ -1582,7 +1616,7 @@ async function decodeLegacyNdjsonProject(
       if (snapshotSections.has(row.key)) invalid();
       snapshotSections.add(row.key);
       const store = snapshot.blocks.emptyCopy();
-      if (row.data !== null) readSection(store, row.key, row.data);
+      if (row.data !== null) readSection(store, row.key, row.data, pool);
       else if (!snapshot.blocks.hasSection(row.key)) invalid();
       snapshot.blocks.replaceSections(new Map([[row.key, store.section(row.key)]]));
     } else if (versioned && !scene.versions && row?.type === 'branches') {

@@ -136,3 +136,16 @@ test('versioned native files reject invalid ancestry and duplicate snapshot sect
   const dupSection = [...records.slice(0, secIdx + 1), records[secIdx], ...records.slice(secIdx + 1)];
   await assert.rejects(decodeNativeProject([encodeRecords(dupSection)]), /无效/);
 });
+
+test('repeated dense sections share cells after reopen and detach on edit and undo', async () => {
+  const scene = new BuildScene(emptyProject());
+  await scene.fillBox([0, 0, 0], [31, 15, 15], 'stone');
+  await scene.fillBox([0, 7, 0], [31, 7, 15], 'dirt');
+  const loaded = await reopen(scene);
+  assert.equal(loaded.blocks.section('0,0,0').cells, loaded.blocks.section('1,0,0').cells);
+  await loaded.setBlock({ pos: [1, 7, 1], state: null });
+  assert.equal(loaded.blocks.stateAt(17, 7, 1).name, 'minecraft:dirt');
+  assert.equal(loaded.blocks.stateAt(1, 7, 1), undefined);
+  await loaded.undo();
+  assert.equal(loaded.blocks.stateAt(1, 7, 1).name, 'minecraft:dirt');
+});

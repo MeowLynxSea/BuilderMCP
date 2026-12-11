@@ -26,6 +26,8 @@ export class BlockSection {
   cuboid?: { id: number; min: number[]; max: number[]; start: number[]; end: number[] };
 
   uniform: number;
+  #layerMask = -1;
+  #pooledCells = false;
 
   constructor(uniform = 0) {
     this.uniform = uniform;
@@ -51,7 +53,25 @@ export class BlockSection {
     section.cells = this.cells instanceof Map ? new Map(this.cells) : this.cells?.slice() ?? null;
     if (this.entities) section.entities = new Map(this.entities);
     section.cuboid = this.cuboid;
+    section.#layerMask = this.#layerMask;
     return section;
+  }
+
+  get occupiedLayers(): number {
+    if (this.#layerMask >= 0) return this.#layerMask;
+    if (this.size === CAPACITY) return 0xffff;
+    let mask = 0;
+    const { cells, cuboid } = this;
+    if (cuboid) mask = (1 << cuboid.end[1]) - (1 << cuboid.start[1]);
+    else if (cells instanceof Map) {
+      for (const index of cells.keys()) mask |= 1 << (index >> 8);
+    } else if (cells) {
+      for (let y = 0; y < 16; y++) {
+        const end = (y + 1) << 8;
+        for (let i = y << 8; i < end; i++) if (cells[i]) { mask |= 1 << y; break; }
+      }
+    }
+    return this.#layerMask = mask;
   }
 
   id(index: number) {
@@ -64,12 +84,22 @@ export class BlockSection {
     return cells instanceof Map ? cells.get(index) ?? 0 : cells ? cells[index] : this.uniform;
   }
 
+  usePooledCells(cells: Uint8Array | Uint16Array | Uint32Array) {
+    this.cells = cells;
+    this.#pooledCells = true;
+  }
+
   set(index: number, id: number, entity?: BlockEntity) {
     let cells = this.cells;
+    if (this.#pooledCells && cells && !(cells instanceof Map) && cells[index] !== id) {
+      this.cells = cells = cells.slice();
+      this.#pooledCells = false;
+    }
     if (!entity && !this.entities && cells && !(cells instanceof Map) &&
       (cells instanceof Uint32Array || (cells instanceof Uint16Array ? id <= 65535 : id <= 255))) {
       const before = cells[index];
       if (before === id) return;
+      if (!before || !id) this.#layerMask = -1;
       this.size += (id ? 1 : 0) - (before ? 1 : 0);
       cells[index] = id;
       return;
@@ -78,6 +108,7 @@ export class BlockSection {
     if (entity) (this.entities ??= new Map()).set(index, entity);
     else this.entities?.delete(index);
     if (before === id) return;
+    if (!before || !id) this.#layerMask = -1;
     this.size += (id ? 1 : 0) - (before ? 1 : 0);
     if (!cells) {
       const stored = this.cuboid?.id ?? this.uniform;
@@ -136,7 +167,13 @@ export class BlockSection {
         yield localIndex(x, y, z);
       }
     } else if (this.cells instanceof Map) yield* this.cells.keys();
-    else for (let index = 0; index < CAPACITY; index++) if (!this.cells || this.cells[index]) yield index;
+    else if (this.cells) {
+      const mask = this.occupiedLayers;
+      for (let y = 0; y < 16; y++) if (mask & (1 << y)) {
+        const end = (y + 1) << 8;
+        for (let index = y << 8; index < end; index++) if (this.cells[index]) yield index;
+      }
+    } else for (let index = 0; index < CAPACITY; index++) yield index;
   }
 }
 

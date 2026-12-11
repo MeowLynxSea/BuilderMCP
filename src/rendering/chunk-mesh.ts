@@ -110,15 +110,17 @@ export class BlockTextureArrays {
     return layer;
   }
 
-  // The face attribute of this material holds the direction (0..5). All six
-  // faces sample the same layer, with the pack's coordinate-dependent UV flips.
-  weightedPage(layer: TextureLayer, pattern: CubePattern): TexturePage {
-    const key = `${layer.page.material.id}:${layer.index}:${JSON.stringify(pattern.variants)}`;
+  // The face attribute holds a direction (0..5), so a merged cube can use
+  // different texture layers and coordinate-dependent UV flips in a single draw.
+  weightedPage(layer: TextureLayer, pattern: CubePattern, byFace?: number[]): TexturePage {
+    const faceLayers = byFace?.some(index => index !== layer.index) ? byFace : undefined;
+    const key = `${layer.page.material.id}:${faceLayers?.join(',') ?? layer.index}:${JSON.stringify(pattern.variants)}`;
     let page = this.#weighted.get(key);
     if (page) return page;
-    const material = layer.page.tiledMaterial.clone();
-    const opaque = layer.page.opaqueLayers[layer.index >>> 5] & (1 << (layer.index & 31));
-    material.onBeforeCompile = shader => useWeightedCube(shader, layer.index, pattern, opaque ? layer.page.flatMip : null);
+    // The source material may already be double-sided for an active section cut.
+    const material = new THREE.MeshBasicMaterial({ map: layer.page.texture, vertexColors: true, alphaTest: 0.5 });
+    const opaque = (faceLayers ?? [layer.index]).every(index => layer.page.opaqueLayers[index >>> 5] & (1 << (index & 31)));
+    material.onBeforeCompile = shader => useWeightedCube(shader, layer.index, pattern, opaque ? layer.page.flatMip : null, faceLayers);
     material.customProgramCacheKey = () => `weighted-cube:${key}`;
     page = { ...layer.page, material, tiledMaterial: material };
     this.#weighted.set(key, page);
@@ -207,7 +209,7 @@ function useTiledTextureArray(shader: THREE.WebGLProgramParametersWithUniforms, 
 // Same unsigned 32-bit coordinate hash and cumulative weights as chooseWeighted
 // (single variant selector, salt 0). Interpolate region-local coordinates so
 // texture selection stays precise far from the world origin.
-function useWeightedCube(shader: THREE.WebGLProgramParametersWithUniforms, layer: number, pattern: CubePattern, flatMip: number | null) {
+function useWeightedCube(shader: THREE.WebGLProgramParametersWithUniforms, layer: number, pattern: CubePattern, flatMip: number | null, faceLayers?: number[]) {
   shader.vertexShader = `varying vec3 cubeLocal; flat varying highp ivec3 cubeOrigin;\n` + shader.vertexShader;
   shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
     cubeLocal = position;
@@ -226,7 +228,11 @@ function useWeightedCube(shader: THREE.WebGLProgramParametersWithUniforms, layer
       ${cases.join('\n')}
       return 0u;
     }\n` + shader.fragmentShader;
-  arrayMap(shader, sampleBlockFace(flatMip, `${layer}.0`, `
+  if (faceLayers) {
+    shader.fragmentShader = `const int faceLayers[6] = int[6](${faceLayers.join(', ')});\n` + shader.fragmentShader;
+  }
+  const textureLayer = faceLayers ? 'float(faceLayers[int(vTextureLayer)])' : `${layer}.0`;
+  arrayMap(shader, sampleBlockFace(flatMip, textureLayer, `
     int dir = int(vTextureLayer);
     vec3 pos = cubeLocal;
     int axis = dir < 2 ? 1 : dir < 4 ? 2 : 0;
@@ -325,7 +331,7 @@ export function mergeChunkMesh(entries: ChunkMergeEntry[], material: THREE.Mater
   return mesh;
 }
 
-export function mergeRegionMesh(chunks: ChunkMeshData[], material: THREE.Material, regionOrigin: [number, number, number]): THREE.Mesh {
+function regionBuffers(chunks: ChunkMeshData[], regionOrigin: [number, number, number]) {
   let vertices = 0;
   let indices = 0;
   for (let i = 0; i < chunks.length; i++) {
@@ -369,16 +375,23 @@ export function mergeRegionMesh(chunks: ChunkMeshData[], material: THREE.Materia
     vertexOffset += vCount;
     indexOffset += cIdx.length;
   }
+  return { position, color, uv, layers, index, origin: regionOrigin };
+}
+
+export function mergeRegionMesh(chunks: ChunkMeshData[], material: THREE.Material, regionOrigin: [number, number, number]): THREE.Mesh {
+  const { position, color, uv, layers, index, origin } = chunks.length === 1 ? chunks[0] : regionBuffers(chunks, regionOrigin);
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(position, 3));
   geometry.setAttribute('color', new THREE.BufferAttribute(color, 3));
   geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   geometry.setAttribute('textureLayer', new THREE.BufferAttribute(layers, 1));
   geometry.setIndex(new THREE.BufferAttribute(index, 1));
-  geometry.computeBoundingBox();
-  geometry.boundingSphere = geometry.boundingBox!.getBoundingSphere(new THREE.Sphere());
+  const bounds = new THREE.Box3();
+  for (const chunk of chunks) bounds.union(chunk.bounds);
+  geometry.boundingBox = bounds.translate(new THREE.Vector3(...origin).negate());
+  geometry.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere());
   const mesh = new THREE.Mesh(geometry, material);
-  mesh.position.set(rx, ry, rz);
+  mesh.position.fromArray(origin);
   mesh.userData.ownsGeometry = true;
   return mesh;
 }

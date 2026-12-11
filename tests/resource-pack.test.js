@@ -379,9 +379,17 @@ test('weighted cube batching accepts verified face flips and falls back for othe
     }));
     return new BlockCatalog([pack]).weightedCube(state);
   }
-  assert.deepEqual(await pattern(cube), { texture: 'example:block/pattern', variants: [{ weight: 3, flips: 0 }, { weight: 1, flips: 27 }] });
+  assert.deepEqual(await pattern(cube), { faces: Array(6).fill({ texture: 'example:block/pattern', tinted: false }), layeredMask: 0, variants: [{ weight: 3, flips: 0 }, { weight: 1, flips: 27 }] });
   assert.equal((await pattern(cube, [variants[0], { ...variants[1], y: 90 }])).variants[1].flips, 5 | (6 << 3));
   assert.equal(await pattern(cube, [variants[0], { ...variants[1], y: 45 }]), null);
+  const layered = structuredClone(cube);
+  layered.elements[0].faces.up.tintindex = 0;
+  layered.elements.push({ from: [0, 0, 0], to: [16, 16, 16], faces: { east: { ...faces.east } } });
+  const compiled = await pattern(layered);
+  assert.equal(compiled.faces[1].tinted, true);
+  assert.equal(compiled.layeredMask, (1 << 4) | (1 << 5));
+  delete layered.elements[1].faces.east.cullface;
+  assert.equal(await pattern(layered), null);
   for (const edit of [
     m => m.elements[0].to[1] = 8,
     m => m.elements[0].faces.north.tintindex = 0,
